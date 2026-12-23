@@ -1,0 +1,43 @@
+{
+  "id": "/news",
+  "name": "Mwenendo News",
+  "short_name": "Mwenendo",
+  "description": "Mwenendo covers business, the economy and markets, with Kenyan companies and the Kenyan economy first, African business next and the global economy in context.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffffff",
+  "theme_color": "#cc0000",
+  "categories": ["news", "business", "finance"],
+  "shortcuts": [
+    {
+      "name": "Front Page",
+      "url": "/"
+    },
+    {
+      "name": "About Mwenendo",
+      "url": "/about"
+    }
+  ],
+  "icons": [
+    {
+      "src": "/news-app-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/news-app-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/news-app-icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

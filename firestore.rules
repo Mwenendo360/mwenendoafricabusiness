@@ -1,0 +1,821 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ── Global Safety Net ──────────────────────────────────────────────────
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ── Primitive Helpers ──────────────────────────────────────────────────
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'mwenendo360@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (
+          exists(/databases/$(database)/documents/user_roles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/user_roles/$(request.auth.uid)).data.role in ['admin', 'editor_in_chief', 'editor', 'moderator']
+        )
+      );
+    }
+
+    function isNewsroomMember() {
+      return isAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/user_roles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/user_roles/$(request.auth.uid)).data.role == 'writer'
+      );
+    }
+
+    function isValidStringList(list, maxLen) {
+      return list is list &&
+        list.size() <= maxLen &&
+        (list.size() == 0 || (list[0] is string && list[0].size() <= 120));
+    }
+
+    // ── Entity Validators ──────────────────────────────────────────────────
+    function isValidPillar(category) {
+      return category in [
+        'african-business',
+        'african-markets',
+        'african-economy',
+        'african-entrepreneurs',
+        'african-billionaires',
+        'african-current-affairs'
+      ];
+    }
+
+    function isValidArticleCategory(data) {
+      return isValidPillar(data.category) || (
+        (data.status != 'published' || (data.surfaces is list && !('news' in data.surfaces))) &&
+        data.category is string &&
+        data.category.size() >= 1 &&
+        data.category.size() <= 80
+      );
+    }
+
+    function isValidArticle(data) {
+      return data.keys().hasAll([
+          'title',
+          'slug',
+          'body',
+          'category',
+          'author_uid',
+          'status',
+          'visibility',
+          'published_at',
+          'created_at_ts',
+          'updated_at_ts'
+        ]) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 240 &&
+        data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 140 && data.slug.matches('^[a-z0-9-]+$') &&
+        data.body is string && data.body.size() >= 0 && data.body.size() <= 200000 &&
+        isValidArticleCategory(data) &&
+        isValidId(data.author_uid) &&
+        data.status in ['draft', 'review', 'scheduled', 'published', 'archived', 'rejected'] &&
+        data.visibility in ['public', 'private', 'subscribers'] &&
+        (!('published_at' in data) || data.published_at == null || (data.published_at is string && data.published_at.size() >= 10 && data.published_at.size() <= 40)) &&
+        data.created_at_ts is timestamp &&
+        data.updated_at_ts is timestamp &&
+        (!('excerpt' in data) || data.excerpt == null || (data.excerpt is string && data.excerpt.size() <= 4000)) &&
+        (!('cover_image_url' in data) || data.cover_image_url == null || (data.cover_image_url is string && data.cover_image_url.size() <= 2048)) &&
+        (!('cover_alt' in data) || data.cover_alt == null || (data.cover_alt is string && data.cover_alt.size() <= 400)) &&
+        (!('image_caption' in data) || data.image_caption == null || (data.image_caption is string && data.image_caption.size() <= 600)) &&
+        (!('image_credit' in data) || data.image_credit == null || (data.image_credit is string && data.image_credit.size() <= 240)) &&
+        (!('image_type' in data) || data.image_type == null || data.image_type in ['ai', 'photo', 'collage']) &&
+        (!('section' in data) || data.section == null || (data.section is string && data.section.size() <= 80)) &&
+        (!('author_name' in data) || data.author_name == null || (data.author_name is string && data.author_name.size() <= 120)) &&
+        (!('content_type' in data) || data.content_type == null || (data.content_type is string && data.content_type.size() <= 40)) &&
+        (!('priority' in data) || data.priority == null || (data.priority is number && data.priority >= 1 && data.priority <= 5)) &&
+        (!('tags' in data) || data.tags == null || isValidStringList(data.tags, 20)) &&
+        (!('geographies' in data) || data.geographies == null || isValidStringList(data.geographies, 15)) &&
+        (!('surfaces' in data) || data.surfaces == null || isValidStringList(data.surfaces, 4));
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'role', 'createdAt', 'updatedAt']) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        (!('photoURL' in data) || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 1024)) &&
+        data.role == 'reader' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'alertsActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'alertsActive', 'createdAt', 'updatedAt']) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+        data.alertsActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBookmark(data, userId) {
+      return data.keys().hasAll(['uid', 'articleId', 'slug', 'title', 'category', 'savedAt']) &&
+        data.keys().hasOnly(['uid', 'articleId', 'slug', 'title', 'category', 'coverImageUrl', 'savedAt']) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        isValidId(data.articleId) &&
+        data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 120 && data.slug.matches('^[a-z0-9-]+$') &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 200 &&
+        data.category is string && data.category.size() >= 2 && data.category.size() <= 60 &&
+        (!('coverImageUrl' in data) || data.coverImageUrl == null || (data.coverImageUrl is string && data.coverImageUrl.size() <= 2048)) &&
+        data.savedAt is timestamp;
+    }
+
+    function isValidSubscriber(data) {
+      return data.keys().hasAll(['uid', 'email', 'source', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'source', 'active', 'createdAt', 'updatedAt']) &&
+        data.uid == request.auth.uid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+        data.source is string && data.source.size() >= 1 && data.source.size() <= 40 &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBillionaireEntry(data) {
+      return data.keys().hasAll(['slug', 'africa_rank', 'name', 'country', 'net_worth_musd', 'updated_at']) &&
+        data.keys().hasOnly([
+          'id',
+          'slug',
+          'name',
+          'country',
+          'region',
+          'africa_rank',
+          'world_rank',
+          'net_worth_musd',
+          'prev_worth_musd',
+          'wealth_source',
+          'industry',
+          'data_source',
+          'source_updated_at',
+          'created_at',
+          'updated_at'
+        ]) &&
+        data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 128 &&
+        data.africa_rank is number && data.africa_rank >= 1 && data.africa_rank <= 500 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.country is string && data.country.size() >= 2 && data.country.size() <= 80 &&
+        (!('region' in data) || data.region == null || (data.region is string && data.region.size() <= 40)) &&
+        (!('world_rank' in data) || data.world_rank == null || data.world_rank is number) &&
+        data.net_worth_musd is number && data.net_worth_musd >= 0 &&
+        (!('prev_worth_musd' in data) || data.prev_worth_musd == null || data.prev_worth_musd is number) &&
+        (!('wealth_source' in data) || data.wealth_source == null || (data.wealth_source is string && data.wealth_source.size() <= 200)) &&
+        (!('industry' in data) || data.industry == null || (data.industry is string && data.industry.size() <= 120)) &&
+        (!('data_source' in data) || data.data_source == null || (data.data_source is string && data.data_source.size() <= 40)) &&
+        (!('source_updated_at' in data) || data.source_updated_at == null || (data.source_updated_at is string && data.source_updated_at.size() <= 40)) &&
+        data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 40;
+    }
+
+    function isValidUserRole(data) {
+      return data.keys().hasAll(['user_id', 'role']) &&
+        data.keys().hasOnly(['id', 'user_id', 'role', 'created_at', 'updated_at']) &&
+        isValidId(data.user_id) &&
+        data.role in ['admin', 'editor_in_chief', 'editor', 'moderator', 'writer'];
+    }
+
+    function isValidNewsroomDoc(data) {
+      return data is map && data.size() <= 120;
+    }
+
+    function isValidTelemetryDoc(data) {
+      return data is map && data.size() <= 20;
+    }
+
+    // ── Identity, Roles & Profiles ─────────────────────────────────────────
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list, write: if false;
+    }
+
+    match /test/{docId} {
+      allow get: if isValidId(docId) && isSignedIn();
+      allow list, write: if false;
+    }
+
+    match /user_roles/{roleId} {
+      allow get: if isValidId(roleId) && (isAdmin() || (isSignedIn() && (roleId == request.auth.uid || existing().user_id == request.auth.uid)));
+      allow list: if isAdmin() || (isSignedIn() && existing().user_id == request.auth.uid);
+      allow create, update: if isAdmin() && isValidId(roleId) && isValidUserRole(incoming());
+      allow delete: if isAdmin() && isValidId(roleId);
+    }
+
+    match /articles/{articleId} {
+      allow get: if isValidId(articleId) && (
+        (existing().status == 'published' && existing().visibility == 'public') ||
+        isNewsroomMember()
+      );
+      allow list: if (existing().status == 'published' && existing().visibility == 'public') || isNewsroomMember();
+      allow create: if (isAdmin() || (isNewsroomMember() && incoming().status in ['draft', 'review'])) &&
+        isValidId(articleId) &&
+        isValidArticle(incoming()) &&
+        incoming().author_uid == request.auth.uid;
+      allow update: if (isAdmin() || (isNewsroomMember() && existing().author_uid == request.auth.uid && incoming().status in ['draft', 'review'])) &&
+        isValidId(articleId) &&
+        isValidArticle(incoming()) &&
+        (!('author_uid' in existing()) || incoming().author_uid == existing().author_uid) &&
+        (!('created_at_ts' in existing()) || incoming().created_at_ts == existing().created_at_ts);
+      allow delete: if isAdmin() && isValidId(articleId);
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])) ||
+          isAdmin()
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'alertsActive', 'updatedAt'])) ||
+            isAdmin()
+          );
+        allow delete: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /bookmarks/{bookmarkId} {
+        allow get: if isValidId(userId) && isValidId(bookmarkId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(bookmarkId) &&
+          isOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          isValidBookmark(incoming(), userId) &&
+          incoming().savedAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(bookmarkId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    match /subscribers/{subscriberId} {
+      allow get: if isValidId(subscriberId) && (
+        (isSignedIn() && (subscriberId == request.auth.uid || existing().uid == request.auth.uid)) ||
+        isAdmin()
+      );
+      allow list: if isAdmin();
+      allow create: if isVerified() &&
+        isValidId(subscriberId) &&
+        subscriberId == request.auth.uid &&
+        isValidSubscriber(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() &&
+        isValidId(subscriberId) &&
+        isValidSubscriber(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (subscriberId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'source', 'active', 'updatedAt'])) ||
+          isAdmin()
+        );
+      allow delete: if isValidId(subscriberId) && isAdmin();
+    }
+
+    match /credit_balances/{docId} {
+      allow get: if isValidId(docId) && (isAdmin() || (isSignedIn() && (docId == request.auth.uid || existing().user_id == request.auth.uid)));
+      allow list: if isAdmin() || (isSignedIn() && existing().user_id == request.auth.uid);
+      allow create, update, delete: if isAdmin() && isValidId(docId) && (request.method == 'delete' || isValidNewsroomDoc(incoming()));
+    }
+
+    match /credit_transactions/{docId} {
+      allow get: if isValidId(docId) && (isAdmin() || (isSignedIn() && existing().user_id == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().user_id == request.auth.uid);
+      allow create, update, delete: if isAdmin() && isValidId(docId) && (request.method == 'delete' || isValidNewsroomDoc(incoming()));
+    }
+
+    match /credit_packages/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /billionaire_index/{entryId} {
+      allow get: if isValidId(entryId);
+      allow list: if true;
+      allow create, update: if isAdmin() &&
+        isValidId(entryId) &&
+        isValidBillionaireEntry(incoming());
+      allow delete: if isAdmin() && isValidId(entryId);
+    }
+
+    // ── Public Read / Admin Write Collections ──────────────────────────────
+    match /site_settings/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /tv_featured/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /tv_uploads/{docId} {
+      allow get: if isValidId(docId) && (existing().status == 'ready' || isAdmin());
+      allow list: if existing().status == 'ready' || isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /ready_video_uploads/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /short_links/{docId} {
+      allow get: if isValidId(docId) && (existing().status == 'active' || isAdmin());
+      allow list: if existing().status == 'active' || isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /news_slug_redirects/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_data_cards/{docId} {
+      allow get: if isValidId(docId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /podcast_episodes/{docId} {
+      allow get: if isValidId(docId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /market_charts/{docId} {
+      allow get: if isValidId(docId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /marketplace_listings/{docId} {
+      allow get: if isValidId(docId) && (existing().status in ['active', 'published'] || isAdmin());
+      allow list: if existing().status in ['active', 'published'] || isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_sources/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_source_feeds/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_story_events/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_feed_health/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    // ── Public Telemetry & Device Subscription Create / Admin Read ─────────
+    match /page_views/{docId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(docId) && isValidTelemetryDoc(incoming());
+      allow update, delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /app_installs/{docId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(docId) && isValidTelemetryDoc(incoming());
+      allow update, delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /short_link_clicks/{docId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(docId) && isValidTelemetryDoc(incoming());
+      allow update, delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /news_push_subscriptions/{docId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isValidId(docId) && isValidTelemetryDoc(incoming()) && (isAdmin() || (incoming().token is string && incoming().token.size() >= 20));
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /news_email_subscribers/{docId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() || (isValidId(docId) && isValidTelemetryDoc(incoming()) && incoming().email is string && incoming().email.size() >= 3 && incoming().email.size() <= 254);
+      allow update, delete: if isAdmin() && isValidId(docId);
+    }
+
+    // ── Internal Newsroom Desk Collections ─────────────────────────────────
+    match /newsroom_settings/{docId} {
+      allow get: if isValidId(docId) && isNewsroomMember();
+      allow list: if isNewsroomMember();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /app_settings/{docId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_leads/{docId} {
+      allow get: if isValidId(docId) && isNewsroomMember();
+      allow list: if isNewsroomMember();
+      allow create, update: if isNewsroomMember() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_lead_suggestions/{docId} {
+      allow get: if isValidId(docId) && isNewsroomMember();
+      allow list: if isNewsroomMember();
+      allow create, update: if isNewsroomMember() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /news_stories/{docId} {
+      allow get: if isValidId(docId) && isNewsroomMember();
+      allow list: if isNewsroomMember();
+      allow create, update: if isNewsroomMember() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_intelligence/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_signals/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_story_signals/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_story_clusters/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_event_claims/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_event_conflicts/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /news_push_log/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_followups/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_ai_cache/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_ai_usage/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_social_accounts/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_social_queue/{docId} {
+      allow get: if isValidId(docId) && (
+        (
+          existing().post_kind == 'video' && (
+            existing().status in ['published', 'sent'] ||
+            (existing().status == 'pending' && existing().approval_state == 'approved')
+          )
+        ) ||
+        isAdmin()
+      );
+      allow list: if (
+        existing().post_kind == 'video' && (
+          existing().status in ['published', 'sent'] ||
+          (existing().status == 'pending' && existing().approval_state == 'approved')
+        )
+      ) || isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_social_deleted/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_social_edits/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_repost_schedules/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_quote_cards/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_whatsapp_destinations/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_publication_queue/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_visual_tasks/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_visual_assets/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /news_media_gallery/{docId} {
+      allow get: if isValidId(docId) && isNewsroomMember();
+      allow list: if isNewsroomMember();
+      allow create, update: if isNewsroomMember() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /news_post_image_history/{docId} {
+      allow get: if isValidId(docId) && isNewsroomMember();
+      allow list: if isNewsroomMember();
+      allow create, update: if isNewsroomMember() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_events/{docId} {
+      allow get: if isValidId(docId) && isNewsroomMember();
+      allow list: if isNewsroomMember();
+      allow create, update: if isNewsroomMember() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_runs/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /news_article_versions/{docId} {
+      allow get: if isValidId(docId) && isNewsroomMember();
+      allow list: if isNewsroomMember();
+      allow create, update: if isNewsroomMember() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /evergreen_opportunities/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /podcasts/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /podcast_presenters/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /podcast_characters/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /market_races/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /push_subscriptions/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /audio_projects/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /video_projects/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /brand_content/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /brand_schedule/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /social_campaigns/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /social_posts/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /social_post_variants/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /publer_accounts/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /ebooks/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+  }
+}

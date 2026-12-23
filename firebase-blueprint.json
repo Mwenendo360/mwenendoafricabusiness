@@ -1,0 +1,674 @@
+{
+  "entities": {
+    "Article": {
+      "title": "Article",
+      "description": "Published or draft news story stored in Firestore for Mwenendo News.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 240,
+          "description": "Headline of the article"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140,
+          "pattern": "^[a-z0-9-]+$",
+          "description": "URL-safe slug"
+        },
+        "excerpt": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Short summary / standfirst"
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 200000,
+          "description": "Article markdown body"
+        },
+        "cover_image_url": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Cover image URL or proxy path"
+        },
+        "cover_alt": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Accessible alt text"
+        },
+        "image_caption": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Photo caption"
+        },
+        "image_credit": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Image credit"
+        },
+        "image_type": {
+          "type": "string",
+          "enum": ["ai", "photo", "collage"],
+          "description": "Visual source type"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "african-business",
+            "african-markets",
+            "african-economy",
+            "african-entrepreneurs",
+            "african-billionaires",
+            "african-current-affairs"
+          ],
+          "description": "One of the six Mwenendo editorial pillars"
+        },
+        "section": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Subcategory slug"
+        },
+        "author_name": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Public byline"
+        },
+        "author_uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "description": "Firebase Auth UID of the publishing editor"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "review", "scheduled", "published", "archived", "rejected"],
+          "description": "Publication workflow status"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public", "private", "subscribers"],
+          "description": "Reader visibility"
+        },
+        "content_type": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Format label (article, explainer, analysis, opinion, fact_check, breaking)"
+        },
+        "priority": {
+          "type": "number",
+          "description": "Editorial placement weight (1-5)"
+        },
+        "tags": {
+          "type": "array",
+          "description": "Bounded editorial topic tags (max 20)"
+        },
+        "geographies": {
+          "type": "array",
+          "description": "Bounded geography slugs (max 15)"
+        },
+        "surfaces": {
+          "type": "array",
+          "description": "Distribution surfaces (max 4)"
+        },
+        "published_at": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO-8601 publication timestamp string"
+        },
+        "created_at_ts": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created"
+        },
+        "updated_at_ts": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated"
+        }
+      },
+      "required": [
+        "title",
+        "slug",
+        "body",
+        "category",
+        "author_uid",
+        "status",
+        "visibility",
+        "published_at",
+        "created_at_ts",
+        "updated_at_ts"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Non-PII reader profile stored at /users/{userId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "role": {
+          "type": "string",
+          "enum": ["reader"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII & alert preferences stored at /users/{userId}/private/{docId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "alertsActive": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "alertsActive", "createdAt", "updatedAt"]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "Saved article bookmark belonging to a user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "articleId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "slug": {
+          "type": "string",
+          "maxLength": 120,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "coverImageUrl": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "savedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "articleId", "slug", "title", "category", "savedAt"]
+    },
+    "Subscriber": {
+      "title": "Subscriber",
+      "description": "Authenticated reader email breaking-alert subscription.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "source", "active", "createdAt", "updatedAt"]
+    },
+    "BillionaireEntry": {
+      "title": "BillionaireEntry",
+      "description": "Ranked African billionaire valuation entry.",
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "africa_rank": {
+          "type": "number"
+        },
+        "world_rank": {
+          "type": "number"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "country": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "region": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "net_worth_musd": {
+          "type": "number"
+        },
+        "prev_worth_musd": {
+          "type": "number"
+        },
+        "wealth_source": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "industry": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "data_source": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "source_updated_at": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updated_at": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": ["slug", "africa_rank", "name", "country", "net_worth_musd", "updated_at"]
+    },
+    "UserRole": {
+      "title": "UserRole",
+      "description": "Role assignment mapping a Firebase Auth UID to a newsroom capability level.",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "editor_in_chief", "editor", "moderator", "writer"]
+        }
+      },
+      "required": ["user_id", "role"]
+    },
+    "NewsroomRecord": {
+      "title": "NewsroomRecord",
+      "description": "Operational newsroom desk, workflow, media gallery, social queue, or site configuration document.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "updated_at": {
+          "type": "string",
+          "maxLength": 40
+        }
+      }
+    }
+  },
+  "firestore": {
+    "/articles/{articleId}": {
+      "schema": { "$ref": "#/entities/Article" },
+      "description": "Published news stories and editor drafts. Public reads restricted to published & public records; writes restricted to verified newsroom editors and admins."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Publicly-safe user profile documents (no PII). Strict owner-only read/write."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated user PII and alert subscription preferences. Owner or admin only."
+    },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/Bookmark" },
+      "description": "Saved stories per user. Owner-only read/write gated on parent user doc existence."
+    },
+    "/subscribers/{subscriberId}": {
+      "schema": { "$ref": "#/entities/Subscriber" },
+      "description": "Breaking-news email alert subscriptions. Owner can get/create/update their own document; admins can list."
+    },
+    "/billionaire_index/{entryId}": {
+      "schema": { "$ref": "#/entities/BillionaireEntry" },
+      "description": "Mwenendo Billionaire Index rankings. Public read for active rows; admin-only write."
+    },
+    "/user_roles/{roleId}": {
+      "schema": { "$ref": "#/entities/UserRole" },
+      "description": "Editorial and administrative RBAC role records."
+    },
+    "/app_settings/{docId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Administrative platform settings and monetization toggles."
+    },
+    "/app_installs/{installId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "PWA installation telemetry events."
+    },
+    "/credit_packages/{packageId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Credit top-up packages. Public read, admin write."
+    },
+    "/credit_balances/{balanceId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Per-user AI/studio credit balance."
+    },
+    "/credit_transactions/{txId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Audit log of credit grants and debits."
+    },
+    "/marketplace_listings/{listingId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Mwenendo marketplace listings."
+    },
+    "/newsroom_settings/{docId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Newsroom automation, operating mode, and editorial configuration."
+    },
+    "/newsroom_leads/{leadId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Story leads tracked across discovery, triage, writing, and verification."
+    },
+    "/newsroom_lead_suggestions/{suggestionId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Suggested follow-ups and lead ideas."
+    },
+    "/newsroom_intelligence/{itemId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Hourly News Brief intelligence board entries."
+    },
+    "/newsroom_signals/{signalId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Early editorial signals captured during sweeps."
+    },
+    "/newsroom_story_signals/{signalId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Structured feed signals feeding story clustering."
+    },
+    "/newsroom_story_clusters/{clusterId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Deduplicated multi-source story clusters."
+    },
+    "/newsroom_sources/{sourceId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Editorial feed sources and source tier registry."
+    },
+    "/newsroom_source_feeds/{feedId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Machine-readable RSS/Atom/JSON source feed endpoints."
+    },
+    "/newsroom_story_events/{eventId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Intelligence signals and candidate story events ranked by the radar."
+    },
+    "/newsroom_event_claims/{claimId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Extracted claims attached to story events."
+    },
+    "/newsroom_event_conflicts/{conflictId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Detected conflicting factual claims across sources for editorial triage."
+    },
+    "/newsroom_feed_health/{channelId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Operational health and delivery metrics per feed channel."
+    },
+    "/newsroom_followups/{followupId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Scheduled follow-up angles for developing stories."
+    },
+    "/newsroom_ai_cache/{cacheId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Cached AI editorial classification and summary results."
+    },
+    "/newsroom_ai_usage/{usageId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "AI token and cost usage accounting records."
+    },
+    "/newsroom_social_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Social publishing and monitoring accounts."
+    },
+    "/newsroom_social_queue/{queueId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Picture Posts, Data Cards, and video social distribution queue."
+    },
+    "/newsroom_social_deleted/{docId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Deletion markers preventing re-queuing of editor-removed social items."
+    },
+    "/newsroom_social_edits/{editId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Editor overrides for social copy and captions."
+    },
+    "/newsroom_repost_schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Recurring social repost schedules."
+    },
+    "/newsroom_quote_cards/{cardId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Generated editorial quote cards."
+    },
+    "/newsroom_whatsapp_destinations/{destId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "WhatsApp channels and group distribution targets."
+    },
+    "/newsroom_publication_queue/{entryId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Paced publication release queue."
+    },
+    "/newsroom_visual_tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Visual artwork task queue."
+    },
+    "/newsroom_visual_assets/{assetId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Submitted visual assets library."
+    },
+    "/news_stories/{storyId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Editorial story source dossiers, planning JSON, and draft bodies."
+    },
+    "/news_media_gallery/{mediaId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Newsroom media gallery metadata and retirement flags."
+    },
+    "/news_post_image_history/{entryId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Historical cover images generated or assigned per article."
+    },
+    "/newsroom_events/{eventId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Pipeline audit and desk event log."
+    },
+    "/newsroom_runs/{runId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Scheduled and manual pipeline execution records."
+    },
+    "/news_article_versions/{versionId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Article revision history and approval proposals."
+    },
+    "/evergreen_opportunities/{itemId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "High-performing evergreen story opportunities."
+    },
+    "/short_links/{linkId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Mwenendo short-link redirects and click counters."
+    },
+    "/short_link_clicks/{clickId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Anonymous short-link redirect click analytics."
+    },
+    "/tv_uploads/{uploadId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Legacy Mwenendo TV broadcast uploads."
+    },
+    "/ready_video_uploads/{uploadId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Finished Mwenendo TV broadcast uploads."
+    },
+    "/tv_featured/{docId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Featured Mwenendo TV broadcast configuration."
+    },
+    "/podcasts/{podcastId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Legacy podcast studio episodes."
+    },
+    "/podcast_episodes/{episodeId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Podcast studio episodes."
+    },
+    "/podcast_presenters/{presenterId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Legacy reusable podcast studio presenters."
+    },
+    "/podcast_characters/{characterId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Reusable podcast studio presenters and voices."
+    },
+    "/market_races/{raceId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Legacy market race chart projects."
+    },
+    "/market_charts/{chartId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Market race animated chart studio projects."
+    },
+    "/site_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Public site configuration settings."
+    },
+    "/page_views/{viewId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Reader article view analytics events."
+    },
+    "/push_subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Legacy browser push notification subscriptions."
+    },
+    "/news_push_subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Web push notification subscriptions."
+    },
+    "/news_push_log/{logId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Delivery audit log for breaking-news push notifications."
+    },
+    "/news_email_subscribers/{subId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Email newsletter alert subscribers (PII restricted)."
+    },
+    "/news_slug_redirects/{slugId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Legacy-to-canonical public article slug redirects."
+    },
+    "/newsroom_data_cards/{cardId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Published Data Focus cards and draft editorial chart cards."
+    },
+    "/audio_projects/{projectId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Audio narration studio projects."
+    },
+    "/video_projects/{projectId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Video production studio projects."
+    },
+    "/brand_content/{contentId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Brand creative library items."
+    },
+    "/brand_schedule/{scheduleId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Scheduled brand publication items."
+    },
+    "/social_campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Social campaign metadata."
+    },
+    "/social_posts/{postId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Scheduled and published studio social posts."
+    },
+    "/social_post_variants/{variantId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Platform variants for studio social posts."
+    },
+    "/publer_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "External social scheduler connected accounts."
+    },
+    "/ebooks/{ebookId}": {
+      "schema": { "$ref": "#/entities/NewsroomRecord" },
+      "description": "Legacy ebook metadata referenced by analytics."
+    }
+  }
+}

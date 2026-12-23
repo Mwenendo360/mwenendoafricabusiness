@@ -1,0 +1,12 @@
+# Mwenendo
+
+> Mwenendo is an independent business, economy and markets publication tracking the companies, money and economic trends shaping Kenya and Africa, and the global forces moving markets.
+
+Mwenendo makes business make sense: reported, verified journalism written in plain language, with Kenyan companies and the Kenyan economy first, African business next, and the global economy in context.
+
+## Pages
+
+- [Home](https://mwenendo.news/): The Mwenendo homepage and latest coverage.
+- [News](https://mwenendo.news/): All published Mwenendo stories.
+- [About](https://mwenendo.news/about): Mission, editorial approach and the team.
+- [Editorial Policy](https://mwenendo.news/editorial-policy): Sourcing, verification and corrections standards.

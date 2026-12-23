@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Disallow: /newsroom
+Disallow: /admin
+Disallow: /auth
+Disallow: /reset-password
+Disallow: /api/
+
+Sitemap: https://mwenendoafrica.business/news-sitemap.xml

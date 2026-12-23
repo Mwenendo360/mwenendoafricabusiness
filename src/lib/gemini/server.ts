@@ -1,0 +1,570 @@
+import { GoogleGenAI } from "@google/genai";
+
+const USER_AGENT_HEADER = { "User-Agent": "aistudio-build" } as const;
+
+export const GEMINI_MODELS = {
+  text: "gemini-4-hydrogen",
+  pro: "gemini-4-neon",
+  lite: "gemini-3.5-flash-lite",
+  image: "gemini-3.1-flash-lite-image",
+  tts: "gemini-3.8-flash-lite-tts",
+  ttsDialogue: "gemini-3.8-flash-tts",
+  video: "gemini-omni-1.2-flash",
+} as const;
+
+let _ai: GoogleGenAI | null = null;
+let _audioAi: GoogleGenAI | null = null;
+let _mediaBetaAi: GoogleGenAI | null = null;
+
+function requireGeminiApiKey(): string {
+  const key = process.env["GEMINI_API_KEY"]?.trim();
+  if (!key) {
+    throw new Error(
+      "GEMINI_API_KEY is not configured. Add it in Settings > Secrets to use AI features.",
+    );
+  }
+  return key;
+}
+
+export function hasGeminiApiKey(): boolean {
+  return Boolean(process.env["GEMINI_API_KEY"]?.trim());
+}
+
+export function getGeminiClient(): GoogleGenAI {
+  const apiKey = requireGeminiApiKey();
+  if (!_ai) {
+    _ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: USER_AGENT_HEADER },
+    });
+  }
+  return _ai;
+}
+
+export function getGeminiAudioClient(): GoogleGenAI {
+  const apiKey = requireGeminiApiKey();
+  if (!_audioAi) {
+    _audioAi = new GoogleGenAI({
+      apiKey,
+      apiVersion: "v1beta",
+      httpOptions: { headers: USER_AGENT_HEADER },
+    });
+  }
+  return _audioAi;
+}
+
+export function getGeminiMediaBetaClient(): GoogleGenAI {
+  const apiKey = requireGeminiApiKey();
+  if (!_mediaBetaAi) {
+    _mediaBetaAi = new GoogleGenAI({
+      apiKey,
+      apiVersion: "v1beta",
+      httpOptions: { timeout: 300_000, headers: USER_AGENT_HEADER },
+    });
+  }
+  return _mediaBetaAi;
+}
+
+const GEMINI_VOICE_MAP = {
+  alloy: "Kore",
+  ash: "Charon",
+  ballad: "Puck",
+  coral: "Zephyr",
+  echo: "Fenrir",
+  fable: "Puck",
+  nova: "Kore",
+  onyx: "Charon",
+  sage: "Zephyr",
+  shimmer: "Kore",
+  verse: "Fenrir",
+} as const;
+
+export function mapToGeminiVoice(voice: string): "Kore" | "Puck" | "Charon" | "Fenrir" | "Zephyr" {
+  const lower = voice.trim().toLowerCase() as keyof typeof GEMINI_VOICE_MAP;
+  return GEMINI_VOICE_MAP[lower] ?? "Charon";
+}
+
+export class GeminiApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "GeminiApiError";
+    this.status = status;
+  }
+}
+
+function isThinkingModel(model: string): boolean {
+  const m = model.toLowerCase();
+  return (
+    m.startsWith("gemini-4-") ||
+    m.includes("helium") ||
+    m.includes("hydrogen") ||
+    m.includes("neon") ||
+    m.includes("carbon") ||
+    m.includes("argon")
+  );
+}
+
+function buildGenerationConfig(
+  model: string,
+  maxTokens?: number,
+): { max_output_tokens: number } | undefined {
+  if (!maxTokens || maxTokens <= 0) return undefined;
+  // On thinking models, max_output_tokens includes reasoning tokens; sending
+  // tight caps causes status="incomplete" with empty output_text.
+  if (isThinkingModel(model) && maxTokens < 8_192) return undefined;
+  return { max_output_tokens: maxTokens };
+}
+
+function extractInteractionText(interaction: {
+  output_text?: string;
+  steps?: Array<{
+    type?: string;
+    content?: Array<{ type?: string; text?: string }>;
+  }>;
+}): string {
+  const direct = interaction.output_text?.trim();
+  if (direct) return direct;
+  const parts: string[] = [];
+  for (const step of interaction.steps ?? []) {
+    if (step.type !== "model_output") continue;
+    for (const block of step.content ?? []) {
+      if (block.type === "text" && typeof block.text === "string" && block.text.trim()) {
+        parts.push(block.text);
+      }
+    }
+  }
+  return parts.join("").trim();
+}
+
+export function classifyGeminiError(err: unknown): GeminiApiError {
+  if (err instanceof GeminiApiError) return err;
+  const record =
+    err && typeof err === "object"
+      ? (err as { status?: unknown; statusCode?: unknown; name?: unknown; code?: unknown })
+      : null;
+  const msg = err instanceof Error ? err.message : String(err);
+  const name = typeof record?.name === "string" ? record.name : "";
+  const code = typeof record?.code === "string" ? record.code : "";
+  if (name === "AbortError" || code === "ABORT_ERR" || /timed?\s*out/i.test(msg)) {
+    return new GeminiApiError(504, "Gemini request timed out. Please try again.");
+  }
+  const numericStatus =
+    typeof record?.status === "number" && record.status >= 400 && record.status < 600
+      ? record.status
+      : typeof record?.statusCode === "number" &&
+          record.statusCode >= 400 &&
+          record.statusCode < 600
+        ? record.statusCode
+        : null;
+  const statusMatch = msg.match(/\b(400|401|402|403|404|429|500|502|503|504)\b/);
+  const status = numericStatus ?? (statusMatch ? Number(statusMatch[1]) : 500);
+  if (status === 429 || /RESOURCE_EXHAUSTED/i.test(msg)) {
+    return new GeminiApiError(
+      429,
+      "Gemini rate limit or quota reached. Please try again in a moment or check your billing tier.",
+    );
+  }
+  if (status === 402 || status === 403 || /PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
+    return new GeminiApiError(
+      status === 402 ? 402 : 403,
+      "Please check your Gemini API key or billing tier in Settings > Secrets.",
+    );
+  }
+  return new GeminiApiError(status, msg);
+}
+
+export type InlineImageInput = { data: string; mimeType?: string } | string;
+
+function parseImageBlock(img: InlineImageInput): {
+  type: "image";
+  data: string;
+  mime_type: string;
+} {
+  if (typeof img === "string") {
+    const m = /^data:([^;]+);base64,(.+)$/s.exec(img.trim());
+    if (m) {
+      return { type: "image", data: m[2]!, mime_type: m[1]! };
+    }
+    return {
+      type: "image",
+      data: img.replace(/^data:[^;]+;base64,/, ""),
+      mime_type: "image/png",
+    };
+  }
+  return {
+    type: "image",
+    data: img.data.replace(/^data:[^;]+;base64,/, ""),
+    mime_type: img.mimeType || "image/png",
+  };
+}
+
+function buildTextOrMultimodalInput(user: string, image?: InlineImageInput) {
+  if (!image) return user;
+  return [parseImageBlock(image), { type: "text" as const, text: user }];
+}
+
+export async function geminiText(opts: {
+  system: string;
+  user: string;
+  image?: InlineImageInput;
+  model?: string;
+  maxTokens?: number;
+  timeoutMs?: number;
+}): Promise<string> {
+  const model = opts.model ?? GEMINI_MODELS.text;
+  try {
+    const ai = getGeminiClient();
+    const generationConfig = buildGenerationConfig(model, opts.maxTokens);
+    let interaction = await ai.interactions.create(
+      {
+        model,
+        input: buildTextOrMultimodalInput(opts.user, opts.image),
+        system_instruction: opts.system,
+        ...(generationConfig ? { generation_config: generationConfig } : {}),
+        store: false,
+      },
+      opts.timeoutMs ? { timeout: opts.timeoutMs } : undefined,
+    );
+    let text = extractInteractionText(interaction as never);
+    if (!text && interaction.status === "incomplete" && generationConfig) {
+      interaction = await ai.interactions.create(
+        {
+          model,
+          input: buildTextOrMultimodalInput(opts.user, opts.image),
+          system_instruction: opts.system,
+          store: false,
+        },
+        opts.timeoutMs ? { timeout: opts.timeoutMs } : undefined,
+      );
+      text = extractInteractionText(interaction as never);
+    }
+    if (!text) {
+      throw new Error(
+        `Gemini returned an empty response (status: ${interaction.status ?? "unknown"}).`,
+      );
+    }
+    return text;
+  } catch (err) {
+    throw classifyGeminiError(err);
+  }
+}
+
+export function extractFirstJson<T>(text: string): T | undefined {
+  const cleaned = text
+    .replace(/^```(?:json)?/i, "")
+    .replace(/```$/i, "")
+    .trim();
+  const start = cleaned.search(/[{[]/);
+  if (start < 0) return undefined;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{" || ch === "[") depth++;
+    else if (ch === "}" || ch === "]") {
+      depth--;
+      if (depth === 0) {
+        try {
+          return JSON.parse(cleaned.slice(start, i + 1)) as T;
+        } catch {
+          return undefined;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+export async function geminiJsonWithUsage<T>(opts: {
+  system: string;
+  user: string;
+  image?: InlineImageInput;
+  schema?: Record<string, unknown>;
+  model?: string;
+  maxTokens?: number;
+  timeoutMs?: number;
+}): Promise<{ data: T; promptTokens: number; completionTokens: number; model: string }> {
+  const model = opts.model ?? GEMINI_MODELS.text;
+  try {
+    const ai = getGeminiClient();
+    const generationConfig = buildGenerationConfig(model, opts.maxTokens);
+    const responseFormat = opts.schema
+      ? { type: "text" as const, mime_type: "application/json" as const, schema: opts.schema }
+      : { type: "text" as const, mime_type: "application/json" as const };
+    let interaction = await ai.interactions.create(
+      {
+        model,
+        input: buildTextOrMultimodalInput(opts.user, opts.image),
+        system_instruction: opts.system,
+        ...(generationConfig ? { generation_config: generationConfig } : {}),
+        response_format: responseFormat,
+        store: false,
+      },
+      opts.timeoutMs ? { timeout: opts.timeoutMs } : undefined,
+    );
+    let raw = extractInteractionText(interaction as never);
+    let parsed = extractFirstJson<T>(raw);
+    if (parsed === undefined && interaction.status === "incomplete" && generationConfig) {
+      interaction = await ai.interactions.create(
+        {
+          model,
+          input: buildTextOrMultimodalInput(opts.user, opts.image),
+          system_instruction: opts.system,
+          response_format: responseFormat,
+          store: false,
+        },
+        opts.timeoutMs ? { timeout: opts.timeoutMs } : undefined,
+      );
+      raw = extractInteractionText(interaction as never);
+      parsed = extractFirstJson<T>(raw);
+    }
+    if (parsed === undefined) {
+      throw new Error(
+        `Gemini returned unreadable structured JSON (status: ${interaction.status ?? "unknown"}).`,
+      );
+    }
+    const promptTokens = Number(
+      interaction.usage?.total_input_tokens ??
+        Math.ceil((opts.system.length + opts.user.length) / 4),
+    );
+    const completionTokens = Number(
+      interaction.usage?.total_output_tokens ?? Math.ceil(raw.length / 4),
+    );
+    return { data: parsed, promptTokens, completionTokens, model };
+  } catch (err) {
+    throw classifyGeminiError(err);
+  }
+}
+
+export type MultimodalInputPart =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mime_type: string }
+  | { type: "audio"; data: string; mime_type: string }
+  | { type: "document"; data: string; mime_type: string };
+
+export async function geminiJson<T>(opts: {
+  system: string;
+  user: string;
+  image?: InlineImageInput;
+  schema?: Record<string, unknown>;
+  model?: string;
+  maxTokens?: number;
+  timeoutMs?: number;
+}): Promise<T> {
+  const res = await geminiJsonWithUsage<T>(opts);
+  return res.data;
+}
+
+export async function geminiMultimodalJson<T>(opts: {
+  system: string;
+  parts: MultimodalInputPart[];
+  schema?: Record<string, unknown>;
+  model?: string;
+  maxTokens?: number;
+  timeoutMs?: number;
+}): Promise<T> {
+  const model = opts.model ?? GEMINI_MODELS.pro;
+  try {
+    const ai = getGeminiClient();
+    const generationConfig = buildGenerationConfig(model, opts.maxTokens);
+    const responseFormat = opts.schema
+      ? { type: "text" as const, mime_type: "application/json" as const, schema: opts.schema }
+      : { type: "text" as const, mime_type: "application/json" as const };
+    let interaction = await ai.interactions.create(
+      {
+        model,
+        input: opts.parts as never,
+        system_instruction: opts.system,
+        ...(generationConfig ? { generation_config: generationConfig } : {}),
+        response_format: responseFormat,
+        store: false,
+      },
+      opts.timeoutMs ? { timeout: opts.timeoutMs } : undefined,
+    );
+    let raw = extractInteractionText(interaction as never);
+    let parsed = extractFirstJson<T>(raw);
+    if (parsed === undefined && interaction.status === "incomplete" && generationConfig) {
+      interaction = await ai.interactions.create(
+        {
+          model,
+          input: opts.parts as never,
+          system_instruction: opts.system,
+          response_format: responseFormat,
+          store: false,
+        },
+        opts.timeoutMs ? { timeout: opts.timeoutMs } : undefined,
+      );
+      raw = extractInteractionText(interaction as never);
+      parsed = extractFirstJson<T>(raw);
+    }
+    if (parsed === undefined) {
+      throw new Error(
+        `Gemini returned unreadable structured JSON (status: ${interaction.status ?? "unknown"}).`,
+      );
+    }
+    return parsed;
+  } catch (err) {
+    throw classifyGeminiError(err);
+  }
+}
+
+export async function geminiSpeak(opts: {
+  text: string;
+  style?: string;
+  voice?: string;
+  dialogue?: boolean;
+}): Promise<{ base64: string; mimeType: string }> {
+  try {
+    const audioAi = getGeminiAudioClient();
+    const mappedVoice = mapToGeminiVoice(opts.voice ?? "onyx");
+    const interaction = await audioAi.interactions.create({
+      model: opts.dialogue ? GEMINI_MODELS.ttsDialogue : GEMINI_MODELS.tts,
+      input: [
+        {
+          type: "text",
+          text: opts.text,
+          ...(opts.style
+            ? {
+                annotations: [
+                  {
+                    type: "speech_metadata" as const,
+                    style: opts.style,
+                  },
+                ],
+              }
+            : {}),
+        },
+      ],
+      response_format: { type: "audio" },
+      generation_config: {
+        speech_config: [{ language: "en-US", voice: mappedVoice }],
+      },
+      store: false,
+    });
+    const audio = interaction.output_audio;
+    if (!audio?.data) {
+      throw new Error("Gemini TTS returned no audio output.");
+    }
+    return {
+      base64: audio.data,
+      mimeType: audio.mime_type || "audio/wav",
+    };
+  } catch (err) {
+    throw classifyGeminiError(err);
+  }
+}
+
+export async function geminiGenerateImage(opts: {
+  prompt: string;
+  aspectRatio?: "1:1" | "16:9" | "9:16" | "3:2" | "2:3" | "4:3" | "3:4" | "4:5" | "5:4";
+  referenceImages?: Array<{ base64: string; mimeType: string }>;
+  model?: string;
+}): Promise<{ base64: string; mimeType: string } | null> {
+  try {
+    const ai = getGeminiClient();
+    const input =
+      opts.referenceImages && opts.referenceImages.length > 0
+        ? [
+            ...opts.referenceImages.map((img) => ({
+              type: "image" as const,
+              data: img.base64.replace(/^data:[^;]+;base64,/, ""),
+              mime_type: img.mimeType || "image/png",
+            })),
+            { type: "text" as const, text: opts.prompt },
+          ]
+        : opts.prompt;
+
+    const interaction = await ai.interactions.create({
+      model: opts.model ?? GEMINI_MODELS.image,
+      input,
+      response_format: {
+        type: "image",
+        aspect_ratio: opts.aspectRatio ?? "16:9",
+      },
+      store: false,
+    });
+
+    const img = interaction.output_image;
+    if (img?.data) {
+      return { base64: img.data, mimeType: img.mime_type || "image/png" };
+    }
+    for (const step of interaction.steps ?? []) {
+      if (step.type === "model_output") {
+        for (const block of step.content ?? []) {
+          if (block.type === "image" && block.data) {
+            return { base64: block.data, mimeType: block.mime_type || "image/png" };
+          }
+        }
+      }
+    }
+    return null;
+  } catch (err) {
+    throw classifyGeminiError(err);
+  }
+}
+
+export async function geminiGenerateVideo(opts: {
+  prompt: string;
+  image?: InlineImageInput;
+  aspectRatio?: "16:9" | "9:16";
+  durationSeconds?: number;
+  resolution?: "360p" | "720p" | "1080p";
+}): Promise<Buffer> {
+  try {
+    const mediaBetaAi = getGeminiMediaBetaClient();
+    const seconds = Math.min(15, Math.max(3, Math.round(opts.durationSeconds ?? 5)));
+    const input = opts.image
+      ? [parseImageBlock(opts.image), { type: "text" as const, text: opts.prompt }]
+      : opts.prompt;
+
+    const interaction = await mediaBetaAi.interactions.create(
+      {
+        model: GEMINI_MODELS.video,
+        input,
+        background: false,
+        store: false,
+        stream: false,
+        response_format: {
+          type: "video",
+          aspect_ratio: opts.aspectRatio ?? "16:9",
+          duration: `${seconds}s`,
+          resolution: opts.resolution ?? "720p",
+        },
+      },
+      { timeout: 300_000 },
+    );
+
+    const videoPart = interaction.output_video;
+    if (videoPart?.data) {
+      return Buffer.from(videoPart.data, "base64");
+    }
+    if (videoPart?.uri) {
+      const parsedUri = new URL(videoPart.uri);
+      if (
+        parsedUri.protocol !== "https:" ||
+        parsedUri.hostname !== "generativelanguage.googleapis.com"
+      ) {
+        throw new Error(`Unexpected video output host: ${parsedUri.origin}`);
+      }
+      const upstream = await fetch(parsedUri, {
+        headers: { "x-goog-api-key": requireGeminiApiKey() },
+      });
+      if (!upstream.ok) {
+        throw new Error(`Video download failed: HTTP ${upstream.status}`);
+      }
+      return Buffer.from(await upstream.arrayBuffer());
+    }
+    throw new Error(`No video output returned (status: ${interaction.status ?? "unknown"})`);
+  } catch (err) {
+    throw classifyGeminiError(err);
+  }
+}

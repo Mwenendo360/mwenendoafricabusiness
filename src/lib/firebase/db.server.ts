@@ -1,0 +1,1645 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash, randomUUID } from "node:crypto";
+import firebaseConfig from "../../../firebase-applet-config.json";
+
+const PROJECT_ID = firebaseConfig.projectId;
+const DATABASE_ID = firebaseConfig.firestoreDatabaseId || "(default)";
+const STORAGE_BUCKET = firebaseConfig.storageBucket;
+
+const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents`;
+const STORAGE_UPLOAD_BASE = `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET}/o`;
+
+const TIMESTAMP_FIELDS = new Set([
+  "created_at_ts",
+  "updated_at_ts",
+  "createdAt",
+  "updatedAt",
+  "savedAt",
+]);
+
+function collectionForTable(table: string): string {
+  switch (table) {
+    case "news_posts":
+      return "articles";
+    case "newsletter_subscribers":
+      return "subscribers";
+    default:
+      return table;
+  }
+}
+
+export type FirestoreValue =
+  | { nullValue: null }
+  | { booleanValue: boolean }
+  | { integerValue: string }
+  | { doubleValue: number }
+  | { timestampValue: string }
+  | { stringValue: string }
+  | { arrayValue: { values?: FirestoreValue[] } }
+  | { mapValue: { fields?: Record<string, FirestoreValue> } };
+
+type FirestoreDocument = {
+  name: string;
+  fields?: Record<string, FirestoreValue>;
+  createTime?: string;
+  updateTime?: string;
+};
+
+export function toFirestoreValue(val: unknown, key?: string): FirestoreValue {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === "boolean") return { booleanValue: val };
+  if (typeof val === "number") {
+    if (!Number.isFinite(val)) return { nullValue: null };
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (val instanceof Date) {
+    return { timestampValue: val.toISOString() };
+  }
+  if (typeof val === "string") {
+    if (key && TIMESTAMP_FIELDS.has(key) && /^\d{4}-\d{2}-\d{2}T/.test(val)) {
+      return { timestampValue: val };
+    }
+    return { stringValue: val };
+  }
+  if (Array.isArray(val)) {
+    return {
+      arrayValue: {
+        values: val.map((item) => toFirestoreValue(item)),
+      },
+    };
+  }
+  if (typeof val === "object") {
+    const fields: Record<string, FirestoreValue> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v !== undefined) {
+        fields[k] = toFirestoreValue(v, k);
+      }
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+export function fromFirestoreValue(v: FirestoreValue | undefined): unknown {
+  if (!v) return null;
+  if ("nullValue" in v) return null;
+  if ("booleanValue" in v) return v.booleanValue;
+  if ("integerValue" in v) return Number(v.integerValue);
+  if ("doubleValue" in v) return v.doubleValue;
+  if ("timestampValue" in v) return v.timestampValue;
+  if ("stringValue" in v) return v.stringValue;
+  if ("arrayValue" in v) {
+    return (v.arrayValue.values ?? []).map((item) => fromFirestoreValue(item));
+  }
+  if ("mapValue" in v) {
+    const out: Record<string, unknown> = {};
+    for (const [k, fv] of Object.entries(v.mapValue.fields ?? {})) {
+      out[k] = fromFirestoreValue(fv);
+    }
+    return out;
+  }
+  return null;
+}
+
+function docToRow(doc: FirestoreDocument, table: string): Record<string, unknown> {
+  const id = doc.name.split("/").pop() ?? "";
+  const row: Record<string, unknown> = { id };
+  for (const [k, v] of Object.entries(doc.fields ?? {})) {
+    row[k] = fromFirestoreValue(v);
+  }
+  if (!row["created_at"] && (row["created_at_ts"] || doc.createTime)) {
+    row["created_at"] = row["created_at_ts"] ?? doc.createTime;
+  }
+  if (!row["updated_at"] && (row["updated_at_ts"] || doc.updateTime)) {
+    row["updated_at"] = row["updated_at_ts"] ?? doc.updateTime;
+  }
+  if (table === "news_posts") {
+    row["visibility"] = row["visibility"] ?? "public";
+    row["status"] = row["status"] ?? "draft";
+    row["desk_stage"] =
+      row["desk_stage"] ?? (row["status"] === "published" ? "published" : "draft");
+    row["surfaces"] = Array.isArray(row["surfaces"]) ? row["surfaces"] : ["news"];
+    row["tags"] = Array.isArray(row["tags"]) ? row["tags"] : [];
+    row["geographies"] = Array.isArray(row["geographies"]) ? row["geographies"] : [];
+    row["placements"] = Array.isArray(row["placements"]) ? row["placements"] : [];
+    row["extra_categories"] = Array.isArray(row["extra_categories"]) ? row["extra_categories"] : [];
+    row["sectors"] = Array.isArray(row["sectors"]) ? row["sectors"] : [];
+  }
+  return row;
+}
+
+function sanitizeDocId(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 128);
+  return cleaned || randomUUID();
+}
+
+const QUOTA_COOLDOWN_MS = 90_000;
+const PUBLIC_TTL_MS = 120_000;
+const PUBLIC_ARTICLES_TTL_MS = 60_000;
+const DEFAULT_TTL_MS = 15_000;
+const STALE_BACKUP_MAX_AGE_MS = 30 * 60_000;
+const MAX_CACHE_ENTRIES = 250;
+
+const SEMI_STATIC_COLLECTIONS = new Set([
+  "billionaire_index",
+  "newsroom_settings",
+  "site_settings",
+  "app_settings",
+  "tv_featured",
+  "tv_uploads",
+  "ready_video_uploads",
+  "short_links",
+  "news_slug_redirects",
+  "podcast_episodes",
+  "market_charts",
+  "newsroom_data_cards",
+  "user_roles",
+  "credit_packages",
+]);
+
+type DbError = { message: string; code?: string };
+type CachedDocsEntry = {
+  collection: string;
+  docs: FirestoreDocument[];
+  fetchedAt: number;
+  expiresAt: number;
+};
+
+const COLLECTION_READ_CACHE = new Map<string, CachedDocsEntry>();
+const STALE_BACKUP_CACHE = new Map<string, CachedDocsEntry>();
+const IN_FLIGHT_READS = new Map<
+  string,
+  Promise<{ docs: FirestoreDocument[]; error: DbError | null }>
+>();
+let firestoreQuotaCooldownUntil = 0;
+
+export function isFirestoreQuotaCooldownActive(): boolean {
+  return Date.now() < firestoreQuotaCooldownUntil;
+}
+
+export function resetFirestoreCacheForTests(): void {
+  COLLECTION_READ_CACHE.clear();
+  STALE_BACKUP_CACHE.clear();
+  IN_FLIGHT_READS.clear();
+  firestoreQuotaCooldownUntil = 0;
+}
+
+function isQuotaExhaustedResponse(status: number, body: string): boolean {
+  return status === 429 || /RESOURCE_EXHAUSTED|Quota exceeded/i.test(body);
+}
+
+function triggerQuotaCooldown(): void {
+  firestoreQuotaCooldownUntil = Math.max(
+    firestoreQuotaCooldownUntil,
+    Date.now() + QUOTA_COOLDOWN_MS,
+  );
+}
+
+function scopeForToken(idToken?: string | null, ownerId?: string | null): string {
+  if (!idToken) return "anon";
+  if (ownerId) return `uid:${ownerId}`;
+  return `tok:${createHash("sha256").update(idToken).digest("hex").slice(0, 16)}`;
+}
+
+function ttlForCollection(collection: string, hasAuth: boolean): number {
+  if (collection === "articles") {
+    return hasAuth ? DEFAULT_TTL_MS : PUBLIC_ARTICLES_TTL_MS;
+  }
+  if (SEMI_STATIC_COLLECTIONS.has(collection)) {
+    return hasAuth ? 30_000 : PUBLIC_TTL_MS;
+  }
+  return DEFAULT_TTL_MS;
+}
+
+function setBoundedCacheEntry(
+  map: Map<string, CachedDocsEntry>,
+  key: string,
+  entry: CachedDocsEntry,
+): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, entry);
+  while (map.size > MAX_CACHE_ENTRIES) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+function invalidateCollectionCache(collection: string): void {
+  for (const [k, v] of COLLECTION_READ_CACHE.entries()) {
+    if (v.collection === collection) COLLECTION_READ_CACHE.delete(k);
+  }
+  for (const [k, v] of STALE_BACKUP_CACHE.entries()) {
+    if (v.collection === collection) STALE_BACKUP_CACHE.delete(k);
+  }
+}
+
+export function invalidateArticlesCache(): void {
+  invalidateCollectionCache("articles");
+  invalidateCollectionCache("news_slug_redirects");
+  invalidateCollectionCache("newsroom_leads");
+  invalidateCollectionCache("news_stories");
+}
+
+function getStaleBackupDocs(key: string): FirestoreDocument[] | null {
+  const entry = STALE_BACKUP_CACHE.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.fetchedAt > STALE_BACKUP_MAX_AGE_MS) {
+    STALE_BACKUP_CACHE.delete(key);
+    return null;
+  }
+  return entry.docs;
+}
+
+function authHeaders(idToken?: string | null): Record<string, string> {
+  const h: Record<string, string> = { "Content-Type": "application/json" };
+  if (idToken) h["Authorization"] = `Bearer ${idToken}`;
+  return h;
+}
+
+async function fetchCollectionDocs(
+  collection: string,
+  idToken?: string | null,
+  pageSize = 300,
+  where?: Record<string, unknown>,
+  opts?: { cacheScope?: string; skipCache?: boolean },
+): Promise<{ docs: FirestoreDocument[]; error: DbError | null }> {
+  const limit = Math.min(500, Math.max(1, pageSize));
+  const scope = opts?.cacheScope ?? scopeForToken(idToken);
+  const cacheKey = `${collection}|${scope}|${limit}|${where ? JSON.stringify(where) : "all"}`;
+  const now = Date.now();
+
+  if (!opts?.skipCache) {
+    const cached = COLLECTION_READ_CACHE.get(cacheKey);
+    if (cached && now < cached.expiresAt) {
+      return { docs: cached.docs, error: null };
+    }
+  }
+
+  if (isFirestoreQuotaCooldownActive()) {
+    const stale = getStaleBackupDocs(cacheKey);
+    if (stale) return { docs: stale, error: null };
+    return {
+      docs: [],
+      error: { message: "Firestore quota cooldown active (429)", code: "429" },
+    };
+  }
+
+  const existingFlight = !opts?.skipCache ? IN_FLIGHT_READS.get(cacheKey) : undefined;
+  if (existingFlight) return existingFlight;
+
+  const runPromise = (async (): Promise<{ docs: FirestoreDocument[]; error: DbError | null }> => {
+    try {
+      const structuredQuery: Record<string, unknown> = {
+        from: [{ collectionId: collection }],
+        limit,
+      };
+      if (where) structuredQuery["where"] = where;
+      const res = await fetch(`${FIRESTORE_BASE}:runQuery`, {
+        method: "POST",
+        headers: authHeaders(idToken),
+        body: JSON.stringify({ structuredQuery }),
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (res.status === 404) return { docs: [], error: null };
+      if (!res.ok) {
+        const txt = await res.text().catch(() => "");
+        if (isQuotaExhaustedResponse(res.status, txt)) {
+          triggerQuotaCooldown();
+          const stale = getStaleBackupDocs(cacheKey);
+          if (stale) return { docs: stale, error: null };
+          return {
+            docs: [],
+            error: {
+              message: `Firestore read failed (${res.status}): ${txt.slice(0, 180)}`,
+              code: "429",
+            },
+          };
+        }
+        return {
+          docs: [],
+          error: {
+            message: `Firestore read failed (${res.status}): ${txt.slice(0, 180)}`,
+            code: String(res.status),
+          },
+        };
+      }
+      const items = (await res.json()) as Array<{ document?: FirestoreDocument }>;
+      const docs = items.map((i) => i.document).filter((d): d is FirestoreDocument => Boolean(d));
+      const fetchedAt = Date.now();
+      const entry: CachedDocsEntry = {
+        collection,
+        docs,
+        fetchedAt,
+        expiresAt: fetchedAt + ttlForCollection(collection, Boolean(idToken)),
+      };
+      setBoundedCacheEntry(COLLECTION_READ_CACHE, cacheKey, entry);
+      setBoundedCacheEntry(STALE_BACKUP_CACHE, cacheKey, entry);
+      return { docs, error: null };
+    } catch (e) {
+      const stale = getStaleBackupDocs(cacheKey);
+      if (stale) return { docs: stale, error: null };
+      return { docs: [], error: { message: e instanceof Error ? e.message : String(e) } };
+    } finally {
+      IN_FLIGHT_READS.delete(cacheKey);
+    }
+  })();
+
+  if (!opts?.skipCache) {
+    IN_FLIGHT_READS.set(cacheKey, runPromise);
+  }
+  return runPromise;
+}
+
+async function queryPublishedArticles(limitCount = 300): Promise<FirestoreDocument[]> {
+  const { docs } = await fetchCollectionDocs("articles", null, limitCount, {
+    compositeFilter: {
+      op: "AND",
+      filters: [
+        {
+          fieldFilter: {
+            field: { fieldPath: "status" },
+            op: "EQUAL",
+            value: { stringValue: "published" },
+          },
+        },
+        {
+          fieldFilter: {
+            field: { fieldPath: "visibility" },
+            op: "EQUAL",
+            value: { stringValue: "public" },
+          },
+        },
+      ],
+    },
+  });
+  return docs;
+}
+
+async function queryPublishedDataCards(limitCount = 200): Promise<FirestoreDocument[]> {
+  const { docs } = await fetchCollectionDocs("newsroom_data_cards", null, limitCount, {
+    fieldFilter: {
+      field: { fieldPath: "status" },
+      op: "EQUAL",
+      value: { stringValue: "published" },
+    },
+  });
+  return docs;
+}
+
+async function queryPublicVideoQueue(
+  limitCount = 400,
+  skipCache = false,
+): Promise<{ docs: FirestoreDocument[]; error: DbError | null }> {
+  const [liveRes, upcomingRes] = await Promise.all([
+    fetchCollectionDocs(
+      "newsroom_social_queue",
+      null,
+      limitCount,
+      {
+        compositeFilter: {
+          op: "AND",
+          filters: [
+            {
+              fieldFilter: {
+                field: { fieldPath: "post_kind" },
+                op: "EQUAL",
+                value: { stringValue: "video" },
+              },
+            },
+            {
+              fieldFilter: {
+                field: { fieldPath: "status" },
+                op: "IN",
+                value: {
+                  arrayValue: {
+                    values: [{ stringValue: "published" }, { stringValue: "sent" }],
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+      { cacheScope: "anon", skipCache },
+    ),
+    fetchCollectionDocs(
+      "newsroom_social_queue",
+      null,
+      Math.min(200, limitCount),
+      {
+        compositeFilter: {
+          op: "AND",
+          filters: [
+            {
+              fieldFilter: {
+                field: { fieldPath: "post_kind" },
+                op: "EQUAL",
+                value: { stringValue: "video" },
+              },
+            },
+            {
+              fieldFilter: {
+                field: { fieldPath: "status" },
+                op: "EQUAL",
+                value: { stringValue: "pending" },
+              },
+            },
+            {
+              fieldFilter: {
+                field: { fieldPath: "approval_state" },
+                op: "EQUAL",
+                value: { stringValue: "approved" },
+              },
+            },
+          ],
+        },
+      },
+      { cacheScope: "anon", skipCache },
+    ),
+  ]);
+  const seen = new Set<string>();
+  const docs: FirestoreDocument[] = [];
+  for (const doc of [...liveRes.docs, ...upcomingRes.docs]) {
+    if (seen.has(doc.name)) continue;
+    seen.add(doc.name);
+    docs.push(doc);
+  }
+  return { docs, error: liveRes.error && upcomingRes.error ? liveRes.error : null };
+}
+
+async function upsertDocRest(
+  collection: string,
+  docId: string,
+  fields: Record<string, unknown>,
+  idToken?: string | null,
+): Promise<{ doc: FirestoreDocument | null; error: { message: string } | null }> {
+  const fsFields: Record<string, FirestoreValue> = {};
+  for (const [k, v] of Object.entries(fields)) {
+    if (v !== undefined && k !== "id") {
+      fsFields[k] = toFirestoreValue(v, k);
+    }
+  }
+  const res = await fetch(
+    `${FIRESTORE_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`,
+    {
+      method: "PATCH",
+      headers: authHeaders(idToken),
+      body: JSON.stringify({ fields: fsFields }),
+      signal: AbortSignal.timeout(12_000),
+    },
+  );
+  if (!res.ok) {
+    const txt = await res.text().catch(() => "");
+    return {
+      doc: null,
+      error: { message: `Firestore write failed (${res.status}): ${txt.slice(0, 200)}` },
+    };
+  }
+  return { doc: (await res.json()) as FirestoreDocument, error: null };
+}
+
+async function patchDocRest(
+  collection: string,
+  docId: string,
+  fields: Record<string, unknown>,
+  idToken?: string | null,
+): Promise<{ doc: FirestoreDocument | null; error: { message: string } | null }> {
+  const fsFields: Record<string, FirestoreValue> = {};
+  const maskParams = new URLSearchParams();
+  for (const [k, v] of Object.entries(fields)) {
+    if (v !== undefined && k !== "id") {
+      fsFields[k] = toFirestoreValue(v, k);
+      maskParams.append("updateMask.fieldPaths", k);
+    }
+  }
+  const res = await fetch(
+    `${FIRESTORE_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}?${maskParams.toString()}`,
+    {
+      method: "PATCH",
+      headers: authHeaders(idToken),
+      body: JSON.stringify({ fields: fsFields }),
+      signal: AbortSignal.timeout(12_000),
+    },
+  );
+  if (!res.ok) {
+    const txt = await res.text().catch(() => "");
+    return {
+      doc: null,
+      error: { message: `Firestore update failed (${res.status}): ${txt.slice(0, 200)}` },
+    };
+  }
+  return { doc: (await res.json()) as FirestoreDocument, error: null };
+}
+
+async function deleteDocRest(
+  collection: string,
+  docId: string,
+  idToken?: string | null,
+): Promise<{ error: { message: string } | null }> {
+  const res = await fetch(
+    `${FIRESTORE_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`,
+    {
+      method: "DELETE",
+      headers: authHeaders(idToken),
+      signal: AbortSignal.timeout(12_000),
+    },
+  );
+  if (res.status === 404) return { error: null };
+  if (!res.ok) {
+    const txt = await res.text().catch(() => "");
+    return { error: { message: `Firestore delete failed (${res.status}): ${txt.slice(0, 200)}` } };
+  }
+  return { error: null };
+}
+
+type FilterFn = (row: Record<string, unknown>) => boolean;
+
+function compareValues(a: unknown, b: unknown): number {
+  if (a === b) return 0;
+  if (a === null || a === undefined) return -1;
+  if (b === null || b === undefined) return 1;
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  return String(a).localeCompare(String(b));
+}
+
+export function matchesNotFilter(fieldValue: unknown, op: string, value: unknown): boolean {
+  if (op === "is" && value === null) return fieldValue !== null && fieldValue !== undefined;
+  if (op === "eq") return fieldValue !== value;
+  if (op === "in") {
+    if (Array.isArray(value)) return !value.includes(fieldValue);
+    if (typeof value === "string") {
+      const m = value.trim().match(/^\((.*)\)$/s);
+      if (m) {
+        const items = m[1]!
+          .split(",")
+          .map((s) => s.trim().replace(/^["']|["']$/g, ""))
+          .filter(Boolean);
+        if (fieldValue === null || fieldValue === undefined) return true;
+        return !items.includes(String(fieldValue));
+      }
+    }
+  }
+  return true;
+}
+
+function resolveFieldValue(row: Record<string, unknown>, fieldPath: string): unknown {
+  if (fieldPath in row) return row[fieldPath];
+  if (!fieldPath.includes("->")) return undefined;
+  const parts = fieldPath
+    .split(/->>|->/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  let cur: unknown = row;
+  for (const part of parts) {
+    if (cur === null || cur === undefined || typeof cur !== "object") return undefined;
+    cur = (cur as Record<string, unknown>)[part];
+  }
+  return cur;
+}
+
+function splitTopLevelCommas(expr: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let depth = 0;
+  for (const ch of expr) {
+    if (ch === "(" || ch === "{") depth++;
+    else if (ch === ")" || ch === "}") depth = Math.max(0, depth - 1);
+    if (ch === "," && depth === 0) {
+      if (current.trim()) parts.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+}
+
+function evalSingleClause(row: Record<string, unknown>, clause: string): boolean {
+  const trimmed = clause.trim();
+  const andMatch = trimmed.match(/^and\(([\s\S]+)\)$/i);
+  if (andMatch) {
+    return splitTopLevelCommas(andMatch[1]!).every((sub) => evalSingleClause(row, sub));
+  }
+  const orMatch = trimmed.match(/^or\(([\s\S]+)\)$/i);
+  if (orMatch) {
+    return splitTopLevelCommas(orMatch[1]!).some((sub) => evalSingleClause(row, sub));
+  }
+  const m = trimmed.match(
+    /^([a-zA-Z0-9_>-]+)\.(eq|neq|ilike|like|cs|ov|in|gte|lte|gt|lt|is)\.([\s\S]+)$/,
+  );
+  if (!m) return false;
+  const [, field, op, rawVal] = m as [string, string, string, string];
+  const v = resolveFieldValue(row, field);
+  if (op === "eq") return String(v ?? "") === rawVal;
+  if (op === "neq") return String(v ?? "") !== rawVal;
+  if (op === "is") return rawVal === "null" ? v === null || v === undefined : Boolean(v);
+  if (op === "ilike" || op === "like") {
+    const needle = rawVal.replace(/^%|%$/g, "").toLowerCase();
+    return String(v ?? "")
+      .toLowerCase()
+      .includes(needle);
+  }
+  if (op === "in") {
+    const inner = rawVal.replace(/^\(|\)$/g, "");
+    const items = inner
+      .split(",")
+      .map((s) => s.trim().replace(/^["']|["']$/g, ""))
+      .filter(Boolean);
+    return v !== null && v !== undefined && items.includes(String(v));
+  }
+  if (op === "cs" || op === "ov") {
+    const inner = rawVal.replace(/^\{|\}$/g, "").trim();
+    const items = inner
+      .split(",")
+      .map((s) => s.trim().replace(/^["']|["']$/g, ""))
+      .filter(Boolean);
+    if (!Array.isArray(v)) return false;
+    const set = new Set(v.map(String));
+    return op === "cs" ? items.every((it) => set.has(it)) : items.some((it) => set.has(it));
+  }
+  if (op === "gte") return compareValues(v, rawVal) >= 0;
+  if (op === "lte") return compareValues(v, rawVal) <= 0;
+  if (op === "gt") return compareValues(v, rawVal) > 0;
+  if (op === "lt") return compareValues(v, rawVal) < 0;
+  return false;
+}
+
+function parseOrExpression(expr: string): FilterFn {
+  const clauses = splitTopLevelCommas(expr);
+  return (row) => clauses.some((clause) => evalSingleClause(row, clause));
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+function objectContains(target: Record<string, unknown>, subset: Record<string, unknown>): boolean {
+  for (const [k, expected] of Object.entries(subset)) {
+    const actual = target[k];
+    if (isPlainObject(expected)) {
+      if (!isPlainObject(actual) || !objectContains(actual, expected)) return false;
+    } else if (Array.isArray(expected)) {
+      if (!Array.isArray(actual) || !expected.every((item) => actual.includes(item))) return false;
+    } else if (actual !== expected) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function projectCols(row: Record<string, unknown>, cols?: string): Record<string, unknown> {
+  if (!cols || cols.trim() === "*") return row;
+  const fields = cols
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (fields.length === 0 || fields.includes("*")) return row;
+  const out: Record<string, unknown> = {};
+  for (const f of fields) {
+    const colonIdx = f.indexOf(":");
+    if (colonIdx !== -1) {
+      const alias = f.slice(0, colonIdx).trim();
+      const sourcePath = f.slice(colonIdx + 1).trim();
+      const val = resolveFieldValue(row, sourcePath);
+      if (val !== undefined) out[alias] = val;
+      else if (alias in row) out[alias] = row[alias];
+    } else {
+      const clean = f.trim();
+      if (clean in row) out[clean] = row[clean];
+    }
+  }
+  return out;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type QueryResult<T = any> = {
+  data: T;
+  count?: number | null;
+  error: { message: string; code?: string } | null;
+};
+
+class FirestoreTableQuery implements PromiseLike<QueryResult> {
+  private table: string;
+  private collection: string;
+  private idToken?: string | null;
+  private ownerId?: string | null;
+  private mode: "select" | "insert" | "update" | "upsert" | "delete" = "select";
+  private payload: unknown = null;
+  private upsertOpts: { onConflict?: string; ignoreDuplicates?: boolean } = {};
+  private selectCols = "*";
+  private countExact = false;
+  private headOnly = false;
+  private filters: FilterFn[] = [];
+  private orders: Array<{ field: string; ascending: boolean; nullsFirst?: boolean }> = [];
+  private limitVal: number | null = null;
+  private rangeVal: [number, number] | null = null;
+  private singleMode: "none" | "single" | "maybeSingle" = "none";
+
+  constructor(table: string, idToken?: string | null, ownerId?: string | null) {
+    this.table = table;
+    this.collection = collectionForTable(table);
+    this.idToken = idToken;
+    this.ownerId = ownerId;
+  }
+
+  select(cols = "*", opts?: { count?: "exact" | "planned" | "estimated"; head?: boolean }) {
+    this.selectCols = cols;
+    if (opts?.count) this.countExact = true;
+    if (opts?.head) this.headOnly = true;
+    return this;
+  }
+
+  insert(rows: Record<string, unknown> | Array<Record<string, unknown>>) {
+    this.mode = "insert";
+    this.payload = rows;
+    return this;
+  }
+
+  update(patch: Record<string, unknown>) {
+    this.mode = "update";
+    this.payload = patch;
+    return this;
+  }
+
+  upsert(
+    rows: Record<string, unknown> | Array<Record<string, unknown>>,
+    opts?: { onConflict?: string; ignoreDuplicates?: boolean },
+  ) {
+    this.mode = "upsert";
+    this.payload = rows;
+    this.upsertOpts = opts ?? {};
+    return this;
+  }
+
+  delete() {
+    this.mode = "delete";
+    return this;
+  }
+
+  eq(field: string, value: unknown) {
+    this.filters.push((row) => resolveFieldValue(row, field) === value);
+    return this;
+  }
+
+  neq(field: string, value: unknown) {
+    this.filters.push((row) => resolveFieldValue(row, field) !== value);
+    return this;
+  }
+
+  gt(field: string, value: unknown) {
+    this.filters.push((row) => compareValues(resolveFieldValue(row, field), value) > 0);
+    return this;
+  }
+
+  gte(field: string, value: unknown) {
+    this.filters.push((row) => compareValues(resolveFieldValue(row, field), value) >= 0);
+    return this;
+  }
+
+  lt(field: string, value: unknown) {
+    this.filters.push((row) => compareValues(resolveFieldValue(row, field), value) < 0);
+    return this;
+  }
+
+  lte(field: string, value: unknown) {
+    this.filters.push((row) => compareValues(resolveFieldValue(row, field), value) <= 0);
+    return this;
+  }
+
+  in(field: string, values: unknown[]) {
+    const set = new Set(values);
+    this.filters.push((row) => set.has(resolveFieldValue(row, field)));
+    return this;
+  }
+
+  is(field: string, value: null | boolean) {
+    this.filters.push((row) => {
+      const val = resolveFieldValue(row, field);
+      return value === null ? val === null || val === undefined : val === value;
+    });
+    return this;
+  }
+
+  not(field: string, op: string, value: unknown) {
+    this.filters.push((row) => matchesNotFilter(resolveFieldValue(row, field), op, value));
+    return this;
+  }
+
+  or(expr: string) {
+    this.filters.push(parseOrExpression(expr));
+    return this;
+  }
+
+  ilike(field: string, pattern: string) {
+    const needle = pattern.replace(/^%|%$/g, "").toLowerCase();
+    this.filters.push((row) =>
+      String(resolveFieldValue(row, field) ?? "")
+        .toLowerCase()
+        .includes(needle),
+    );
+    return this;
+  }
+
+  like(field: string, pattern: string) {
+    const needle = pattern.replace(/^%|%$/g, "");
+    this.filters.push((row) => String(resolveFieldValue(row, field) ?? "").includes(needle));
+    return this;
+  }
+
+  contains(field: string, values: unknown) {
+    this.filters.push((row) => {
+      const target = resolveFieldValue(row, field);
+      if (isPlainObject(values)) {
+        return isPlainObject(target) && objectContains(target, values);
+      }
+      if (!Array.isArray(target)) return false;
+      const arr = Array.isArray(values) ? values : [values];
+      return arr.every((v) => target.includes(v));
+    });
+    return this;
+  }
+
+  order(field: string, opts?: { ascending?: boolean; nullsFirst?: boolean }) {
+    this.orders.push({
+      field,
+      ascending: opts?.ascending !== false,
+      nullsFirst: opts?.nullsFirst,
+    });
+    return this;
+  }
+
+  limit(n: number) {
+    this.limitVal = n;
+    return this;
+  }
+
+  range(from: number, to: number) {
+    this.rangeVal = [from, to];
+    return this;
+  }
+
+  single() {
+    this.singleMode = "single";
+    return this;
+  }
+
+  maybeSingle() {
+    this.singleMode = "maybeSingle";
+    return this;
+  }
+
+  abortSignal(_signal?: AbortSignal) {
+    return this;
+  }
+
+  private async loadRows(opts?: { skipCache?: boolean }): Promise<{
+    rows: Record<string, unknown>[];
+    error: { message: string; code?: string } | null;
+  }> {
+    let docs: FirestoreDocument[] = [];
+    let error: { message: string; code?: string } | null = null;
+    const cacheScope = scopeForToken(this.idToken, this.ownerId);
+
+    const canPushLimit =
+      this.mode === "select" &&
+      this.filters.length === 0 &&
+      this.orders.length === 0 &&
+      !this.rangeVal &&
+      !this.countExact;
+    const requestedPageSize = canPushLimit
+      ? this.limitVal !== null
+        ? Math.min(500, Math.max(1, this.limitVal))
+        : this.singleMode !== "none"
+          ? 1
+          : 300
+      : 300;
+
+    if (this.table === "news_posts" && !this.idToken) {
+      docs = await queryPublishedArticles(canPushLimit ? requestedPageSize : 500);
+    } else if (this.table === "newsroom_data_cards" && !this.idToken) {
+      docs = await queryPublishedDataCards(canPushLimit ? Math.min(200, requestedPageSize) : 200);
+    } else if (
+      (this.table === "podcast_episodes" || this.table === "market_charts") &&
+      !this.idToken
+    ) {
+      const res = await fetchCollectionDocs(
+        this.collection,
+        null,
+        canPushLimit ? Math.min(200, requestedPageSize) : 200,
+        {
+          fieldFilter: {
+            field: { fieldPath: "status" },
+            op: "EQUAL",
+            value: { stringValue: "published" },
+          },
+        },
+        { cacheScope: "anon", skipCache: opts?.skipCache },
+      );
+      docs = res.docs;
+      error = res.error;
+    } else if (this.table === "newsroom_social_queue" && !this.idToken) {
+      const res = await queryPublicVideoQueue(
+        canPushLimit ? Math.min(400, requestedPageSize) : 400,
+        opts?.skipCache,
+      );
+      docs = res.docs;
+      error = res.error;
+    } else if (this.table === "tv_uploads" && !this.idToken) {
+      const res = await fetchCollectionDocs(
+        this.collection,
+        null,
+        canPushLimit ? Math.min(200, requestedPageSize) : 200,
+        {
+          fieldFilter: {
+            field: { fieldPath: "status" },
+            op: "EQUAL",
+            value: { stringValue: "ready" },
+          },
+        },
+        { cacheScope: "anon", skipCache: opts?.skipCache },
+      );
+      docs = res.docs;
+      error = res.error;
+    } else if (this.table === "short_links" && !this.idToken) {
+      const res = await fetchCollectionDocs(
+        this.collection,
+        null,
+        canPushLimit ? Math.min(300, requestedPageSize) : 300,
+        {
+          fieldFilter: {
+            field: { fieldPath: "status" },
+            op: "EQUAL",
+            value: { stringValue: "active" },
+          },
+        },
+        { cacheScope: "anon", skipCache: opts?.skipCache },
+      );
+      docs = res.docs;
+      error = res.error;
+    } else {
+      const res = await fetchCollectionDocs(
+        this.collection,
+        this.idToken,
+        requestedPageSize,
+        undefined,
+        {
+          cacheScope,
+          skipCache: opts?.skipCache,
+        },
+      );
+      docs = res.docs;
+      error = res.error;
+      if (error && this.table === "news_posts") {
+        docs = await queryPublishedArticles(500);
+        if (docs.length > 0) error = null;
+      } else if (error && this.table === "newsroom_data_cards") {
+        docs = await queryPublishedDataCards(200);
+        if (docs.length > 0) error = null;
+      } else if (error && (this.table === "podcast_episodes" || this.table === "market_charts")) {
+        const pub = await fetchCollectionDocs(
+          this.collection,
+          null,
+          200,
+          {
+            fieldFilter: {
+              field: { fieldPath: "status" },
+              op: "EQUAL",
+              value: { stringValue: "published" },
+            },
+          },
+          { cacheScope: "anon" },
+        );
+        if (!pub.error) {
+          docs = pub.docs;
+          error = null;
+        }
+      } else if (error && this.table === "newsroom_social_queue") {
+        const pub = await queryPublicVideoQueue(400, opts?.skipCache);
+        if (!pub.error) {
+          docs = pub.docs;
+          error = null;
+        }
+      } else if (error && this.table === "short_links") {
+        const pub = await fetchCollectionDocs(
+          this.collection,
+          null,
+          300,
+          {
+            fieldFilter: {
+              field: { fieldPath: "status" },
+              op: "EQUAL",
+              value: { stringValue: "active" },
+            },
+          },
+          { cacheScope: "anon" },
+        );
+        if (!pub.error) {
+          docs = pub.docs;
+          error = null;
+        }
+      }
+    }
+
+    const rows = docs.map((d) => docToRow(d, this.table));
+    return { rows, error };
+  }
+
+  private finalizeSelection(rows: Record<string, unknown>[]): QueryResult {
+    const filtered = rows.filter((r) => this.filters.every((fn) => fn(r)));
+    const totalCount = filtered.length;
+
+    if (this.orders.length > 0) {
+      filtered.sort((a, b) => {
+        for (const ord of this.orders) {
+          const av = resolveFieldValue(a, ord.field);
+          const bv = resolveFieldValue(b, ord.field);
+          if (ord.nullsFirst !== undefined) {
+            const aNull = av === null || av === undefined;
+            const bNull = bv === null || bv === undefined;
+            if (aNull !== bNull) return aNull === ord.nullsFirst ? -1 : 1;
+          }
+          const cmp = compareValues(av, bv);
+          if (cmp !== 0) return ord.ascending ? cmp : -cmp;
+        }
+        return 0;
+      });
+    }
+
+    let sliced = filtered;
+    if (this.rangeVal) {
+      sliced = filtered.slice(this.rangeVal[0], this.rangeVal[1] + 1);
+    } else if (this.limitVal !== null) {
+      sliced = filtered.slice(0, this.limitVal);
+    }
+
+    if (this.headOnly) {
+      return { data: null, count: this.countExact ? totalCount : undefined, error: null };
+    }
+
+    const projected = sliced.map((r) => projectCols(r, this.selectCols));
+    if (this.singleMode === "single") {
+      if (projected.length === 0) {
+        return {
+          data: null,
+          error: { message: "No rows found", code: "NOT_FOUND" },
+        };
+      }
+      return { data: projected[0], count: this.countExact ? totalCount : undefined, error: null };
+    }
+    if (this.singleMode === "maybeSingle") {
+      return {
+        data: projected[0] ?? null,
+        count: this.countExact ? totalCount : undefined,
+        error: null,
+      };
+    }
+
+    return { data: projected, count: this.countExact ? totalCount : undefined, error: null };
+  }
+
+  private prepareWriteRow(input: Record<string, unknown>): {
+    docId: string;
+    fields: Record<string, unknown>;
+  } {
+    const nowIso = new Date().toISOString();
+    const fields: Record<string, unknown> = { ...input };
+    const docId = sanitizeDocId(
+      String(
+        fields["id"] ??
+          (this.table === "news_posts" && fields["slug"] ? fields["slug"] : undefined) ??
+          randomUUID(),
+      ),
+    );
+    if (this.table === "news_posts") {
+      fields["author_uid"] = this.ownerId ?? fields["author_uid"] ?? "admin-mwenendo";
+      fields["created_at"] = fields["created_at"] ?? nowIso;
+      fields["updated_at"] = nowIso;
+      fields["created_at_ts"] = fields["created_at_ts"] ?? fields["created_at"];
+      fields["updated_at_ts"] = nowIso;
+      const allowedStatuses = new Set([
+        "draft",
+        "review",
+        "scheduled",
+        "published",
+        "archived",
+        "rejected",
+      ]);
+      const rawStatus = String(fields["status"] ?? "draft");
+      fields["status"] = allowedStatuses.has(rawStatus) ? rawStatus : "draft";
+      const allowedVisibility = new Set(["public", "private", "subscribers"]);
+      const rawVisibility = String(fields["visibility"] ?? "public");
+      fields["visibility"] = allowedVisibility.has(rawVisibility) ? rawVisibility : "public";
+      fields["published_at"] =
+        fields["published_at"] !== undefined
+          ? fields["published_at"]
+          : fields["status"] === "published" || fields["status"] === "scheduled"
+            ? nowIso
+            : null;
+      if (typeof fields["title"] === "string") {
+        fields["title"] = fields["title"].slice(0, 240);
+      }
+      if (typeof fields["body"] === "string") {
+        fields["body"] = fields["body"].slice(0, 200000);
+      }
+      const rawSlug = String(fields["slug"] ?? docId)
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 140);
+      fields["slug"] = rawSlug.length >= 2 ? rawSlug : `post-${docId.toLowerCase().slice(0, 16)}`;
+      if (typeof fields["excerpt"] === "string") {
+        fields["excerpt"] = fields["excerpt"].slice(0, 3500);
+      }
+      if (typeof fields["cover_image_url"] === "string") {
+        fields["cover_image_url"] = fields["cover_image_url"].slice(0, 2048);
+      }
+      if (typeof fields["cover_alt"] === "string") {
+        fields["cover_alt"] = fields["cover_alt"].slice(0, 400);
+      }
+      if (typeof fields["image_caption"] === "string") {
+        fields["image_caption"] = fields["image_caption"].slice(0, 600);
+      }
+      if (typeof fields["image_credit"] === "string") {
+        fields["image_credit"] = fields["image_credit"].slice(0, 240);
+      }
+      if (fields["image_type"] !== undefined && fields["image_type"] !== null) {
+        const imgType = String(fields["image_type"]);
+        fields["image_type"] =
+          imgType === "ai" || imgType === "photo" || imgType === "collage" ? imgType : null;
+      }
+      if (fields["priority"] !== undefined && fields["priority"] !== null) {
+        const num = Number(fields["priority"]);
+        fields["priority"] = Number.isFinite(num) ? Math.max(1, Math.min(5, Math.round(num))) : 3;
+      }
+      if (typeof fields["section"] === "string") {
+        fields["section"] = fields["section"].slice(0, 80);
+      }
+      if (typeof fields["author_name"] === "string") {
+        fields["author_name"] = fields["author_name"].slice(0, 120);
+      }
+      if (typeof fields["content_type"] === "string") {
+        fields["content_type"] = fields["content_type"].slice(0, 40);
+      }
+      if (Array.isArray(fields["tags"])) {
+        fields["tags"] = fields["tags"].slice(0, 20).map((t) => String(t).slice(0, 120));
+      }
+      if (Array.isArray(fields["geographies"])) {
+        fields["geographies"] = fields["geographies"]
+          .slice(0, 15)
+          .map((g) => String(g).slice(0, 120));
+      }
+      if (Array.isArray(fields["surfaces"])) {
+        fields["surfaces"] = fields["surfaces"].slice(0, 4).map((s) => String(s).slice(0, 120));
+      }
+    } else {
+      fields["created_at"] = fields["created_at"] ?? nowIso;
+      fields["updated_at"] = nowIso;
+      if (this.table === "news_media_gallery" || this.table === "newsroom_visual_assets") {
+        fields["retired"] = fields["retired"] ?? false;
+      }
+      if (this.table === "newsroom_visual_assets") {
+        fields["reuse_count"] = fields["reuse_count"] ?? 0;
+      }
+    }
+    return { docId, fields };
+  }
+
+  async execute(): Promise<QueryResult> {
+    if (this.mode === "select") {
+      const { rows, error } = await this.loadRows();
+      if (error) return { data: null, error };
+      return this.finalizeSelection(rows);
+    }
+
+    if (this.mode === "insert" || this.mode === "upsert") {
+      const list = Array.isArray(this.payload)
+        ? (this.payload as Record<string, unknown>[])
+        : [this.payload as Record<string, unknown>];
+      const conflictKeys =
+        this.mode === "upsert" && this.upsertOpts.onConflict
+          ? this.upsertOpts.onConflict
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [];
+      const existingRows =
+        conflictKeys.length > 0 ? (await this.loadRows({ skipCache: true })).rows : [];
+      const written: Record<string, unknown>[] = [];
+      for (const item of list) {
+        const { docId, fields } = this.prepareWriteRow(item);
+        if (conflictKeys.length > 0 && conflictKeys.every((k) => fields[k] !== undefined)) {
+          const existing = existingRows.find((r) => conflictKeys.every((k) => r[k] === fields[k]));
+          if (existing) {
+            if (this.upsertOpts.ignoreDuplicates) {
+              written.push(existing);
+              continue;
+            }
+            const updatePatch = { ...fields };
+            if (this.table === "news_posts") {
+              if (existing["author_uid"]) delete updatePatch["author_uid"];
+              if (existing["created_at_ts"]) delete updatePatch["created_at_ts"];
+              if (existing["created_at"]) delete updatePatch["created_at"];
+            }
+            const { doc, error } = await patchDocRest(
+              this.collection,
+              String(existing["id"]),
+              updatePatch,
+              this.idToken,
+            );
+            if (error) return { data: null, error };
+            const updatedRow = doc ? docToRow(doc, this.table) : { ...existing, ...updatePatch };
+            written.push(updatedRow);
+            continue;
+          }
+        }
+        const { doc, error } = await upsertDocRest(this.collection, docId, fields, this.idToken);
+        if (error) return { data: null, error };
+        const createdRow = doc ? docToRow(doc, this.table) : { id: docId, ...fields };
+        if (conflictKeys.length > 0) existingRows.push(createdRow);
+        written.push(createdRow);
+      }
+      invalidateCollectionCache(this.collection);
+      if (this.singleMode === "single" || this.singleMode === "maybeSingle") {
+        return { data: written[0] ?? null, error: null };
+      }
+      return { data: written, error: null };
+    }
+
+    if (this.mode === "update") {
+      const { rows, error } = await this.loadRows({ skipCache: true });
+      if (error) return { data: null, error };
+      const targets = rows.filter((r) => this.filters.every((fn) => fn(r)));
+      const patch = {
+        ...(this.payload as Record<string, unknown>),
+        updated_at: new Date().toISOString(),
+      };
+      if (this.table === "news_posts") patch["updated_at_ts"] = patch["updated_at"];
+      const updated: Record<string, unknown>[] = [];
+      for (const target of targets) {
+        const { doc, error: pErr } = await patchDocRest(
+          this.collection,
+          String(target["id"]),
+          patch,
+          this.idToken,
+        );
+        if (pErr) return { data: null, error: pErr };
+        updated.push(doc ? docToRow(doc, this.table) : { ...target, ...patch });
+      }
+      invalidateCollectionCache(this.collection);
+      if (this.singleMode === "single" || this.singleMode === "maybeSingle") {
+        return { data: updated[0] ?? null, error: null };
+      }
+      return { data: updated, error: null };
+    }
+
+    if (this.mode === "delete") {
+      const { rows, error } = await this.loadRows({ skipCache: true });
+      if (error) return { data: null, error };
+      const targets = rows.filter((r) => this.filters.every((fn) => fn(r)));
+      for (const target of targets) {
+        const { error: dErr } = await deleteDocRest(
+          this.collection,
+          String(target["id"]),
+          this.idToken,
+        );
+        if (dErr) return { data: null, error: dErr };
+      }
+      invalidateCollectionCache(this.collection);
+      return { data: targets, error: null };
+    }
+
+    return { data: null, error: { message: "Unsupported Firestore operation" } };
+  }
+
+  then<TResult1 = QueryResult, TResult2 = never>(
+    onfulfilled?: ((value: QueryResult) => TResult1 | PromiseLike<TResult1>) | null,
+    onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+  ): Promise<TResult1 | TResult2> {
+    return this.execute().then(onfulfilled, onrejected);
+  }
+}
+
+function createStorageClient(idToken?: string | null) {
+  return {
+    from(bucket: string) {
+      return {
+        async upload(
+          path: string,
+          data: Uint8Array | ArrayBuffer | Blob | string,
+          opts?: { contentType?: string; upsert?: boolean },
+        ): Promise<{ data: { path: string } | null; error: { message: string } | null }> {
+          try {
+            const cleanPath = path.replace(/^\/+/, "");
+            const body =
+              typeof data === "string"
+                ? Buffer.from(data)
+                : data instanceof Uint8Array
+                  ? data
+                  : data instanceof ArrayBuffer
+                    ? new Uint8Array(data)
+                    : new Uint8Array(await data.arrayBuffer());
+            const headers: Record<string, string> = {
+              "Content-Type": opts?.contentType || "application/octet-stream",
+            };
+            if (idToken) headers["Authorization"] = `Bearer ${idToken}`;
+            const res = await fetch(
+              `${STORAGE_UPLOAD_BASE}?uploadType=media&name=${encodeURIComponent(cleanPath)}`,
+              {
+                method: "POST",
+                headers,
+                body: body as BodyInit,
+                signal: AbortSignal.timeout(30_000),
+              },
+            );
+            if (!res.ok) {
+              const txt = await res.text().catch(() => "");
+              return {
+                data: null,
+                error: {
+                  message: `Firebase Storage upload failed (${res.status}): ${txt.slice(0, 180)}`,
+                },
+              };
+            }
+            return { data: { path: cleanPath }, error: null };
+          } catch (e) {
+            return {
+              data: null,
+              error: { message: e instanceof Error ? e.message : String(e) },
+            };
+          }
+        },
+        async createSignedUrl(
+          path: string,
+          _expiresIn: number,
+          opts?: { download?: string | boolean },
+        ) {
+          const cleanPath = path.replace(/^\/+/, "");
+          const encoded = encodeURIComponent(cleanPath);
+          const url = new URL(`${STORAGE_UPLOAD_BASE}/${encoded}`);
+          url.searchParams.set("alt", "media");
+          if (typeof opts?.download === "string") {
+            url.searchParams.set(
+              "response-content-disposition",
+              `attachment; filename="${opts.download}"`,
+            );
+          }
+          return { data: { signedUrl: url.toString() }, error: null };
+        },
+        async createSignedUploadUrl(path: string) {
+          const cleanPath = path.replace(/^\/+/, "");
+          return { data: { path: cleanPath, token: "firebase-direct" }, error: null };
+        },
+        async download(path: string) {
+          const cleanPath = path.replace(/^\/+/, "");
+          const url = `${STORAGE_UPLOAD_BASE}/${encodeURIComponent(cleanPath)}?alt=media`;
+          const headers: Record<string, string> = {};
+          if (idToken) headers["Authorization"] = `Bearer ${idToken}`;
+          const res = await fetch(url, { headers, signal: AbortSignal.timeout(20_000) });
+          if (!res.ok) {
+            return {
+              data: null,
+              error: { message: `Firebase Storage download failed (${res.status})` },
+            };
+          }
+          return { data: await res.blob(), error: null };
+        },
+        async remove(paths: string[]) {
+          for (const p of paths) {
+            const cleanPath = p.replace(/^\/+/, "");
+            const headers: Record<string, string> = {};
+            if (idToken) headers["Authorization"] = `Bearer ${idToken}`;
+            await fetch(`${STORAGE_UPLOAD_BASE}/${encodeURIComponent(cleanPath)}`, {
+              method: "DELETE",
+              headers,
+              signal: AbortSignal.timeout(12_000),
+            }).catch(() => undefined);
+          }
+          return { data: paths, error: null };
+        },
+        getPublicUrl(path: string) {
+          const cleanPath = path.replace(/^\/+/, "");
+          return {
+            data: {
+              publicUrl: `${STORAGE_UPLOAD_BASE}/${encodeURIComponent(cleanPath)}?alt=media`,
+            },
+          };
+        },
+        async list(
+          prefix = "",
+          opts?: { search?: string; limit?: number },
+        ): Promise<{ data: Array<{ name: string }> | null; error: { message: string } | null }> {
+          try {
+            const cleanPrefix = prefix.replace(/^\/+|\/+$/g, "");
+            const searchPrefix = opts?.search
+              ? cleanPrefix
+                ? `${cleanPrefix}/${opts.search.replace(/^\/+/, "")}`
+                : opts.search.replace(/^\/+/, "")
+              : cleanPrefix
+                ? `${cleanPrefix}/`
+                : "";
+            const url = new URL(STORAGE_UPLOAD_BASE);
+            if (searchPrefix) url.searchParams.set("prefix", searchPrefix);
+            if (opts?.limit) url.searchParams.set("maxResults", String(opts.limit));
+            const headers: Record<string, string> = {};
+            if (idToken) headers["Authorization"] = `Bearer ${idToken}`;
+            const res = await fetch(url.toString(), {
+              headers,
+              signal: AbortSignal.timeout(12_000),
+            });
+            if (!res.ok) {
+              return {
+                data: null,
+                error: { message: `Firebase Storage list failed (${res.status})` },
+              };
+            }
+            const json = (await res.json()) as { items?: Array<{ name?: string }> };
+            const rows = (json.items ?? [])
+              .map((item) => item.name ?? "")
+              .filter(Boolean)
+              .map((fullName) => ({
+                name:
+                  cleanPrefix && fullName.startsWith(`${cleanPrefix}/`)
+                    ? fullName.slice(cleanPrefix.length + 1)
+                    : (fullName.split("/").pop() ?? fullName),
+              }));
+            return { data: rows, error: null };
+          } catch (e) {
+            return {
+              data: null,
+              error: { message: e instanceof Error ? e.message : String(e) },
+            };
+          }
+        },
+      };
+    },
+  };
+}
+
+export function createFirestoreDbClient(opts?: {
+  idToken?: string | null;
+  userId?: string | null;
+  email?: string | null;
+}) {
+  const idToken = opts?.idToken ?? null;
+  const userId = opts?.userId ?? null;
+  const email = opts?.email?.toLowerCase() ?? null;
+
+  return {
+    __firebaseNative: true as const,
+    currentUserId: userId,
+    from(table: string) {
+      return new FirestoreTableQuery(table, idToken, userId);
+    },
+    storage: createStorageClient(idToken),
+    async rpc(fnName: string, args: Record<string, unknown> = {}): Promise<QueryResult> {
+      if (fnName === "has_role") {
+        const uid = String(args["_user_id"] ?? userId ?? "");
+        const wanted = String(args["_role"] ?? "").toLowerCase();
+        if (email === "mwenendo360@gmail.com") return { data: true, error: null };
+        if (!uid) return { data: false, error: null };
+        const { docs } = await fetchCollectionDocs(
+          "user_roles",
+          idToken,
+          20,
+          {
+            fieldFilter: {
+              field: { fieldPath: "user_id" },
+              op: "EQUAL",
+              value: { stringValue: uid },
+            },
+          },
+          { cacheScope: scopeForToken(idToken, userId) },
+        );
+        const match = docs
+          .map((d) => docToRow(d, "user_roles"))
+          .some((r) => r["user_id"] === uid && String(r["role"] ?? "").toLowerCase() === wanted);
+        return { data: match, error: null };
+      }
+      if (fnName === "increment_short_link_click") {
+        const id = String(args["_id"] ?? "");
+        if (!id) return { data: null, error: null };
+        const { docs } = await fetchCollectionDocs("short_links", idToken, 200, undefined, {
+          cacheScope: scopeForToken(idToken, userId),
+        });
+        const existing = docs.map((d) => docToRow(d, "short_links")).find((r) => r["id"] === id);
+        if (existing) {
+          const nextClicks = Number(existing["clicks"] ?? 0) + 1;
+          await patchDocRest("short_links", id, { clicks: nextClicks }, idToken);
+          invalidateCollectionCache("short_links");
+        }
+        return { data: null, error: null };
+      }
+      if (fnName === "approve_article_publication") {
+        const postId = String(args["_post_id"] ?? args["p_post_id"] ?? "");
+        if (!postId) return { data: null, error: { message: "Missing post id" } };
+        const now = new Date().toISOString();
+        const { error } = await patchDocRest(
+          "articles",
+          postId,
+          {
+            status: "published",
+            desk_stage: "published",
+            published_at: now,
+            updated_at: now,
+            updated_at_ts: now,
+          },
+          idToken,
+        );
+        invalidateCollectionCache("articles");
+        return { data: null, error };
+      }
+      if (fnName === "approve_article_revision" || fnName === "reject_article_revision") {
+        const versionId = String(args["p_version_id"] ?? args["_version_id"] ?? "");
+        const postIdArg = String(args["_post_id"] ?? args["p_post_id"] ?? "");
+        if (!versionId && !postIdArg) {
+          return { data: null, error: { message: "Missing post or version id" } };
+        }
+        const approved = fnName === "approve_article_revision";
+        const now = new Date().toISOString();
+        let targetPostId = postIdArg;
+        if (versionId) {
+          const { docs } = await fetchCollectionDocs(
+            "news_article_versions",
+            idToken,
+            200,
+            undefined,
+            {
+              cacheScope: scopeForToken(idToken, userId),
+              skipCache: true,
+            },
+          );
+          const versionRow = docs
+            .map((d) => docToRow(d, "news_article_versions"))
+            .find((r) => r["id"] === versionId);
+          if (versionRow) {
+            targetPostId = targetPostId || String(versionRow["post_id"] ?? "");
+            const nextMeta = {
+              ...(isPlainObject(versionRow["metadata"]) ? versionRow["metadata"] : {}),
+              state: approved ? "approved" : "rejected",
+              reviewed_at: now,
+            };
+            await patchDocRest(
+              "news_article_versions",
+              versionId,
+              { metadata: nextMeta, updated_at: now },
+              idToken,
+            );
+            invalidateCollectionCache("news_article_versions");
+          }
+        }
+        if (targetPostId) {
+          const { error } = await patchDocRest(
+            "articles",
+            targetPostId,
+            {
+              revision_status: approved ? "approved" : "rejected",
+              updated_at: now,
+              updated_at_ts: now,
+            },
+            idToken,
+          );
+          invalidateCollectionCache("articles");
+          return { data: null, error };
+        }
+        return { data: null, error: null };
+      }
+      if (fnName === "apply_credit_transaction") {
+        return { data: { balance_after: 1000, granted: 0 }, error: null };
+      }
+      return { data: null, error: null };
+    },
+  };
+}
+
+export type FirestoreDbClient = ReturnType<typeof createFirestoreDbClient>;
+
+const defaultFirestoreAdmin = createFirestoreDbClient();
+const activeDbStorage = new AsyncLocalStorage<FirestoreDbClient>();
+
+/** Returns the active authenticated Firebase user ID bound to this async execution context, if any. */
+export function getActiveFirestoreUserId(): string | null {
+  return activeDbStorage.getStore()?.currentUserId ?? null;
+}
+
+/** Runs `fn` with an authenticated Firestore client bound to `firestoreAdmin` for the async call tree. */
+export function runWithFirestoreDb<T>(db: FirestoreDbClient, fn: () => T): T {
+  return activeDbStorage.run(db, fn);
+}
+
+export const firestoreAdmin: FirestoreDbClient = new Proxy(defaultFirestoreAdmin, {
+  get(_target, prop, receiver) {
+    const active = activeDbStorage.getStore() ?? defaultFirestoreAdmin;
+    const value = Reflect.get(active, prop, receiver);
+    return typeof value === "function" ? value.bind(active) : value;
+  },
+  has(_target, prop) {
+    const active = activeDbStorage.getStore() ?? defaultFirestoreAdmin;
+    return prop in active;
+  },
+});

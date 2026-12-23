@@ -1,0 +1,12 @@
+{
+  "name": "mwenendoafricabusiness",
+  "description": "Making sense of Africa\u0027s economy and current affairs, one story at a time.",
+  "permissions": [],
+  "capabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ],
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
