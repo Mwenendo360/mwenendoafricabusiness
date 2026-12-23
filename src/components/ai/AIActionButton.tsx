@@ -121,13 +121,13 @@ export function AIActionButton({
     if (!t) return;
     setBusy(true);
     try {
-      const { translated } = await translateFn({
-        data: { text: t, targetLanguage: language, tone: "neutral" },
+      const { translation } = await translateFn({
+        data: { text: t, targetLang: language, preserveFormatting: true },
       });
       setResultTitle(`Translation → ${language}`);
-      setResultText(translated);
+      setResultText(translation);
       setOpen("result");
-      onResult?.("translate", translated);
+      onResult?.("translate", translation);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Translate failed");
     } finally {

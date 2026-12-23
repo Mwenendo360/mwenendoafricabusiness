@@ -20,7 +20,26 @@ export const improveArticleFormat = createServerFn({ method: "POST" })
   .middleware([requireFirebaseAuth])
   .inputValidator((d: unknown) => InputSchema.parse(d))
   .handler(async ({ data }) => {
-    const repaired = repairArticleLinks(data.body);
+    const [
+      {
+        PUNCTUATION_DIRECTIVE,
+        VOICE_DIRECTIVE,
+        STRUCTURE_DIRECTIVE,
+        currencyDirective,
+        scrubHouseStyle,
+        limitEditorialDecimals,
+      },
+      { reviewArticleBody },
+    ] = await Promise.all([
+      import("@/lib/newsroom/style-guide.server"),
+      import("@/lib/newsroom/prepublish-review"),
+    ]);
+
+    const deterministicClean = formatArticleBody(
+      reviewArticleBody(limitEditorialDecimals(scrubHouseStyle(repairArticleLinks(data.body))))
+        .body,
+    );
+    const repaired = deterministicClean || repairArticleLinks(data.body);
     const mustRewrite = data.mode === "rewrite" || needsDeepRewrite(repaired);
     // Long copy cannot survive a single-shot rewrite inside the model's output
     // budget, so it stays on the deterministic path instead of being truncated.
@@ -34,13 +53,16 @@ export const improveArticleFormat = createServerFn({ method: "POST" })
       };
     }
 
+    const currency = await currencyDirective();
     const system =
-      "You are a senior sub-editor for Mwenendo. You reformat and rewrite article copy into Mwenendo house style without inventing anything. " +
-      "Rules: keep every fact, name, figure and quote exactly as given, never add new facts. " +
-      "Return clean markdown: a short italic kicker line, then short paragraphs of two to four sentences separated by a blank line, with ## subheadings where the story turns. " +
-      "Hyperlinks: keep the same destination URLs already present, but the anchor text must be at most three words and must describe the exact source; never leave a raw URL in the text, never link an entire sentence, never link the same URL twice in one paragraph. " +
-      "Keep image markdown as ![alt](url) on its own line and never turn an image URL into a text link. " +
-      "Never use the em dash character; use a comma, colon, semicolon, full stop or parentheses. No emoji, no clickbait, no closing editor's note.";
+      "You are a senior sub-editor for Mwenendo. You reformat and rewrite article copy into Mwenendo house style without inventing anything.\n" +
+      "Rules: keep every fact, name, figure and quote exactly as given, never add new facts.\n" +
+      "Return clean markdown: short paragraphs of one to three sentences separated by a blank line, with story-specific ## subheadings (3 to 7 words, plain sentence case, never generic labels like 'The Details' or 'What Happens Next') every 250 to 300 words.\n" +
+      "Never put 'Kicker:', a '# Key highlights' block, a trailing '## Sources' list, or a trailing '## In Summary' block in the body. Never cite a source in the opening paragraph; move attribution from paragraph two onward.\n" +
+      "Hyperlinks: keep the same destination URLs already present, but anchor text must be two to six descriptive words; never leave a raw URL in text, never link an entire sentence, never link local media outlets (name them in plain prose instead).\n" +
+      "Keep image markdown as ![alt](url) on its own line and never turn an image URL into a text link.\n" +
+      `${PUNCTUATION_DIRECTIVE}\n${VOICE_DIRECTIVE}\n${STRUCTURE_DIRECTIVE}\n${currency}\n` +
+      "Use British English throughout (except official proper nouns). Never use the em dash character; no emoji, no clickbait, no closing editor's note.";
 
     try {
       const text = await geminiText({
@@ -56,9 +78,11 @@ export const improveArticleFormat = createServerFn({ method: "POST" })
         maxTokens: 8000,
       });
       if (text.length < 120) throw new Error("empty");
-      const cleaned = formatArticleBody(
-        repairArticleLinks(text.replace(/^```(?:markdown)?\s*|\s*```$/g, "")),
+      const rawAi = text.replace(/^```(?:markdown)?\s*|\s*```$/g, "");
+      const reviewed = reviewArticleBody(
+        limitEditorialDecimals(scrubHouseStyle(repairArticleLinks(rawAi))),
       );
+      const cleaned = formatArticleBody(reviewed.body);
       // Guard against silent content loss: a reformat may tighten copy a little,
       // but losing a fifth of the article (or any embed/image) means truncation.
       const marks = (s: string) => (s.match(/!\[[^\]]*\]\(|\[\[[a-z]+:/g) ?? []).length;

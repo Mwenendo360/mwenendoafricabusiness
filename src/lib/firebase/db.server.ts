@@ -1325,6 +1325,180 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
   }
 }
 
+const MEDIA_OBJECTS_COLLECTION = "newsroom_media_objects";
+const MEDIA_CHUNKS_COLLECTION = "newsroom_media_chunks";
+const MEDIA_CHUNK_B64_LIMIT = 440_000;
+const FIRESTORE_MEDIA_MAX_BYTES = 15 * 1024 * 1024;
+
+export function mediaObjectId(path: string): string {
+  const cleanPath = path.replace(/^\/+/, "");
+  return `m_${createHash("sha256").update(cleanPath).digest("hex").slice(0, 48)}`;
+}
+
+async function fetchDocRest(
+  collection: string,
+  docId: string,
+  idToken?: string | null,
+): Promise<{ doc: FirestoreDocument | null; error: DbError | null }> {
+  try {
+    const res = await fetch(
+      `${FIRESTORE_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`,
+      {
+        method: "GET",
+        headers: authHeaders(idToken),
+        signal: AbortSignal.timeout(12_000),
+      },
+    );
+    if (res.status === 404) return { doc: null, error: null };
+    if (!res.ok) {
+      const txt = await res.text().catch(() => "");
+      return {
+        doc: null,
+        error: { message: `Firestore get failed (${res.status}): ${txt.slice(0, 180)}` },
+      };
+    }
+    return { doc: (await res.json()) as FirestoreDocument, error: null };
+  } catch (e) {
+    return {
+      doc: null,
+      error: { message: e instanceof Error ? e.message : String(e) },
+    };
+  }
+}
+
+export async function readMediaManifestAndBytes(
+  path: string,
+  idToken?: string | null,
+): Promise<{
+  storageBackend: "firebase_storage" | "firestore_chunks";
+  contentType: string;
+  downloadToken: string | null;
+  bytes: Buffer | null;
+} | null> {
+  const cleanPath = path.replace(/^\/+/, "");
+  const objectId = mediaObjectId(cleanPath);
+  const { doc } = await fetchDocRest(MEDIA_OBJECTS_COLLECTION, objectId, idToken);
+  if (!doc) return null;
+  const row = docToRow(doc, MEDIA_OBJECTS_COLLECTION);
+  const storageBackend =
+    row["storage_backend"] === "firestore_chunks" ? "firestore_chunks" : "firebase_storage";
+  const contentType = String(row["content_type"] ?? "application/octet-stream");
+  const downloadToken = row["download_token"] ? String(row["download_token"]) : null;
+  if (storageBackend === "firebase_storage") {
+    return { storageBackend, contentType, downloadToken, bytes: null };
+  }
+  const chunkCount = Math.max(0, Number(row["chunk_count"] ?? 0));
+  if (chunkCount <= 0) {
+    return { storageBackend, contentType, downloadToken: null, bytes: Buffer.alloc(0) };
+  }
+  const parts: string[] = new Array(chunkCount).fill("");
+  for (let start = 0; start < chunkCount; start += 8) {
+    const batch = Array.from({ length: Math.min(8, chunkCount - start) }, (_, offset) => {
+      const idx = start + offset;
+      return fetchDocRest(MEDIA_CHUNKS_COLLECTION, `${objectId}_${idx}`, idToken).then((r) => ({
+        idx,
+        doc: r.doc,
+      }));
+    });
+    const results = await Promise.all(batch);
+    for (const r of results) {
+      if (!r.doc) return null;
+      const chunkRow = docToRow(r.doc, MEDIA_CHUNKS_COLLECTION);
+      parts[r.idx] = String(chunkRow["data_b64"] ?? "");
+    }
+  }
+  return {
+    storageBackend: "firestore_chunks",
+    contentType,
+    downloadToken: null,
+    bytes: Buffer.from(parts.join(""), "base64"),
+  };
+}
+
+async function writeMediaToFirestoreChunks(args: {
+  cleanPath: string;
+  bucket: string;
+  contentType: string;
+  bytes: Uint8Array;
+  idToken?: string | null;
+}): Promise<{ error: { message: string } | null }> {
+  if (args.bytes.byteLength > FIRESTORE_MEDIA_MAX_BYTES) {
+    return {
+      error: {
+        message: `File exceeds the ${FIRESTORE_MEDIA_MAX_BYTES / 1024 / 1024} MB fallback limit`,
+      },
+    };
+  }
+  const objectId = mediaObjectId(args.cleanPath);
+  const b64 = Buffer.from(args.bytes).toString("base64");
+  const chunks: string[] = [];
+  for (let offset = 0; offset < b64.length; offset += MEDIA_CHUNK_B64_LIMIT) {
+    chunks.push(b64.slice(offset, offset + MEDIA_CHUNK_B64_LIMIT));
+  }
+  if (chunks.length === 0) chunks.push("");
+
+  for (let start = 0; start < chunks.length; start += 4) {
+    const results = await Promise.all(
+      chunks.slice(start, start + 4).map((slice, offset) => {
+        const idx = start + offset;
+        return upsertDocRest(
+          MEDIA_CHUNKS_COLLECTION,
+          `${objectId}_${idx}`,
+          {
+            object_id: objectId,
+            chunk_index: idx,
+            data_b64: slice,
+          },
+          args.idToken,
+        );
+      }),
+    );
+    const failed = results.find((r) => r.error);
+    if (failed?.error) return { error: failed.error };
+  }
+
+  const { error } = await upsertDocRest(
+    MEDIA_OBJECTS_COLLECTION,
+    objectId,
+    {
+      path: args.cleanPath,
+      bucket: args.bucket,
+      content_type: args.contentType,
+      byte_length: args.bytes.byteLength,
+      storage_backend: "firestore_chunks",
+      download_token: null,
+      chunk_count: chunks.length,
+      updated_at: new Date().toISOString(),
+    },
+    args.idToken,
+  );
+  if (error) return { error };
+  invalidateCollectionCache(MEDIA_OBJECTS_COLLECTION);
+  return { error: null };
+}
+
+function storageAuthHeaders(
+  idToken?: string | null,
+  extra?: Record<string, string>,
+): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  if (idToken) headers["Authorization"] = `Firebase ${idToken}`;
+  return headers;
+}
+
+function proxyMediaPath(cleanPath: string, download?: string | boolean): string {
+  const b64 = Buffer.from(cleanPath)
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+  const base = `/api/public/news-image/${b64}`;
+  if (typeof download === "string" && download) {
+    return `${base}?download=${encodeURIComponent(download)}`;
+  }
+  return base;
+}
+
 function createStorageClient(idToken?: string | null) {
   return {
     from(bucket: string) {
@@ -1334,45 +1508,89 @@ function createStorageClient(idToken?: string | null) {
           data: Uint8Array | ArrayBuffer | Blob | string,
           opts?: { contentType?: string; upsert?: boolean },
         ): Promise<{ data: { path: string } | null; error: { message: string } | null }> {
-          try {
-            const cleanPath = path.replace(/^\/+/, "");
-            const body =
-              typeof data === "string"
-                ? Buffer.from(data)
-                : data instanceof Uint8Array
-                  ? data
-                  : data instanceof ArrayBuffer
-                    ? new Uint8Array(data)
-                    : new Uint8Array(await data.arrayBuffer());
-            const headers: Record<string, string> = {
-              "Content-Type": opts?.contentType || "application/octet-stream",
-            };
-            if (idToken) headers["Authorization"] = `Bearer ${idToken}`;
-            const res = await fetch(
-              `${STORAGE_UPLOAD_BASE}?uploadType=media&name=${encodeURIComponent(cleanPath)}`,
-              {
-                method: "POST",
-                headers,
-                body: body as BodyInit,
-                signal: AbortSignal.timeout(30_000),
-              },
-            );
-            if (!res.ok) {
-              const txt = await res.text().catch(() => "");
-              return {
-                data: null,
-                error: {
-                  message: `Firebase Storage upload failed (${res.status}): ${txt.slice(0, 180)}`,
+          const cleanPath = path.replace(/^\/+/, "");
+          const contentType = opts?.contentType || "application/octet-stream";
+          const body =
+            typeof data === "string"
+              ? Buffer.from(data)
+              : data instanceof Uint8Array
+                ? data
+                : data instanceof ArrayBuffer
+                  ? new Uint8Array(data)
+                  : new Uint8Array(await data.arrayBuffer());
+
+          let storageErrorMessage = "";
+          if (STORAGE_BUCKET) {
+            try {
+              const res = await fetch(
+                `${STORAGE_UPLOAD_BASE}?uploadType=media&name=${encodeURIComponent(cleanPath)}`,
+                {
+                  method: "POST",
+                  headers: storageAuthHeaders(idToken, { "Content-Type": contentType }),
+                  body: body as BodyInit,
+                  signal: AbortSignal.timeout(30_000),
                 },
-              };
+              );
+              if (res.ok) {
+                const json = (await res.json().catch(() => null)) as {
+                  downloadTokens?: string;
+                } | null;
+                const downloadToken =
+                  String(json?.downloadTokens ?? "")
+                    .split(",")
+                    .map((s) => s.trim())
+                    .find(Boolean) ?? null;
+                if (idToken) {
+                  await upsertDocRest(
+                    MEDIA_OBJECTS_COLLECTION,
+                    mediaObjectId(cleanPath),
+                    {
+                      path: cleanPath,
+                      bucket,
+                      content_type: contentType,
+                      byte_length: body.byteLength,
+                      storage_backend: "firebase_storage",
+                      download_token: downloadToken,
+                      chunk_count: 0,
+                      updated_at: new Date().toISOString(),
+                    },
+                    idToken,
+                  ).catch(() => undefined);
+                }
+                return { data: { path: cleanPath }, error: null };
+              }
+              const txt = await res.text().catch(() => "");
+              storageErrorMessage = `Firebase Storage upload failed (${res.status}): ${txt.slice(0, 180)}`;
+            } catch (e) {
+              storageErrorMessage = e instanceof Error ? e.message : String(e);
             }
-            return { data: { path: cleanPath }, error: null };
-          } catch (e) {
+          } else {
+            storageErrorMessage = "Firebase Storage bucket is not configured";
+          }
+
+          if (idToken && body.byteLength <= FIRESTORE_MEDIA_MAX_BYTES) {
+            const fallback = await writeMediaToFirestoreChunks({
+              cleanPath,
+              bucket,
+              contentType,
+              bytes: body,
+              idToken,
+            });
+            if (!fallback.error) {
+              return { data: { path: cleanPath }, error: null };
+            }
             return {
               data: null,
-              error: { message: e instanceof Error ? e.message : String(e) },
+              error: {
+                message: `${storageErrorMessage}; Firestore fallback failed: ${fallback.error.message}`,
+              },
             };
           }
+
+          return {
+            data: null,
+            error: { message: storageErrorMessage || "Upload failed" },
+          };
         },
         async createSignedUrl(
           path: string,
@@ -1380,16 +1598,21 @@ function createStorageClient(idToken?: string | null) {
           opts?: { download?: string | boolean },
         ) {
           const cleanPath = path.replace(/^\/+/, "");
-          const encoded = encodeURIComponent(cleanPath);
-          const url = new URL(`${STORAGE_UPLOAD_BASE}/${encoded}`);
-          url.searchParams.set("alt", "media");
-          if (typeof opts?.download === "string") {
-            url.searchParams.set(
-              "response-content-disposition",
-              `attachment; filename="${opts.download}"`,
-            );
+          const manifest = await readMediaManifestAndBytes(cleanPath, idToken).catch(() => null);
+          if (manifest?.storageBackend === "firebase_storage" && manifest.downloadToken) {
+            const encoded = encodeURIComponent(cleanPath);
+            const url = new URL(`${STORAGE_UPLOAD_BASE}/${encoded}`);
+            url.searchParams.set("alt", "media");
+            url.searchParams.set("token", manifest.downloadToken);
+            if (typeof opts?.download === "string") {
+              url.searchParams.set(
+                "response-content-disposition",
+                `attachment; filename="${opts.download}"`,
+              );
+            }
+            return { data: { signedUrl: url.toString() }, error: null };
           }
-          return { data: { signedUrl: url.toString() }, error: null };
+          return { data: { signedUrl: proxyMediaPath(cleanPath, opts?.download) }, error: null };
         },
         async createSignedUploadUrl(path: string) {
           const cleanPath = path.replace(/^\/+/, "");
@@ -1397,28 +1620,57 @@ function createStorageClient(idToken?: string | null) {
         },
         async download(path: string) {
           const cleanPath = path.replace(/^\/+/, "");
-          const url = `${STORAGE_UPLOAD_BASE}/${encodeURIComponent(cleanPath)}?alt=media`;
-          const headers: Record<string, string> = {};
-          if (idToken) headers["Authorization"] = `Bearer ${idToken}`;
-          const res = await fetch(url, { headers, signal: AbortSignal.timeout(20_000) });
-          if (!res.ok) {
+          const manifest = await readMediaManifestAndBytes(cleanPath, idToken).catch(() => null);
+          if (manifest?.storageBackend === "firestore_chunks" && manifest.bytes) {
             return {
-              data: null,
-              error: { message: `Firebase Storage download failed (${res.status})` },
+              data: new Blob([new Uint8Array(manifest.bytes)], { type: manifest.contentType }),
+              error: null,
             };
           }
-          return { data: await res.blob(), error: null };
+          if (STORAGE_BUCKET) {
+            const url = new URL(`${STORAGE_UPLOAD_BASE}/${encodeURIComponent(cleanPath)}`);
+            url.searchParams.set("alt", "media");
+            if (manifest?.downloadToken) url.searchParams.set("token", manifest.downloadToken);
+            const res = await fetch(url.toString(), {
+              headers: storageAuthHeaders(idToken),
+              signal: AbortSignal.timeout(20_000),
+            }).catch(() => null);
+            if (res?.ok) {
+              return { data: await res.blob(), error: null };
+            }
+            return {
+              data: null,
+              error: {
+                message: `Firebase Storage download failed (${res?.status ?? "network"})`,
+              },
+            };
+          }
+          return { data: null, error: { message: "Media object not found" } };
         },
         async remove(paths: string[]) {
           for (const p of paths) {
             const cleanPath = p.replace(/^\/+/, "");
-            const headers: Record<string, string> = {};
-            if (idToken) headers["Authorization"] = `Bearer ${idToken}`;
-            await fetch(`${STORAGE_UPLOAD_BASE}/${encodeURIComponent(cleanPath)}`, {
-              method: "DELETE",
-              headers,
-              signal: AbortSignal.timeout(12_000),
-            }).catch(() => undefined);
+            if (STORAGE_BUCKET) {
+              await fetch(`${STORAGE_UPLOAD_BASE}/${encodeURIComponent(cleanPath)}`, {
+                method: "DELETE",
+                headers: storageAuthHeaders(idToken),
+                signal: AbortSignal.timeout(12_000),
+              }).catch(() => undefined);
+            }
+            const objectId = mediaObjectId(cleanPath);
+            const manifest = await readMediaManifestAndBytes(cleanPath, idToken).catch(() => null);
+            if (manifest?.storageBackend === "firestore_chunks") {
+              const { doc } = await fetchDocRest(MEDIA_OBJECTS_COLLECTION, objectId, idToken);
+              const count = Number(
+                doc ? (docToRow(doc, MEDIA_OBJECTS_COLLECTION)["chunk_count"] ?? 0) : 0,
+              );
+              for (let i = 0; i < count; i += 1) {
+                await deleteDocRest(MEDIA_CHUNKS_COLLECTION, `${objectId}_${i}`, idToken).catch(
+                  () => undefined,
+                );
+              }
+            }
+            await deleteDocRest(MEDIA_OBJECTS_COLLECTION, objectId, idToken).catch(() => undefined);
           }
           return { data: paths, error: null };
         },
@@ -1426,7 +1678,7 @@ function createStorageClient(idToken?: string | null) {
           const cleanPath = path.replace(/^\/+/, "");
           return {
             data: {
-              publicUrl: `${STORAGE_UPLOAD_BASE}/${encodeURIComponent(cleanPath)}?alt=media`,
+              publicUrl: proxyMediaPath(cleanPath),
             },
           };
         },
@@ -1434,34 +1686,42 @@ function createStorageClient(idToken?: string | null) {
           prefix = "",
           opts?: { search?: string; limit?: number },
         ): Promise<{ data: Array<{ name: string }> | null; error: { message: string } | null }> {
+          const cleanPrefix = prefix.replace(/^\/+|\/+$/g, "");
+          const searchPrefix = opts?.search
+            ? cleanPrefix
+              ? `${cleanPrefix}/${opts.search.replace(/^\/+/, "")}`
+              : opts.search.replace(/^\/+/, "")
+            : cleanPrefix
+              ? `${cleanPrefix}/`
+              : "";
           try {
-            const cleanPrefix = prefix.replace(/^\/+|\/+$/g, "");
-            const searchPrefix = opts?.search
-              ? cleanPrefix
-                ? `${cleanPrefix}/${opts.search.replace(/^\/+/, "")}`
-                : opts.search.replace(/^\/+/, "")
-              : cleanPrefix
-                ? `${cleanPrefix}/`
-                : "";
-            const url = new URL(STORAGE_UPLOAD_BASE);
-            if (searchPrefix) url.searchParams.set("prefix", searchPrefix);
-            if (opts?.limit) url.searchParams.set("maxResults", String(opts.limit));
-            const headers: Record<string, string> = {};
-            if (idToken) headers["Authorization"] = `Bearer ${idToken}`;
-            const res = await fetch(url.toString(), {
-              headers,
-              signal: AbortSignal.timeout(12_000),
-            });
-            if (!res.ok) {
-              return {
-                data: null,
-                error: { message: `Firebase Storage list failed (${res.status})` },
-              };
+            if (STORAGE_BUCKET) {
+              const url = new URL(STORAGE_UPLOAD_BASE);
+              if (searchPrefix) url.searchParams.set("prefix", searchPrefix);
+              if (opts?.limit) url.searchParams.set("maxResults", String(opts.limit));
+              const res = await fetch(url.toString(), {
+                headers: storageAuthHeaders(idToken),
+                signal: AbortSignal.timeout(12_000),
+              });
+              if (res.ok) {
+                const json = (await res.json()) as { items?: Array<{ name?: string }> };
+                const rows = (json.items ?? [])
+                  .map((item) => item.name ?? "")
+                  .filter(Boolean)
+                  .map((fullName) => ({
+                    name:
+                      cleanPrefix && fullName.startsWith(`${cleanPrefix}/`)
+                        ? fullName.slice(cleanPrefix.length + 1)
+                        : (fullName.split("/").pop() ?? fullName),
+                  }));
+                return { data: rows, error: null };
+              }
             }
-            const json = (await res.json()) as { items?: Array<{ name?: string }> };
-            const rows = (json.items ?? [])
-              .map((item) => item.name ?? "")
-              .filter(Boolean)
+            const { docs } = await fetchCollectionDocs(MEDIA_OBJECTS_COLLECTION, idToken, 300);
+            const rows = docs
+              .map((d) => String(docToRow(d, MEDIA_OBJECTS_COLLECTION)["path"] ?? ""))
+              .filter((p) => p && (!searchPrefix || p.startsWith(searchPrefix)))
+              .slice(0, opts?.limit ?? 100)
               .map((fullName) => ({
                 name:
                   cleanPrefix && fullName.startsWith(`${cleanPrefix}/`)

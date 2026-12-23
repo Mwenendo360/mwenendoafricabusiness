@@ -29,29 +29,54 @@ export const Route = createFileRoute("/api/public/news-image/$")({
 
         const storagePath = decodeNewsMediaKey(splat);
 
-        if (STORAGE_BUCKET && storagePath) {
-          try {
-            const cleanPath = storagePath.replace(/^\/+/, "");
-            const fbUrl = `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET}/o/${encodeURIComponent(cleanPath)}?alt=media`;
-            const fbRes = await fetch(fbUrl, {
-              redirect: "follow",
-              signal: AbortSignal.timeout(10_000),
-            });
-            if (fbRes.ok) {
-              const headers = new Headers();
-              headers.set(
-                "Content-Type",
-                contentTypeForPath(cleanPath, fbRes.headers.get("content-type")),
-              );
-              headers.set("Cache-Control", "public, max-age=3600");
-              if (download) {
-                const safeName = download.replace(/[^A-Za-z0-9._-]/g, "-");
-                headers.set("Content-Disposition", `attachment; filename="${safeName}"`);
-              }
-              return new Response(await fbRes.arrayBuffer(), { status: 200, headers });
+        if (storagePath) {
+          const cleanPath = storagePath.replace(/^\/+/, "");
+          const buildHeaders = (rawType: string | null) => {
+            const headers = new Headers();
+            headers.set("Content-Type", contentTypeForPath(cleanPath, rawType));
+            headers.set("Cache-Control", "public, max-age=3600");
+            if (download) {
+              const safeName = download.replace(/[^A-Za-z0-9._-]/g, "-");
+              headers.set("Content-Disposition", `attachment; filename="${safeName}"`);
             }
+            return headers;
+          };
+
+          let manifestToken: string | null = null;
+          try {
+            const { readMediaManifestAndBytes } = await import("@/lib/firebase/db.server");
+            const manifest = await readMediaManifestAndBytes(cleanPath, null);
+            if (manifest?.storageBackend === "firestore_chunks" && manifest.bytes) {
+              return new Response(new Uint8Array(manifest.bytes), {
+                status: 200,
+                headers: buildHeaders(manifest.contentType),
+              });
+            }
+            manifestToken = manifest?.downloadToken ?? null;
           } catch {
-            // Fall through to canonical origin if asset lives on legacy CDN
+            // Continue to Firebase Storage / legacy CDN fallback
+          }
+
+          if (STORAGE_BUCKET) {
+            try {
+              const fbUrl = new URL(
+                `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET}/o/${encodeURIComponent(cleanPath)}`,
+              );
+              fbUrl.searchParams.set("alt", "media");
+              if (manifestToken) fbUrl.searchParams.set("token", manifestToken);
+              const fbRes = await fetch(fbUrl.toString(), {
+                redirect: "follow",
+                signal: AbortSignal.timeout(10_000),
+              });
+              if (fbRes.ok) {
+                return new Response(await fbRes.arrayBuffer(), {
+                  status: 200,
+                  headers: buildHeaders(fbRes.headers.get("content-type")),
+                });
+              }
+            } catch {
+              // Fall through to canonical origin if asset lives on legacy CDN
+            }
           }
         }
 

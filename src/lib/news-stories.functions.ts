@@ -5,14 +5,22 @@ import { GEMINI_MODELS, geminiJson, geminiText, hasGeminiApiKey } from "@/lib/ge
 import { runCreditFree } from "./newsroom/ai-intent.server";
 import { NEWS_FORMATS, getFormat, getFormatGuidance, type NewsFormat } from "./news-formats";
 import { NEWS_CATEGORIES } from "./news-categories";
-import { CONTENT_TYPES, PLACEMENTS } from "./news-placement";
+import { CONTENT_TYPES, PILLAR_SLUGS, PLACEMENTS } from "./news-placement";
 import { writingStyleInstruction } from "./writing-styles";
-import { reviewArticleBody } from "./newsroom/prepublish-review";
+import { formatArticleBody } from "./newsroom/format";
+import { normaliseBritishSpelling } from "./newsroom/editorial-text";
+import { checkStructure, longUnbrokenSections } from "./newsroom/structure-guard";
 
 type Json = unknown;
 
-function reviewedBody(value: string | null | undefined): string {
-  return reviewArticleBody(String(value ?? "")).body;
+async function reviewedBody(value: string | null | undefined): Promise<string> {
+  const { reviewArticleBody } = await import("./newsroom/prepublish-review");
+  return formatArticleBody(reviewArticleBody(String(value ?? "")).body);
+}
+
+async function scrubEditorialCopy(value: string | null | undefined): Promise<string> {
+  const { limitEditorialDecimals, scrubHouseStyle } = await import("./newsroom/style-guide.server");
+  return normaliseBritishSpelling(limitEditorialDecimals(scrubHouseStyle(value ?? ""))).trim();
 }
 
 // ─── Gemini AI helpers ────────────────────────────────────────────────────
@@ -83,92 +91,50 @@ async function checkUrlReachable(url: string): Promise<boolean> {
   }
 }
 
-// ─── Mwenendo Newsroom humanization standards ─────────────────────────────────
-const NEWSROOM_STANDARDS = `MWENENDO NEWSROOM STANDARDS — apply to every sentence:
-
-VOICE & ACCURACY
-- Sound like a careful human journalist. Specific, plain, attributed.
-- Never fabricate facts, quotes, sources, statistics, or events.
-- Attribute every claim that isn't observable from the byline.
-- Show, don't tell. Concrete names, places, dates, numbers over abstractions.
-
-RHYTHM
-- Vary sentence length and shape. Mix short with longer.
-- Vary openings. Don't start consecutive sentences the same way.
-- Avoid uniform paragraph length. One-sentence paragraphs are allowed for emphasis.
-
-SOURCE & HYPERLINK PRESERVATION (NON-NEGOTIABLE):
-- NEVER strip, remove, rewrite, or "summarise away" any existing hyperlink, citation, source attribution, embedded reference, referenced publication, or supporting source list — internal or external.
-- Preserve every Markdown link \`[anchor](url)\` exactly as written, including its anchor text and URL. You may relocate a link within the sentence so it still anchors a meaningful noun phrase, but the URL itself must be byte-identical.
-- Preserve bare URLs, footnote markers, "according to ..." attributions, named sources, quoted speakers, publication names, and any trailing "Sources" / "References" list.
-- If you cannot fit a sentence around a link, keep the link and rewrite the surrounding prose — never the other way round.
-- Do not invent new URLs. Do not replace specific source domains with generic phrasing like "reports say" or "a study found".
-
-STRUCTURE (when writing or restructuring a full draft):
-- Follow the Mwenendo Editorial Style Guide order: Headline → Introduction (lead) → Nut graph → Subheadings (H2) → Body content → Background and context → Sources and references (only if one already exists in the draft).
-- SUBHEADINGS — REQUIRED. Insert a Markdown \`## H2\` subheading after every two body paragraphs (i.e. at least one subheading per ~200 words of body copy). Every full article MUST contain at least 2 subheadings.
-- Subheadings MUST be a MAXIMUM of FOUR words. Front-load a relevant keyword from the story. No trailing punctuation. Title Case.
-- Use \`### H3\` only for sub-points inside a long section.
-- During rewriting, humanizing, fact-checking, or editing, NEVER remove or merge away existing subheadings. If a section grows past two paragraphs without one, insert a new ≤4-word subheading.
-- Keep paragraphs short (2–4 sentences) and scannable.
-
-BANNED AI / NEWSROOM CLICHÉ PHRASES (or close variants):
-"in today's world", "ever-changing", "ever-evolving", "delve into", "dive deep",
-"embark on a journey", "tapestry of", "testament to", "shed light on",
-"navigate the complexities", "at the heart of", "in conclusion", "furthermore",
-"moreover", "it is important to note", "it is worth noting", "in the realm of",
-"the world of", "game-changer", "harness the power", "unlock the potential",
-"stands as", "paramount", "pivotal", "myriad", "plethora", "foster",
-"leverage", "robust", "seamless", "seamlessly", "transformative",
-"only time will tell", "in a world where", "needless to say", "sources say"
-(without naming a source), "mechanics" (never "the mechanics of the economy/
-market/deal"; say "how it works"). Replace with plain language or rewrite.
-
-QUALITY GATE — before emitting:
-- Would a careful reader detect AI? If yes, revise.
-- Is every claim of fact attributed or self-evident?
-- Is every original hyperlink, citation, and named source still present?
-- Is the rhythm varied and the language specific?`;
-
-const SOFT_REPLACES: Array<[RegExp, string]> = [
-  [/\bin conclusion,?\s*/gi, ""],
-  [/\bin today'?s world,?\s*/gi, ""],
-  [/\bit is (?:important|worth) (?:to note|noting)(?: that)?,?\s*/gi, ""],
-  [/\bfurthermore,?\s*/gi, "Also, "],
-  [/\bmoreover,?\s*/gi, "And "],
-  [/\bdelve into\b/gi, "examine"],
-  [/\bdive deep(?:er)? into\b/gi, "examine"],
-  [/\b(?:a )?rich tapestry of\b/gi, ""],
-  [/\btapestry of\b/gi, "mix of"],
-  [/\bgame[- ]chang(?:er|ing)\b/gi, "significant"],
-  [/\bseamlessly\b/gi, ""],
-  [/\bleverag(?:e|ing|es|ed)\b/gi, "use"],
-  [/\bmyriad of\b/gi, "many"],
-  [/\bplethora of\b/gi, "many"],
-  [/\btransformative\b/gi, "significant"],
-  [/\bsheds? light on\b/gi, "shows"],
-  [/\bthe mechanics of ([^,.;]{2,60})/gi, "how $1 works"],
-];
-function softDeAi(s: string): string {
-  let out = s;
-  for (const [re, rep] of SOFT_REPLACES) out = out.replace(re, rep);
-  out = out
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/(^|[.!?]\s+)([a-z])/g, (_m, p, c) => p + c.toUpperCase());
-  return out;
-}
-
-function buildNewsroomPrompt(
+// ─── Canonical Mwenendo Newsroom prompt builder ────────────────────────────
+async function buildNewsroomPrompt(
   role: string,
   formatSlug: string,
   extra = "",
   languageStyle?: string | null,
-): string {
+): Promise<string> {
+  const {
+    VOICE_DIRECTIVE,
+    PLAIN_LANGUAGE_DIRECTIVE,
+    PUNCTUATION_DIRECTIVE,
+    STRUCTURE_DIRECTIVE,
+    ATTRIBUTION_POLICY_DIRECTIVE,
+    INTERNAL_LINKING_DIRECTIVE,
+    CONVERSATIONAL_EXPLAINER_DIRECTIVE,
+    isConversationalFormat,
+    currencyDirective,
+  } = await import("./newsroom/style-guide.server");
+
+  const currency = await currencyDirective();
+  const conversational = isConversationalFormat(formatSlug)
+    ? CONVERSATIONAL_EXPLAINER_DIRECTIVE
+    : "";
+
+  const preservation = `SOURCE & HYPERLINK PRESERVATION (NON-NEGOTIABLE):
+- Preserve every factual claim's attribution inside the sentence carrying that fact. Never invent facts, quotes, sources, or figures.
+- Preserve existing Markdown hyperlinks \`[anchor](url)\` (exact URLs), keeping anchors concise and descriptive (2 to 6 words). Never link a local media outlet; keep it named in plain prose.
+- NEVER place a source attribution or citation in the opening intro paragraph; introduce attribution from paragraph two onward.
+- NEVER append a trailing "Sources", "References", "In Summary", or "Kicker:" block in the body.
+- Story-specific \`## H2\` subheadings every 250 to 300 words (3 to 7 words, plain sentence case, never generic labels like "The Details" or "What Happens Next").`;
+
   return [
     role,
     getFormatGuidance(formatSlug),
-    NEWSROOM_STANDARDS,
-    writingStyleInstruction(languageStyle),
+    VOICE_DIRECTIVE,
+    PLAIN_LANGUAGE_DIRECTIVE,
+    PUNCTUATION_DIRECTIVE,
+    STRUCTURE_DIRECTIVE,
+    ATTRIBUTION_POLICY_DIRECTIVE,
+    INTERNAL_LINKING_DIRECTIVE,
+    currency,
+    conversational,
+    preservation,
+    writingStyleInstruction(languageStyle ?? "en-GB"),
     extra,
   ]
     .filter(Boolean)
@@ -315,7 +281,7 @@ export const updateStory = createServerFn({ method: "POST" })
   )
   .handler(async ({ context, data }) => {
     const { id, ...patch } = data;
-    if (patch.body_md !== undefined) patch.body_md = reviewedBody(patch.body_md);
+    if (patch.body_md !== undefined) patch.body_md = await reviewedBody(patch.body_md);
     const { data: row, error } = await context.db
       .from("news_stories")
       .update(patch as never)
@@ -362,10 +328,10 @@ export const generateStoryIdeas = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data }) => {
-    const sys = buildNewsroomPrompt(
-      "You are an experienced news editor pitching story ideas for a newsroom.",
+    const sys = await buildNewsroomPrompt(
+      "You are an experienced news editor pitching story ideas for Mwenendo.",
       data.format_slug,
-      "Each idea should be reportable, specific, and timely.",
+      "Each idea should be reportable, specific, Kenya-first/Africa-focused business/economy journalism with declarative headlines (no question-word openings unless opinion or fact-check).",
     );
     const json = await callAIJson<{
       ideas: Array<{ headline: string; angle: string; sources: string[] }>;
@@ -388,10 +354,10 @@ export const autofillBrief = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data }) => {
-    const sys = buildNewsroomPrompt(
-      "You are an experienced news editor drafting a reporting brief from a topic.",
+    const sys = await buildNewsroomPrompt(
+      "You are an experienced Mwenendo editor drafting a reporting brief from a topic.",
       data.format_slug,
-      "Be concrete. Use plausible defaults the reporter can refine.",
+      "Be concrete. Use declarative headlines and plausible defaults the reporter can verify.",
     );
     const json = await callAIJson<{
       title: string;
@@ -402,7 +368,7 @@ export const autofillBrief = createServerFn({ method: "POST" })
       brief: string;
     }>(
       sys,
-      `Topic: ${data.topic}\nReturn JSON: { "title": working headline, "angle": one-sentence angle, "audience": who this is for, "location": city/region or "Global", "deadline": e.g. "Today EOD" or ISO date, "brief": 3-6 bullet reporting notes as a single newline-separated string }.`,
+      `Topic: ${data.topic}\nReturn JSON: { "title": working headline, "angle": one-sentence angle, "audience": who this is for, "location": city/region or "Kenya", "deadline": e.g. "Today EOD" or ISO date, "brief": 3-6 bullet reporting notes as a single newline-separated string }.`,
     );
     return { brief: json };
   });
@@ -416,20 +382,22 @@ export const runResearchAssistant = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const { data: story, error } = await context.db
       .from("news_stories")
-      .select("format_slug, title, body_md, planning_json")
+      .select("format_slug, title, body_md, planning_json, language_style")
       .eq("id", data.id)
       .maybeSingle();
     if (error) throw new Error(error.message);
     if (!story) throw new Error("Story not found");
-    const sys = buildNewsroomPrompt(
-      "You are a newsroom research assistant. Provide background context, key entities, dates, and pointers to verifiable sources. Be explicit about what you don't know and what the reporter must verify.",
+    const sys = await buildNewsroomPrompt(
+      "You are a newsroom research assistant. Provide background context, key entities, dates, and pointers to verifiable primary sources. Be explicit about what you don't know and what the reporter must verify.",
       story.format_slug,
+      "",
+      (story as { language_style?: string | null }).language_style,
     );
     const out = await callAI(
       sys,
       `Story title: ${story.title}\nDraft so far: ${(story.body_md ?? "").slice(0, 3000)}\n\nResearch question: ${data.question}`,
     );
-    return { answer: softDeAi(out) };
+    return { answer: await scrubEditorialCopy(out) };
   });
 
 // ─── AI: fact check ───────────────────────────────────────────────────────
@@ -463,7 +431,7 @@ export const runFactCheck = createServerFn({ method: "POST" })
     type FC = { claims: FCClaim[]; sources_review: FCSource[]; summary: string };
 
     // ── Pass 1: extract claims with a stronger model and zero-tolerance prompt ──
-    const extractSys = buildNewsroomPrompt(
+    const extractSys = await buildNewsroomPrompt(
       `You are the Mwenendo newsroom's head fact-check editor. Your single job is to prevent fabricated or unsupported claims from being published.
 
 Identify EVERY checkable factual claim in the draft. Be exhaustive — do not skip claims because they "sound right":
@@ -505,7 +473,7 @@ Also review every URL in the supplied Sources list:
     const initial = await callAIJson<FC>(
       extractSys,
       `Draft:\n${story.body_md}\n\nSources supplied:\n${JSON.stringify(story.sources_json ?? [])}\n\nReturn JSON: { "claims": [{ "claim", "risk", "verification", "status", "confidence", "source_urls": [string] }], "sources_review": [{ "url", "status", "note" }], "summary" }.`,
-      "google/gemini-3.1-pro-preview",
+      GEMINI_MODELS.pro,
     );
 
     const claims = Array.isArray(initial.claims) ? initial.claims : [];
@@ -615,7 +583,7 @@ Return ONLY the verified claims you were given, in the same order, with updated 
       verified = await callAIJson<{ claims: VerifiedClaim[] }>(
         verifySys,
         `Verify these claims against the supplied evidence and return JSON: { "claims": [{ "idx", "status", "risk", "confidence", "verification", "source_urls": [string], "evidence": [{ "url", "domain", "quote" }] }] }\n\n${JSON.stringify(groundedPayload)}`,
-        "google/gemini-3.1-pro-preview",
+        GEMINI_MODELS.pro,
       );
     } catch {
       verified = { claims: [] };
@@ -682,39 +650,57 @@ export const generateHeadlines = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const { data: story, error } = await context.db
       .from("news_stories")
-      .select("format_slug, title, body_md")
+      .select("format_slug, title, body_md, language_style")
       .eq("id", data.id)
       .maybeSingle();
     if (error) throw new Error(error.message);
     if (!story) throw new Error("Story not found");
     const f = getFormat(story.format_slug);
-    const sys = buildNewsroomPrompt(
-      `You are a newsroom headline writer.
+    const {
+      HEADLINE_DIRECTIVE,
+      FORMAT_LABELLING_DIRECTIVE,
+      KEY_HIGHLIGHTS_DIRECTIVE,
+      opensWithQuestionWord,
+      repairQuestionHeadline,
+      stripAsteriskEmphasis,
+      stripLabelPrefix,
+    } = await import("./newsroom/style-guide.server");
 
-HEADLINE STRUCTURE — every headline MUST follow the Mwenendo pattern:
-  Catchy Phrase or Punchy Quote + ":" + " " + Main Headline
+    const sys = await buildNewsroomPrompt(
+      `You are a Mwenendo newsroom headline writer.
 
-Examples:
-  A Nation on Edge: Kenya Faces Growing Pressure Over Rising Cost of Living
-  "The Numbers Don't Add Up": IMF Responds to Criticism Over Economic Reforms
-  Behind the Curtain: How Three Officials Quietly Reshaped the Budget
+${HEADLINE_DIRECTIVE}
+${FORMAT_LABELLING_DIRECTIVE}
+${KEY_HIGHLIGHTS_DIRECTIVE}
 
 Rules:
-- The phrase before the colon is short (2–6 words), evocative; a quote MUST use straight double quotes.
-- The phrase after the colon is the substantive main headline — concrete, specific, attributable.
-- Whole line ≤ ${f.headline_max} characters.
-- Match the tone of a ${f.title}. No clickbait, no banned phrases.
-
-Also produce a 140–160 char dek that expands the headline, adds context, and entices readers to continue.
-
-Write 6 distinct headline variations.`,
+- Ideally 8 to 16 words, <= ${f.headline_max} characters, zero em dashes, zero unexplained jargon.
+- NEVER begin with a question word (Why, How, What, When, Where, Who, Which) unless the format is Fact Check or Opinion, and NEVER append "Opinion:" or "Fact Check:" label prefixes.
+- Put monetary amounts in KSh first with foreign equivalents in brackets where numbers appear.
+- Also produce a single teaser dek (12 to 18 words) that hooks without repeating the opening paragraph or headline.
+- Write 6 distinct headline variations matching a ${f.title}.`,
       story.format_slug,
+      "",
+      (story as { language_style?: string | null }).language_style,
     );
     type R = { headlines: string[]; dek: string };
-    return await callAIJson<R>(
+    const raw = await callAIJson<R>(
       sys,
       `Working title: ${story.title}\nDraft (first 2000 chars):\n${(story.body_md ?? "").slice(0, 2000)}\n\nReturn JSON: { "headlines": [string], "dek": string }.`,
     );
+    const headlines = await Promise.all(
+      (raw.headlines ?? []).map(async (h) => {
+        let cleaned = stripLabelPrefix(await scrubEditorialCopy(h))
+          .replace(/[.]+$/, "")
+          .trim();
+        if (opensWithQuestionWord(cleaned, story.format_slug)) {
+          cleaned = repairQuestionHeadline(cleaned);
+        }
+        return cleaned;
+      }),
+    );
+    const dek = stripAsteriskEmphasis(await scrubEditorialCopy(raw.dek ?? ""));
+    return { headlines: headlines.filter(Boolean), dek };
   });
 
 // ─── AI: dek generator ────────────────────────────────────────────────────
@@ -724,24 +710,30 @@ export const generateDek = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const { data: story, error } = await context.db
       .from("news_stories")
-      .select("format_slug, title, headline, body_md")
+      .select("format_slug, title, headline, body_md, language_style")
       .eq("id", data.id)
       .maybeSingle();
     if (error) throw new Error(error.message);
     if (!story) throw new Error("Story not found");
-    const sys = buildNewsroomPrompt(
-      `You are a newsroom standfirst writer. Write 4 dek (subheadline) options that:
-- Expand on the headline without repeating it verbatim.
-- Add the single most important piece of context a reader needs.
-- End on a hook that earns the next click or scroll.
-- Are 140–200 characters each. Plain language. No banned phrases.`,
+    const { KEY_HIGHLIGHTS_DIRECTIVE, stripAsteriskEmphasis } =
+      await import("./newsroom/style-guide.server");
+    const sys = await buildNewsroomPrompt(
+      `You are a Mwenendo newsroom standfirst writer. Write 4 single-sentence teaser dek / Key Highlight options that:
+- Follow KEY HIGHLIGHTS rules: 12 to 18 words each, one complete active sentence, concrete hook without giving away the answer or echoing the opening paragraph.
+- Do not wrap the sentence in asterisks and never use em dashes.
+${KEY_HIGHLIGHTS_DIRECTIVE}`,
       story.format_slug,
+      "",
+      (story as { language_style?: string | null }).language_style,
     );
     const json = await callAIJson<{ deks: string[] }>(
       sys,
       `Headline: ${story.headline ?? story.title}\nDraft (first 1500 chars):\n${(story.body_md ?? "").slice(0, 1500)}\n\nReturn JSON: { "deks": [string] }.`,
     );
-    return { deks: json.deks ?? [] };
+    const deks = await Promise.all(
+      (json.deks ?? []).map(async (d) => stripAsteriskEmphasis(await scrubEditorialCopy(d))),
+    );
+    return { deks: deks.filter(Boolean) };
   });
 
 // ─── AI: draft generator ──────────────────────────────────────────────────
@@ -767,28 +759,21 @@ export const generateDraft = createServerFn({ method: "POST" })
     if (error) throw new Error(error.message);
     if (!story) throw new Error("Story not found");
     const f = getFormat(story.format_slug);
-    const sys = buildNewsroomPrompt(
-      `You are a senior reporter writing a first draft of a ${f.title}.
-Follow the exact structural sections for this format. Length target ${f.length.min}–${f.length.max} words — you MUST land inside this range.
-Use only the facts in the notes, sources, and existing draft. Do not fabricate names, quotes, statistics, or events.
-Attribute every factual claim. Use plain markdown — short paragraphs.
+    const sys = await buildNewsroomPrompt(
+      `You are a senior Mwenendo reporter writing a first draft of a ${f.title}.
+Follow the exact structural sequence for this format. Length target ${f.length.min} to ${f.length.max} words: land cleanly inside this range.
+Use only verified facts in the notes, sources, and existing draft. Do not fabricate names, quotes, statistics, or events.
+Keep paragraph 1 (opening intro) crisp and completely free of reporting-source citations ("According to X"); introduce inline source attribution from paragraph two onward.
 
-SUBHEADINGS (NON-NEGOTIABLE):
-- Insert a Markdown \`## H2\` subheading after every two body paragraphs.
-- Every subheading MUST be ≤ 4 words, Title Case, no trailing punctuation, and contain a relevant keyword from the story.
-- Articles ≥ 250 words MUST contain at least 2 subheadings. Articles ≥ 600 words MUST contain at least 4.
+SUBHEADINGS (MANDATORY):
+- Insert a story-specific Markdown \`## H2\` subheading every 250 to 300 words, 3 to 7 words long, in plain sentence case.
+- NEVER use generic labels such as "What Happened?", "What Happens Next?", "Why Does It Matter?", "The Background", "Key Takeaways", or "In Summary".
+- Separate every paragraph and subheading with a blank line. Never emit "Kicker:", "# Key highlights", or "## Sources".
 
-EDITOR-SUPPLIED SOURCES (HIGHEST PRIORITY):
-- Treat any URL in the Sources list as the PRIMARY reference for this story.
-- Extract key facts, context, dates, names, and quotations directly from those sources where available; attribute each to the named outlet.
-- Maintain attribution and source integrity — never paraphrase a sourced claim without naming the outlet.
-- NEVER drop, replace, or "summarise away" a supplied source URL; every primary/secondary editor URL must appear as an inline hyperlink in the draft.
-
-HYPERLINKS (non-negotiable):
-- Include AT LEAST 2 inline Markdown hyperlinks in the body using [anchor text](https://url) syntax, drawing first from the Sources list.
-- Weave each URL into the relevant sentence as the anchor on a meaningful noun phrase (not "click here", not bare URLs).
-- If fewer than 2 sources are supplied, link to credible original sources you can cite reliably from the brief (Reuters, AP, BBC, Bloomberg, FT, NYT, Guardian, Al Jazeera, NPR, government or official org sites). Never invent URLs.
-- Do NOT output a "Sources" list at the end — hyperlinks must be inline.`,
+EDITOR-SUPPLIED SOURCES & HYPERLINKS (NON-NEGOTIABLE):
+- Attribute sourced facts inside the sentence carrying that claim and link the concise source name (2 to 6 words) using [anchor](https://url) syntax.
+- Never link local media outlets; name them in plain prose instead. Never invent URLs or append a trailing Sources list.
+- Every monetary figure leads with KSh first, with the foreign equivalent in brackets.`,
       story.format_slug,
       "",
       (story as { language_style?: string | null }).language_style,
@@ -816,8 +801,8 @@ ${story.body_md ?? ""}
 
 Write the ${f.title} draft now. Return markdown only.`,
     );
-    const draft = softDeAi(out);
-    const next = reviewedBody(
+    const draft = await scrubEditorialCopy(out);
+    const next = await reviewedBody(
       data.replace || !(story.body_md ?? "").trim() ? draft : `${story.body_md}\n\n${draft}`,
     );
     await context.db.from("news_stories").update({ body_md: next }).eq("id", data.id);
@@ -843,36 +828,36 @@ const EDIT_MODES = [
 type EditMode = (typeof EDIT_MODES)[number];
 
 const MODE_INSTRUCTIONS: Record<EditMode, string> = {
-  rewrite: "Rewrite the text keeping every fact, source, and quote intact but improving the prose.",
+  rewrite:
+    "Rewrite the text keeping every fact, source, and quote intact while sharpening clarity in Mwenendo house style.",
   expand:
-    "Expand with additional context, attribution, and depth. Do not invent facts; flag any gap with [verify: ...].",
-  shorten: "Cut to roughly 60% length. Keep the lead, key facts, attributions, and a clean kicker.",
+    "Expand with additional verified context, attribution, and everyday Kenyan/African significance. Do not invent facts; flag any gap with [verify: ...].",
+  shorten:
+    "Cut to roughly 60% length. Keep the lead, verified figures (KSh first), attributions, and key context.",
   clarity:
-    "Improve clarity: shorter sentences, concrete nouns, remove jargon, define necessary terms inline.",
-  flow: "Improve flow and transitions. Vary sentence rhythm and paragraph length. Keep voice consistent.",
-  seo: "Improve SEO: front-load the key term, work in 1–2 secondary terms naturally, tighten the lead, keep voice human.",
+    "Improve clarity: shorter sentences (1 to 3 per paragraph), concrete nouns, explain technical terms and acronyms on first use.",
+  flow: "Improve flow and transitions. Vary sentence rhythm and paragraph length. Keep Mwenendo voice consistent.",
+  seo: "Improve SEO: front-load key entities and terms naturally without stuffing, sharpen subheadings (3 to 7 words), keep voice human.",
   humanize:
-    "Rewrite to read as authored by an experienced human journalist. Remove banned phrases. Vary rhythm.",
+    "Rewrite to read as written by an experienced human journalist. Remove banned AI phrasing and vary sentence shapes.",
   grammar:
-    "Strict mechanics-only pass. Fix grammar, spelling, punctuation, capitalization, subject–verb agreement, tense consistency, dangling modifiers, run-on sentences, and obvious typos. Do NOT restructure paragraphs, change voice, rewrite headlines, alter facts, add transitions, or make stylistic edits. Preserve the author's wording wherever it is already correct.",
-  style_guide: `Apply the Mwenendo Editorial Style Guide as a comprehensive editorial and publishing pass. This is NOT a grammar pass — it is a holistic editorial framework. Enforce ALL of the following:
-1. Article structure & formatting — strong lead/nut graf, logical section breaks, short scannable paragraphs (2–4 sentences), clean markdown formatting, proper use of bold/italics for emphasis only.
-2. Headline & subheading guidelines — front-load key terms, use the "Catchy Phrase: Main Headline" pattern when natural, add H2/H3 subheadings every 200–300 words, ensure subheadings preview their section and contain a keyword.
-3. SEO compliance — primary keyword in the first 100 words, secondary keywords woven naturally, descriptive subheadings, meta-friendly lead, no keyword stuffing, internal-link opportunities marked with [link: target].
-4. Internal & external hyperlinking — link the first mention of organizations, studies, people, and prior coverage; prefer primary sources over aggregators; mark suggested links as [link: anchor → url-or-target]; never link generic phrases like "click here".
-5. Journalistic writing standards — inverted-pyramid structure, attribution before opinion, active voice, named sourcing where possible, neutral framing, no editorializing in news pieces, AP-style numbers/dates/titles.
-6. Readability & audience — Grade 9–11 reading level, concrete nouns, plain verbs, define jargon on first use, avoid passive constructions, prefer short Anglo-Saxon words.
-7. Source attribution & citations — every factual claim has a clear source ("according to ..."), quotes are attributed in-line, statistics include date and origin, mark unverified claims with [verify: claim].
-8. Editorial best practices — remove redundancy, kill clichés and stock phrases, ensure tense and POV consistency, verify proper nouns, add a clean kicker/close.
-9. Platform-specific publishing standards — markdown headings with #/##/###, no smart quotes mismatches, ensure first paragraph works as a social/preview snippet, image/media call-outs noted as [image: description] when relevant.
-Return the fully revised article in clean markdown. Preserve facts, quotes, and named sources exactly. No commentary or preamble.`,
+    "Strict mechanics-only pass in British English. Fix grammar, spelling, punctuation (remove any em dash), agreement, tense consistency, dangling modifiers, and typos without restructuring voice or altering facts.",
+  style_guide: `Apply the canonical Mwenendo Editorial Style Guide as a complete editing pass:
+1. British English spelling throughout (keeping official proper nouns intact) and ZERO em dashes anywhere.
+2. Dual currency mandatory: every monetary amount states Kenya Shillings (KSh) first, with the foreign equivalent in brackets, max two decimal places.
+3. Clean inverted-pyramid flow: sharp opening intro paragraph without any reporting-source citation in paragraph 1 (move attribution from paragraph two onward), short 1 to 3 sentence paragraphs, blank lines around headings.
+4. Story-specific \`## H2\` subheadings every 250 to 300 words, 3 to 7 words long, plain sentence case (never generic labels like "What happens next" or "The details").
+5. Inline markdown links \`[anchor](url)\` with concise 2 to 6 word descriptive anchors inside the sentence carrying the claim; never link local media outlets; never leave bare URLs or bracketed link or image placeholders.
+6. Remove any body "Kicker:", "# Key highlights", trailing "## In Summary", or trailing "## Sources" list.
+7. Remove banned AI clichés ("this matters because", "it is important to note", "delve", "landscape", "underscore", "for Kenyans and businesses").
+Return the fully revised article in clean markdown. Preserve every verified fact, quote, and hyperlink URL. No commentary or preamble.`,
   fact_check_pass:
     "Mark every factual claim that needs verification with [verify: claim]. Do not change facts. Return the marked text.",
   headline_optimize:
-    "Suggest 5 stronger headlines using the Mwenendo 'Catchy Phrase: Main Headline' pattern. Return ONLY the headlines, one per line.",
+    "Suggest 5 stronger declarative Mwenendo headlines (8 to 16 words, [Hook]: [Main Idea] where natural, NEVER starting with Why/How/What/When/Where/Who/Which unless Opinion or Fact Check, no em dashes, KSh first if figures appear). Return ONLY the headlines, one per line.",
   reduce_ai:
-    "Reduce AI-detection signal: break uniform rhythm, add specifics, replace stock phrases, vary openings, keep meaning.",
-  tone: "Adjust the tone per the user's instruction (e.g. more authoritative, more conversational). Preserve meaning and facts.",
+    "Reduce AI-detection signal: break uniform rhythm, add concrete specifics, remove banned AI phrases, vary openings, keep facts exact.",
+  tone: "Adjust the tone per the editor's instruction while preserving British English, zero em dashes, and verified facts.",
 };
 
 export const editorialTransform = createServerFn({ method: "POST" })
@@ -905,10 +890,10 @@ export const editorialTransform = createServerFn({ method: "POST" })
     const sourcesClause = editorUrls.length
       ? `\nEDITOR-SUPPLIED SOURCE URLs (NON-REMOVABLE — must remain as inline hyperlinks):\n${editorUrls.map((u) => `- ${u}`).join("\n")}\nIf any of these URLs is missing from the input, weave it back in as an inline hyperlink on a meaningful noun phrase. Never drop, replace, or paraphrase these URLs away.`
       : "";
-    const sys = buildNewsroomPrompt(
-      `You are a newsroom copy editor. ${MODE_INSTRUCTIONS[data.mode as EditMode]}
-CRITICAL: Preserve every existing hyperlink \`[text](url)\`, citation, attribution, named source, quoted speaker, publication name, footnote, and "Sources" / "References" block. The output must contain at least as many \`](http\` link occurrences as the input.${sourcesClause}
-Return ONLY the revised text in plain markdown. No commentary, no preamble.`,
+    const sys = await buildNewsroomPrompt(
+      `You are a senior Mwenendo copy editor. ${MODE_INSTRUCTIONS[data.mode as EditMode]}
+CRITICAL: Preserve every existing valid Markdown hyperlink \`[text](url)\`, attribution, named source, and quoted speaker.${sourcesClause}
+Return ONLY the revised text in clean markdown. No commentary, no preamble.`,
       story.format_slug,
       data.instruction ? `Extra instruction: ${data.instruction}` : "",
       (story as { language_style?: string | null }).language_style,
@@ -922,8 +907,13 @@ Dek: ${story.dek ?? "(none)"}
 Text to edit:
 ${target}`,
     );
+    const cleaned = await scrubEditorialCopy(out);
+    const revised =
+      data.selection || data.mode === "headline_optimize" || data.mode === "fact_check_pass"
+        ? cleaned
+        : await reviewedBody(cleaned);
     return {
-      revised: softDeAi(out),
+      revised,
       mode: data.mode,
       scope: data.selection ? "selection" : "full",
     };
@@ -943,8 +933,8 @@ export const generateInterviewQuestions = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data }) => {
-    const sys = buildNewsroomPrompt(
-      "You are an interview producer. Write open-ended, specific questions that elicit story, evidence, and reflection — not yes/no.",
+    const sys = await buildNewsroomPrompt(
+      "You are an interview producer for Mwenendo. Write open-ended, specific questions in British English that elicit story, evidence, and reflection.",
       data.format_slug,
     );
     const json = await callAIJson<{ questions: string[] }>(
@@ -959,15 +949,15 @@ const HUMANIZER_MODES = ["humanize", "grammar", "readability", "reduce_ai", "pol
 type HumanizerMode = (typeof HUMANIZER_MODES)[number];
 const HUMANIZER_INSTRUCTIONS: Record<HumanizerMode, string> = {
   humanize:
-    "Rewrite the draft to read as authored by an experienced human journalist: tighter sentences, varied rhythm, banned phrases removed, attribution preserved, no fabricated facts. Keep all original facts, sources, hyperlinks, and quotes intact.",
+    "Rewrite the draft to read as authored by an experienced human journalist: tighter sentences, varied rhythm, banned AI phrases removed, attribution preserved, no fabricated facts. Keep all original facts, sources, hyperlinks, and quotes intact.",
   grammar:
-    "Senior copy edit pass: fix grammar, punctuation, agreement, tense, AP-style issues, dangling modifiers, and typos. Make minimal stylistic changes. Preserve voice, facts, links, and quotes.",
+    "Senior copy edit pass in British English: fix grammar, spelling, punctuation (zero em dashes), agreement, tense, dangling modifiers, and typos. Make minimal stylistic changes. Preserve voice, facts, links, and quotes.",
   readability:
-    "Improve readability for the target audience: shorter sentences, concrete nouns, plain words, clearer transitions, consistent paragraph rhythm. Do not change facts, links, or quotes.",
+    "Improve readability for general readers: shorter sentences, concrete nouns, plain words, clearer transitions, explain acronyms on first use, KSh-first dual currency intact. Do not change facts, links, or quotes.",
   reduce_ai:
-    "Reduce AI-detection signal: break uniform rhythm, vary openings and sentence shapes, replace stock phrases with specifics, remove hedges and clichés, keep voice human. Do not change meaning, facts, links, or quotes.",
+    "Reduce AI-detection signal: break uniform rhythm, vary openings and sentence shapes, remove banned AI phrases and generic template headings, keep voice human. Do not change meaning, facts, links, or quotes.",
   polish:
-    "Full editor polish: combine humanize + grammar + readability + reduce-AI in a single pass. Preserve every fact, attribution, hyperlink, and quote.",
+    "Full Mwenendo editor polish: combine humanize + British English grammar + readability + reduce-AI in a single pass while respecting structure, subheadings, clean paragraph-1 intro, and inline attribution.",
 };
 
 export const humanizeDraft = createServerFn({ method: "POST" })
@@ -996,13 +986,12 @@ export const humanizeDraft = createServerFn({ method: "POST" })
     const sourcesClause = editorUrls.length
       ? `\nEDITOR-SUPPLIED SOURCE URLs (NON-REMOVABLE — must remain as inline hyperlinks):\n${editorUrls.map((u) => `- ${u}`).join("\n")}\nIf any of these URLs is missing from the input, weave it back in as an inline hyperlink. Never drop, replace, or paraphrase these URLs away.\n`
       : "";
-    const sys = buildNewsroomPrompt(
-      `You are a senior newsroom editor. ${HUMANIZER_INSTRUCTIONS[data.mode as HumanizerMode]}
+    const sys = await buildNewsroomPrompt(
+      `You are a senior Mwenendo newsroom editor. ${HUMANIZER_INSTRUCTIONS[data.mode as HumanizerMode]}
 
 CRITICAL — DO NOT REMOVE SOURCES OR LINKS:
-- Every Markdown hyperlink \`[text](url)\` in the input MUST appear in the output with the same URL.
-- Every named source, "according to ...", quoted speaker, publication name, footnote, and "Sources" / "References" block MUST be preserved.
-- Counting check: the output must contain at least as many \`](http\` link occurrences as the input.${sourcesClause}
+- Every Markdown hyperlink \`[text](url)\` in the input MUST appear in the output with the same URL (except local media outlets, which are named in prose without links).
+- Preserve all in-sentence attributions, named sources, and quoted speakers. Never append a Sources list at the end.${sourcesClause}
 Return ONLY the revised markdown — no commentary.`,
       story.format_slug,
       "",
@@ -1012,7 +1001,7 @@ Return ONLY the revised markdown — no commentary.`,
       sys,
       `Rewrite this draft. Preserve every hyperlink, citation, and named source exactly. Return the revised markdown only, no commentary.\n\n${story.body_md}`,
     );
-    const revised = reviewedBody(softDeAi(out));
+    const revised = await reviewedBody(await scrubEditorialCopy(out));
     await context.db.from("news_stories").update({ body_md: revised }).eq("id", data.id);
     return { body_md: revised, mode: data.mode };
   });
@@ -1024,14 +1013,16 @@ export const generateSeo = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const { data: story, error } = await context.db
       .from("news_stories")
-      .select("format_slug, title, headline, body_md")
+      .select("format_slug, title, headline, body_md, language_style")
       .eq("id", data.id)
       .maybeSingle();
     if (error) throw new Error(error.message);
     if (!story) throw new Error("Story not found");
-    const sys = buildNewsroomPrompt(
-      "You are an SEO editor for a newsroom. Suggest title, meta description (140–160 chars), URL slug, primary keyword, and 5 secondary keywords. Match newsroom voice — no buzzwords.",
+    const sys = await buildNewsroomPrompt(
+      "You are an SEO editor for Mwenendo. Suggest an SEO title (<=65 chars, declarative, zero em dashes), meta description (140–160 chars, British English, zero em dashes), URL slug, primary keyword, and 5 secondary keywords.",
       story.format_slug,
+      "",
+      (story as { language_style?: string | null }).language_style,
     );
     type R = {
       title: string;
@@ -1044,6 +1035,8 @@ export const generateSeo = createServerFn({ method: "POST" })
       sys,
       `Headline: ${story.headline ?? story.title}\nDraft (first 2000 chars):\n${(story.body_md ?? "").slice(0, 2000)}\n\nJSON: { "title", "meta_description", "slug", "primary_keyword", "secondary_keywords": [string] }.`,
     );
+    json.title = await scrubEditorialCopy(json.title);
+    json.meta_description = await scrubEditorialCopy(json.meta_description);
     await context.db
       .from("news_stories")
       .update({ seo_json: json as unknown as NonNullable<Json> })
@@ -1058,15 +1051,17 @@ export const runNewsCoach = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const { data: story, error } = await context.db
       .from("news_stories")
-      .select("format_slug, title, headline, body_md, sources_json")
+      .select("format_slug, title, headline, body_md, sources_json, language_style")
       .eq("id", data.id)
       .maybeSingle();
     if (error) throw new Error(error.message);
     if (!story) throw new Error("Story not found");
     const f = getFormat(story.format_slug);
-    const sys = buildNewsroomPrompt(
-      `You are a newsroom writing coach. Score the draft 0–100 on each axis and return concise actionable notes. Penalize banned phrases, weak attribution, format mismatch, and missing structural elements for ${f.title}.`,
+    const sys = await buildNewsroomPrompt(
+      `You are a Mwenendo newsroom writing coach. Score the draft 0–100 on each axis and return concise actionable notes. Penalise em dashes, Americanisms (unless official proper nouns), banned AI phrases, question-word headline openers, missing KSh conversions on foreign currency, generic subheadings, paragraph-1 source citations, and missing inline attribution or structural elements for ${f.title}.`,
       story.format_slug,
+      "",
+      (story as { language_style?: string | null }).language_style,
     );
     type R = {
       quality_scores: {
@@ -1174,7 +1169,7 @@ export const publishStoryToBlog = createServerFn({ method: "POST" })
       if (!existingPostId && (headline.length < 3 || /^untitled\b/i.test(headline))) {
         throw new Error("Add a headline before publishing — every article needs one.");
       }
-      const body = reviewedBody(story.body_md);
+      const body = await reviewedBody(story.body_md);
       if (!existingPostId && body.length < 200) throw new Error("Draft is too short to publish.");
 
       const coverImage = (story as { cover_image_url?: string | null }).cover_image_url ?? null;
@@ -2029,16 +2024,19 @@ export const exportStoryToSocial = createServerFn({ method: "POST" })
     const story = await loadStoryForExport(context.db, context.userId, data.id);
     const title = story.headline || story.title || "News story";
 
-    // Ask AI to write a tight social-ready post
+    const { socialStyleGuide } = await import("./newsroom/style-guide.server");
+
+    // Ask AI to write a tight social-ready post in canonical Mwenendo voice
     let masterText = "";
     try {
       masterText = await callAI(
-        "You write concise, accurate social posts derived from a published news article. Keep it under 280 characters where possible, add 1-2 relevant hashtags, no clickbait, no emojis unless natural.",
+        `You write concise, accurate social posts derived from a Mwenendo news article. Keep it under 280 characters where possible, use British English, zero em dashes, no clickbait, no standalone publication credit, and only claim facts established in the article.\n\n${socialStyleGuide}`,
         `Headline: ${title}\nDek: ${story.dek ?? ""}\n\nArticle:\n${(story.body_md || "").slice(0, 4000)}\n\nWrite ONE social post.`,
       );
     } catch {
       masterText = `${title}${story.dek ? `\n\n${story.dek}` : ""}`;
     }
+    masterText = await scrubEditorialCopy(masterText);
 
     const { data: campaign, error: cErr } = await context.db
       .from("social_campaigns")
@@ -2048,7 +2046,16 @@ export const exportStoryToSocial = createServerFn({ method: "POST" })
     if (cErr) throw new Error(cErr.message);
     const campaignId = (campaign as any).id as string;
 
-    const linkUrl = story.published_post_id ? `/news/${story.published_post_id}` : null;
+    let linkUrl: string | null = null;
+    if (story.published_post_id) {
+      const { data: publishedPost } = await context.db
+        .from("news_posts")
+        .select("slug")
+        .eq("id", story.published_post_id)
+        .maybeSingle();
+      const slug = (publishedPost as { slug?: string | null } | null)?.slug;
+      linkUrl = slug ? `/news/${slug}` : null;
+    }
     const { data: post, error: pErr } = await context.db
       .from("social_posts")
       .insert({
@@ -2092,11 +2099,11 @@ export const autoFixFactCheck = createServerFn({ method: "POST" })
       return { mode: "noop" as const, body_md: story.body_md ?? "", applied: 0 };
     }
     const mode: "rewrite" | "patch" = flagged.length >= 3 ? "rewrite" : "patch";
-    const sys = buildNewsroomPrompt(
+    const sys = await buildNewsroomPrompt(
       (mode === "rewrite"
-        ? "You are a senior newsroom editor. Rewrite the article to fix every flagged inaccuracy or unsupported claim. Remove or qualify claims that cannot be sourced. Preserve the article's original intent, structure, length, subheadings, hyperlinks, and tone. Output only the corrected markdown body."
-        : "You are a senior newsroom editor. Patch the article to correct only the flagged claims. Preserve every other sentence, paragraph break, subheading, and hyperlink. Output only the corrected markdown body.") +
-        "\n\nCRITICAL — DO NOT STRIP SOURCES: every existing Markdown hyperlink [text](url), citation, named source, quoted speaker, publication name, footnote, and 'Sources' / 'References' block MUST appear in the output unchanged. Counting check: the output must contain at least as many `](http` occurrences as the input. If a flagged claim is anchored on a hyperlink, fix the surrounding wording but keep the link.",
+        ? "You are a senior Mwenendo newsroom editor. Rewrite the article to fix every flagged inaccuracy or unsupported claim. Remove or qualify claims that cannot be sourced. Preserve the article's original intent, structure, length, subheadings, hyperlinks, and tone. Output only the corrected markdown body."
+        : "You are a senior Mwenendo newsroom editor. Patch the article to correct only the flagged claims. Preserve every other sentence, paragraph break, subheading, and hyperlink. Output only the corrected markdown body.") +
+        "\n\nCRITICAL — DO NOT STRIP SOURCES: every existing valid Markdown hyperlink [text](url), in-sentence attribution, named source, and quoted speaker MUST appear in the output. Never link local media outlets and never append a trailing Sources list.",
       story.format_slug,
       "",
       (story as { language_style?: string | null }).language_style,
@@ -2112,14 +2119,13 @@ export const autoFixFactCheck = createServerFn({ method: "POST" })
       sys,
       `Headline: ${story.headline ?? story.title}\n\nSources supplied:\n${JSON.stringify(story.sources_json ?? [])}\n\nFlagged claims to fix:\n${claimsBlock}\n\nDraft to ${mode === "rewrite" ? "rewrite" : "patch"}:\n${story.body_md ?? ""}`,
     );
-    const clean = reviewedBody(
-      softDeAi(
-        fixed
-          .replace(/^```(?:markdown|md)?/i, "")
-          .replace(/```$/i, "")
-          .trim(),
-      ),
+    const cleaned = await scrubEditorialCopy(
+      fixed
+        .replace(/^```(?:markdown|md)?/i, "")
+        .replace(/```$/i, "")
+        .trim(),
     );
+    const clean = await reviewedBody(cleaned);
     await context.db.from("news_stories").update({ body_md: clean }).eq("id", data.id);
     return { mode, body_md: clean, applied: flagged.length };
   });
@@ -2147,6 +2153,9 @@ export const checkStyleCompliance = createServerFn({ method: "POST" })
     if (error) throw new Error(error.message);
     if (!story) throw new Error("Story not found");
 
+    const { headlineViolations, houseStyleViolations, genericSubheadings } =
+      await import("./newsroom/style-guide.server");
+
     const f = getFormat(story.format_slug);
     const body = (story.body_md ?? "").trim();
     const headline = (story.headline ?? "").trim();
@@ -2154,17 +2163,16 @@ export const checkStyleCompliance = createServerFn({ method: "POST" })
     const words = body ? body.split(/\s+/).filter(Boolean) : [];
     const wc = words.length;
 
-    // Subheadings — Markdown ## (not ###)
+    // Subheadings — Markdown ## (3 to 7 words, story-specific, every 250–300w)
     const subRegex = /^##\s+(.+?)\s*$/gm;
     const subs: string[] = [];
     for (const m of body.matchAll(subRegex)) subs.push(m[1].trim());
-    const longSubs = subs.filter((s) => s.split(/\s+/).filter(Boolean).length > 4);
-
-    // Body paragraphs (non-heading blocks)
-    const paragraphs = body
-      .split(/\n{2,}/)
-      .map((p) => p.trim())
-      .filter((p) => p && !/^#{1,6}\s/.test(p));
+    const badLengthSubs = subs.filter((s) => {
+      const len = s.split(/\s+/).filter(Boolean).length;
+      return len < 3 || len > 7;
+    });
+    const templateSubs = genericSubheadings(body);
+    const unbrokenSections = longUnbrokenSections(body, 350);
 
     // Inline hyperlinks
     const hyperlinks = [...body.matchAll(/\[[^\]]+\]\(https?:\/\/[^\s)]+\)/g)];
@@ -2209,66 +2217,109 @@ export const checkStyleCompliance = createServerFn({ method: "POST" })
       );
     }
 
-    // Headline
-    if (!headline) push("headline", "Headline missing", "fail", "Generate or write a headline.");
-    else if (headline.length > f.headline_max)
-      push(
-        "headline",
-        "Headline too long",
-        "warn",
-        `${headline.length} chars · max ${f.headline_max}`,
-      );
-    else if (!/[:—]/.test(headline))
-      push(
-        "headline",
-        "Headline present",
-        "warn",
-        `Consider the Mwenendo "Catchy Phrase: Main Headline" pattern.`,
-      );
-    else push("headline", "Headline present", "pass", `${headline.length} chars`);
+    // Headline (canonical headlineViolations + length + em dash)
+    if (!headline) {
+      push("headline", "Headline missing", "fail", "Generate or write a headline.");
+    } else {
+      const hlViolations = headlineViolations(headline, story.format_slug);
+      const hlWords = headline.split(/\s+/).filter(Boolean).length;
+      if (hlViolations.length > 0) {
+        push("headline", "Headline breaches house style", "fail", hlViolations.join("; "));
+      } else if (headline.length > f.headline_max || hlWords < 8 || hlWords > 16) {
+        push(
+          "headline",
+          "Headline length off target",
+          "warn",
+          `${hlWords} words (${headline.length} chars) · aim 8–16 words, ≤ ${f.headline_max} chars`,
+        );
+      } else {
+        push(
+          "headline",
+          "Headline compliant",
+          "pass",
+          `${hlWords} words · ${headline.length} chars`,
+        );
+      }
+    }
 
-    // Dek
-    if (!dek) push("dek", "Dek missing", "fail", "Generate or write a 140–200 char dek.");
-    else if (dek.length < 80 || dek.length > 220)
-      push("dek", "Dek length off target", "warn", `${dek.length} chars · aim 140–200`);
-    else push("dek", "Dek present", "pass", `${dek.length} chars`);
-
-    // Subheadings
-    const needed = wc >= 600 ? 4 : wc >= 250 ? 2 : 0;
-    if (needed === 0) {
+    // Dek / Key Highlights + Structure check
+    const struct = checkStructure({ excerpt: dek || null, body });
+    if (!dek) {
       push(
-        "subheadings",
-        "Subheadings not required at this length",
-        "pass",
-        `Article is short (${wc} words).`,
-      );
-    } else if (subs.length < needed) {
-      push(
-        "subheadings",
-        "Not enough subheadings",
+        "dek",
+        "Key Highlights / dek missing",
         "fail",
-        `Found ${subs.length} · need ≥ ${needed} (one per ~2 paragraphs).`,
+        "Add up to 3 teaser sentences (12–18 words each).",
       );
-    } else if (longSubs.length > 0) {
+    } else if (struct.blocking.some((b) => b.includes("Key Highlight"))) {
       push(
-        "subheadings",
-        "Subheadings exceed 4-word limit",
-        "fail",
-        `Trim: ${longSubs.slice(0, 3).join(" · ")}`,
-      );
-    } else if (paragraphs.length >= 4 && subs.length < Math.floor(paragraphs.length / 2)) {
-      push(
-        "subheadings",
-        "Insert more subheadings",
+        "dek",
+        "Key Highlights off house rules",
         "warn",
-        `One per two paragraphs · ${paragraphs.length} paragraphs / ${subs.length} subheadings.`,
+        struct.blocking.filter((b) => b.includes("Key Highlight")).join(" "),
+      );
+    } else {
+      push("dek", "Key Highlights compliant", "pass", "Within 12–18 word teaser limits.");
+    }
+
+    // Subheadings (3–7 words, every 250–300 words, never generic labels)
+    const needed = wc > 400 ? Math.max(1, Math.floor(wc / 300) - 1) : 0;
+    if (templateSubs.length > 0) {
+      push(
+        "subheadings",
+        "Generic template subheadings found",
+        "fail",
+        `Replace generic headings with story-specific ones: ${templateSubs.slice(0, 3).join(", ")}`,
+      );
+    } else if (badLengthSubs.length > 0) {
+      push(
+        "subheadings",
+        "Subheadings outside 3–7 words",
+        "warn",
+        `Keep subheadings to 3 to 7 words: ${badLengthSubs.slice(0, 3).join(" · ")}`,
+      );
+    } else if (subs.length < needed || unbrokenSections > 0) {
+      push(
+        "subheadings",
+        "Add subheadings every 250–300 words",
+        wc > 700 ? "fail" : "warn",
+        `Found ${subs.length} subheading(s) (${unbrokenSections} unbroken section(s) > 350 words).`,
       );
     } else {
       push(
         "subheadings",
         "Subheadings compliant",
         "pass",
-        `${subs.length} subheadings, all ≤ 4 words.`,
+        subs.length
+          ? `${subs.length} story-specific subheadings.`
+          : `Article is short (${wc} words).`,
+      );
+    }
+
+    // House style, currency, intro cleanliness & banned phrases
+    const styleIssues = houseStyleViolations(body);
+    const holdingIssues = struct.holding;
+    if (
+      styleIssues.length > 0 ||
+      body.includes("—") ||
+      headline.includes("—") ||
+      dek.includes("—")
+    ) {
+      const combined = Array.from(
+        new Set([
+          ...styleIssues,
+          ...(body.includes("—") || headline.includes("—") || dek.includes("—") ? ["em dash"] : []),
+        ]),
+      );
+      push("house_style", "House style violations", "fail", combined.join("; "));
+    } else if (holdingIssues.length > 0) {
+      push("house_style", "Structure / currency checks", "warn", holdingIssues.join(" "));
+    } else {
+      push(
+        "house_style",
+        "House style compliant",
+        "pass",
+        "No banned phrases, em dashes, or AI clichés.",
       );
     }
 
@@ -2308,41 +2359,44 @@ export const checkStyleCompliance = createServerFn({ method: "POST" })
 
     // Hyperlinks
     if (hyperlinks.length >= 2)
-      push(
-        "hyperlinks",
-        "Inline hyperlinks present",
-        "pass",
-        `${hyperlinks.length} inline link${hyperlinks.length === 1 ? "" : "s"}.`,
-      );
+      push("hyperlinks", "Inline hyperlinks present", "pass", `${hyperlinks.length} inline links.`);
     else if (hyperlinks.length === 1)
       push(
         "hyperlinks",
         "Only one inline hyperlink",
         "warn",
-        "Add at least one more inline citation link.",
+        "Add at least one more inline citation or internal Mwenendo link.",
       );
     else
       push(
         "hyperlinks",
         "No inline hyperlinks",
         "fail",
-        "Add ≥ 2 inline Markdown hyperlinks to credible sources.",
+        "Add ≥ 2 inline Markdown hyperlinks to primary sources and Mwenendo coverage.",
       );
 
-    // Category
-    if (category && category !== "general") push("category", "Category assigned", "pass", category);
-    else if (category === "general")
-      push("category", "Category is generic", "warn", `Set a specific category on Publish.`);
-    else push("category", "Category not yet set", "warn", "Pick a category on the Publish page.");
+    // Category (6 official Mwenendo pillars)
+    if (category && (PILLAR_SLUGS as readonly string[]).includes(category))
+      push("category", "Pillar category assigned", "pass", category);
+    else if (category)
+      push(
+        "category",
+        "Category outside 6 Mwenendo pillars",
+        "warn",
+        `"${category}" must map to one of the 6 pillars.`,
+      );
+    else push("category", "Category not yet set", "warn", "Pick a pillar category on Publish.");
 
-    // Formatting — no smart-quote chaos, no stray triple backticks, no bare URLs
+    // Formatting — zero em dash, no code fences, no bare URLs, no trailing Sources block
     const fmtIssues: string[] = [];
     if (/```/.test(body)) fmtIssues.push("stray code fences");
     if (/(?:^|\s)(https?:\/\/[^\s)]+)/m.test(body.replace(/\[[^\]]+\]\(https?:\/\/[^\s)]+\)/g, "")))
       fmtIssues.push("bare URLs (use [text](url))");
     if (/[“”]/.test(body) && /["]/.test(body)) fmtIssues.push("mixed smart/straight quotes");
+    if (/^#{1,3}\s*(?:sources|references|citations|in\s+summary)\b/im.test(body))
+      fmtIssues.push("standalone Sources/Summary section in body");
     if (fmtIssues.length === 0)
-      push("formatting", "Formatting clean", "pass", "Markdown looks good.");
+      push("formatting", "Formatting clean", "pass", "Markdown and layout pass clean.");
     else push("formatting", "Formatting issues", "warn", fmtIssues.join(" · "));
 
     const fails = items.filter((i) => i.level === "fail").length;

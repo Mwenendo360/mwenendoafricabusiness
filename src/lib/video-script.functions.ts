@@ -4,6 +4,7 @@ import { requireFirebaseAuth } from "@/lib/firebase/auth-middleware";
 import { GEMINI_MODELS, geminiText, hasGeminiApiKey } from "@/lib/gemini/server";
 import { applyCastToScript } from "@/lib/conversation/script-cast";
 import { spokenOnly } from "@/lib/conversation/script-parser";
+import { normaliseBritishSpelling, stripEmDashes } from "@/lib/newsroom/editorial-text";
 
 const InputSchema = z.object({
   title: z.string().trim().min(2).max(300),
@@ -83,22 +84,20 @@ function deterministicScript(title: string, body: string, seconds: number): stri
  * and markdown markers, so the presenter sees only the words to speak.
  */
 export function toReadAloudScript(script: string): string {
-  return (
-    script
-      .replace(/\u2014/g, ", ")
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => !/^(INTRO|BODY|OUTRO)\s*[:\-]?\s*$/i.test(line))
-      .map((line) => line.replace(/^\s*(?:\d{1,2}[.)]|[-*•])\s+/, ""))
-      .map((line) => line.replace(/^(?:INTRO|BODY|OUTRO)\s*[:\-]\s*/i, ""))
-      // Keep only words the narrator should actually say: stage directions,
-      // bracketed notes and camera cues are never read aloud.
-      .map((line) => spokenOnly(line))
-      .filter((line) => line.length > 0)
-      .join("\n")
-      .replace(/\n{3,}/g, "\n\n")
-      .trim()
-  );
+  const cleaned = stripEmDashes(script)
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => !/^(INTRO|BODY|OUTRO)\s*[:-]?\s*$/i.test(line))
+    .map((line) => line.replace(/^\s*(?:\d{1,2}[.)]|[-*•])\s+/, ""))
+    .map((line) => line.replace(/^(?:INTRO|BODY|OUTRO)\s*[:-]\s*/i, ""))
+    // Keep only words the narrator should actually say: stage directions,
+    // bracketed notes and camera cues are never read aloud.
+    .map((line) => spokenOnly(line))
+    .filter((line) => line.length > 0)
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return normaliseBritishSpelling(cleaned);
 }
 
 /**
@@ -154,6 +153,9 @@ export const generateVideoScript = createServerFn({ method: "POST" })
       podcast: "Write a relaxed long-form spoken segment, conversational and unhurried.",
     };
 
+    const [{ PUNCTUATION_DIRECTIVE, VOICE_DIRECTIVE, scrubHouseStyle, limitEditorialDecimals }] =
+      await Promise.all([import("@/lib/newsroom/style-guide.server")]);
+
     const system =
       (newsStyle
         ? "You are a broadcast news scriptwriter for Mwenendo. You turn a written article into a full spoken presenter script for a video news report. "
@@ -164,8 +166,8 @@ export const generateVideoScript = createServerFn({ method: "POST" })
       (data.style ? `Creative direction: ${data.style}. ` : "") +
       "House rules: use only facts present in the article, never invent details, names, figures or quotes. " +
       "Cover the ENTIRE article: every fact, figure, quote, cause, consequence and piece of context, in the article's own order. Do not summarise into a few bullet briefs, do not skip sections, do not stop early. " +
-      "Write in the classic explainer news style: short spoken sentences, one idea per paragraph of one to three sentences, plain English, active voice, no jargon, no clickbait, no emoji, no markdown. Explain causes, consequences and context step by step so a viewer who has not read the article understands the story fully, for example what something means, why it matters and what happens next. " +
-      "Never use the em dash character; use a comma, colon, semicolon, full stop or parentheses instead. " +
+      "Write in the classic explainer news style in British English: short spoken sentences, one idea per paragraph of one to three sentences, plain English, active voice, no jargon, no clickbait, no emoji, no markdown, no banned AI phrasing ('it is worth noting', 'delve', 'landscape', 'underscore', 'this matters because'). Explain causes, consequences and context step by step so a viewer who has not read the article understands the story fully, for example what something means, why it matters and what happens next. " +
+      `${PUNCTUATION_DIRECTIVE}\n${VOICE_DIRECTIVE}\n` +
       (newsStyle
         ? `The script MUST open with the presenter greeting viewers and introducing themself, beginning exactly with "${INTRO}", then a fresh paragraph that sets up the day's story, in the style of "Today, we look at ..." using the headline. `
         : "Open with a line that immediately earns attention, without any generic greeting. ") +
@@ -201,7 +203,9 @@ export const generateVideoScript = createServerFn({ method: "POST" })
         maxTokens: 8000,
       });
       if (!text) throw new Error("empty");
-      text = toReadAloudScript(text.replace(/```/g, "").trim());
+      text = toReadAloudScript(
+        limitEditorialDecimals(scrubHouseStyle(text.replace(/```/g, "").trim())),
+      );
       // Guarantee the house greeting and sign off for news formats only.
       if (newsStyle) {
         if (!new RegExp(INTRO.slice(0, 30), "i").test(text))

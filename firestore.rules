@@ -211,6 +211,38 @@ service cloud.firestore {
       return data is map && data.size() <= 20;
     }
 
+    function isValidMediaObject(data) {
+      return data is map &&
+        data.keys().hasAll(['path', 'content_type', 'byte_length', 'storage_backend', 'updated_at']) &&
+        data.keys().hasOnly([
+          'path',
+          'bucket',
+          'content_type',
+          'byte_length',
+          'storage_backend',
+          'download_token',
+          'chunk_count',
+          'updated_at'
+        ]) &&
+        data.path is string && data.path.size() >= 1 && data.path.size() <= 512 &&
+        (!('bucket' in data) || data.bucket == null || (data.bucket is string && data.bucket.size() <= 80)) &&
+        data.content_type is string && data.content_type.size() >= 3 && data.content_type.size() <= 120 &&
+        data.byte_length is number && data.byte_length >= 0 && data.byte_length <= 52428800 &&
+        data.storage_backend in ['firebase_storage', 'firestore_chunks'] &&
+        (!('download_token' in data) || data.download_token == null || (data.download_token is string && data.download_token.size() <= 200)) &&
+        (!('chunk_count' in data) || data.chunk_count == null || (data.chunk_count is number && data.chunk_count >= 0 && data.chunk_count <= 80)) &&
+        data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 40;
+    }
+
+    function isValidMediaChunk(data) {
+      return data is map &&
+        data.keys().hasAll(['object_id', 'chunk_index', 'data_b64']) &&
+        data.keys().hasOnly(['object_id', 'chunk_index', 'data_b64']) &&
+        isValidId(data.object_id) &&
+        data.chunk_index is number && data.chunk_index >= 0 && data.chunk_index < 80 &&
+        data.data_b64 is string && data.data_b64.size() >= 1 && data.data_b64.size() <= 480000;
+    }
+
     // ── Identity, Roles & Profiles ─────────────────────────────────────────
     match /admins/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -816,6 +848,20 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create, update: if isAdmin() && isValidId(docId) && isValidNewsroomDoc(incoming());
       allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /newsroom_media_objects/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if isNewsroomMember();
+      allow create, update: if isNewsroomMember() && isValidId(docId) && isValidMediaObject(incoming());
+      allow delete: if isNewsroomMember() && isValidId(docId);
+    }
+
+    match /newsroom_media_chunks/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if isNewsroomMember();
+      allow create, update: if isNewsroomMember() && isValidId(docId) && isValidMediaChunk(incoming());
+      allow delete: if isNewsroomMember() && isValidId(docId);
     }
   }
 }

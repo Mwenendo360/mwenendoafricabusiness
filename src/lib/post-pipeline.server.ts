@@ -3,6 +3,12 @@
 // manual scheduled-post publisher and the auto-poster cron, so anything sent
 // to a network goes through identical processing.
 import { DEFAULT_PUBLIC_URL, normalizeOutboundUrl } from "./social-url";
+import { stripEmDashes } from "./newsroom/editorial-text";
+import {
+  PUNCTUATION_DIRECTIVE,
+  VOICE_DIRECTIVE,
+  scrubHouseStyle,
+} from "./newsroom/style-guide.server";
 
 const BRANDING_BUCKET = "video-assets";
 const COVER_TTL = 60 * 60 * 24 * 7;
@@ -120,8 +126,10 @@ export function sanitizeContent(input: string): string {
   s = s.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\*([^*]+)\*/g, "$1");
   s = s.replace(/_{1,2}([^_]+)_{1,2}/g, "$1");
 
-  // Collapse 3+ blank lines to 2
-  s = s.replace(/\n{3,}/g, "\n\n").trim();
+  // Collapse 3+ blank lines to 2 and remove em dashes per house style
+  s = stripEmDashes(s)
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 
   return s;
 }
@@ -170,9 +178,11 @@ async function expandToSocialCopy(args: {
   const { GEMINI_MODELS, geminiText, hasGeminiApiKey } = await import("@/lib/gemini/server");
   if (!hasGeminiApiKey()) throw new Error("GEMINI_API_KEY missing");
   const rule = PLATFORM_RULES[args.platform.toLowerCase()] ?? PLATFORM_RULES.generic;
-  const sys = `You are a senior social-media copywriter. Write ONE ready-to-publish ${args.platform} post.
+  const sys = `You are a senior social-media copywriter. Write ONE ready-to-publish ${args.platform} post in British English.
 Rules: ${rule.rules}
 Hard limit: ${rule.limit} characters.
+${PUNCTUATION_DIRECTIVE}
+${VOICE_DIRECTIVE}
 Return ONLY the post text. No preamble, no quotes, no markdown, no role labels, no "Caption:" prefix.`;
   const user = `Brand: ${args.brand_name ?? "(unbranded)"}
 Topic / brief: ${args.topic}
@@ -180,7 +190,7 @@ ${args.share_url ? `Include this link verbatim once near the end: ${args.share_u
 
   const out = await geminiText({ model: GEMINI_MODELS.text, system: sys, user });
   if (!out.trim()) throw new Error("Copywriter returned empty");
-  return out.trim();
+  return scrubHouseStyle(out).trim();
 }
 
 // ---------- 4. Cover image ----------

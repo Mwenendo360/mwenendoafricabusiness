@@ -461,7 +461,41 @@ export function healthBand(f: {
 
 // ── Registry bootstrap ─────────────────────────────────────────────────────
 
-/** Idempotently install the seed registry. Existing rows are enriched, never overwritten. */
+export const REGISTRY_SEED_VERSION = "2026-12-v2";
+
+function sourceDocId(domain: string): string {
+  return `src_${domain
+    .replace(/[^a-zA-Z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 110)}`;
+}
+
+function feedDocId(sourceId: string, index: number, url: string): string {
+  let hash = 0;
+  for (let i = 0; i < url.length; i += 1) {
+    hash = (hash * 31 + url.charCodeAt(i)) >>> 0;
+  }
+  return `feed_${sourceId.slice(0, 80)}_${index}_${hash.toString(36)}`;
+}
+
+async function runConcurrent<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (!items.length) return;
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      for (;;) {
+        const idx = cursor++;
+        if (idx >= items.length) return;
+        await worker(items[idx]!);
+      }
+    }),
+  );
+}
+
 /**
  * Register seed sources the registry has never seen (matched by domain, enabled
  * or not), so new primary channels go live without re-enabling ones an editor
@@ -479,20 +513,30 @@ export async function ensureMissingSeedSources(): Promise<number> {
   }
 }
 
+/** Idempotently install the seed registry. Existing rows are enriched, never overwritten on enabled state. */
 export async function ensureRegistrySeeded(
   list: SeedSource[] = SEED_SOURCES,
 ): Promise<{ sources: number; feeds: number }> {
   try {
+    const [{ data: existingSources }, { data: existingFeeds }] = await Promise.all([
+      firestoreAdmin.from("newsroom_sources").select("id, domain").limit(2000),
+      firestoreAdmin.from("newsroom_source_feeds").select("id, url").limit(2000),
+    ]);
+
+    const sourceIdByDomain = new Map<string, string>();
+    for (const row of (existingSources ?? []) as Array<{ id?: string; domain?: string | null }>) {
+      if (row.domain && row.id) sourceIdByDomain.set(row.domain, row.id);
+    }
+    const knownFeedUrls = new Set(
+      ((existingFeeds ?? []) as Array<{ url?: string | null }>).map((f) => f.url).filter(Boolean),
+    );
+
     let sources = 0;
     let feeds = 0;
-    for (const seed of list) {
-      const { data: existing } = await firestoreAdmin
-        .from("newsroom_sources")
-        .select("id")
-        .eq("domain", seed.domain)
-        .maybeSingle();
 
-      let sourceId = existing?.id as string | undefined;
+    await runConcurrent(list, 8, async (seed) => {
+      const existingId = sourceIdByDomain.get(seed.domain);
+      const docId = existingId ?? sourceDocId(seed.domain);
       const payload = {
         name: seed.name,
         domain: seed.domain,
@@ -506,40 +550,43 @@ export async function ensureRegistrySeeded(
         reliability: seed.reliability,
         priority: seed.priority,
         official: Boolean(seed.official),
-        enabled: true,
+        ...(existingId ? {} : { enabled: true }),
       };
-      if (sourceId) {
-        await firestoreAdmin.from("newsroom_sources").update(payload).eq("id", sourceId);
-      } else {
-        const { data } = await firestoreAdmin
-          .from("newsroom_sources")
-          .insert(payload)
-          .select("id")
-          .maybeSingle();
-        sourceId = data?.id as string | undefined;
-        if (sourceId) sources += 1;
-      }
-      if (!sourceId) continue;
 
-      for (const f of seed.feeds) {
-        const { data: hasFeed } = await firestoreAdmin
-          .from("newsroom_source_feeds")
-          .select("id")
-          .eq("url", f.url)
-          .maybeSingle();
-        if (hasFeed?.id) continue;
-        const { error } = await firestoreAdmin.from("newsroom_source_feeds").insert({
-          source_id: sourceId,
-          label: f.label,
-          url: f.url,
-          kind: f.kind,
-          topics: f.topics ?? seed.topics,
-          regions: f.regions ?? [seed.region],
-          update_frequency_minutes: f.frequency ?? 60,
-        });
-        if (!error) feeds += 1;
+      if (existingId) {
+        await firestoreAdmin.from("newsroom_sources").update(payload).eq("id", existingId);
+      } else {
+        const { error } = await firestoreAdmin
+          .from("newsroom_sources")
+          .upsert({ id: docId, ...payload }, { onConflict: "id" });
+        if (!error) {
+          sources += 1;
+          sourceIdByDomain.set(seed.domain, docId);
+        }
       }
-    }
+
+      for (let i = 0; i < seed.feeds.length; i += 1) {
+        const f = seed.feeds[i]!;
+        if (knownFeedUrls.has(f.url)) continue;
+        knownFeedUrls.add(f.url);
+        const { error: fErr } = await firestoreAdmin.from("newsroom_source_feeds").upsert(
+          {
+            id: feedDocId(docId, i, f.url),
+            source_id: docId,
+            label: f.label,
+            url: f.url,
+            kind: f.kind,
+            enabled: true,
+            topics: f.topics ?? seed.topics,
+            regions: f.regions ?? [seed.region],
+            update_frequency_minutes: f.frequency ?? 60,
+          },
+          { onConflict: "id" },
+        );
+        if (!fErr) feeds += 1;
+      }
+    });
+
     return { sources, feeds };
   } catch {
     return { sources: 0, feeds: 0 };

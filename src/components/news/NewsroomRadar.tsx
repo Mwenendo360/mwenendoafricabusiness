@@ -209,8 +209,11 @@ export function NewsroomRadar({ part = "radar" }: { part?: RadarPart }) {
   const seed = useMutation({
     mutationFn: () => seedFn(),
     onSuccess: (r: any) => {
-      toast.success(`Registry installed: ${r.sources} sources, ${r.feeds} channels`);
+      toast.success(
+        `Registry installed: ${r.sources} sources, ${r.feeds} channels${r.socialAccounts ? `, ${r.socialAccounts} social accounts` : ""}`,
+      );
       invalidate();
+      void qc.invalidateQueries({ queryKey: ["newsroom-overview"] });
     },
     onError: (e: any) => toast.error(e.message),
   });

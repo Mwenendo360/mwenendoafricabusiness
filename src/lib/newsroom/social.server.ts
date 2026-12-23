@@ -21,6 +21,7 @@ import { fingerprint, isDuplicate } from "./dedupe";
 import { businessRelevance, BUSINESS_RELEVANCE_FLOOR } from "./editorial-brain";
 import { isObviousJunk } from "./heuristics";
 import { discoveryTuning, freshnessHours, type NewsroomConfig } from "./config";
+import { SEED_SOCIAL_ACCOUNTS, type SeedSocialAccount } from "./intelligence/social-accounts.seed";
 
 export type SocialAccount = {
   id: string;
@@ -79,6 +80,77 @@ export async function loadSocialAccounts(): Promise<SocialAccount[]> {
     .order("tier", { ascending: true })
     .order("last_checked_at", { ascending: true, nullsFirst: true });
   return (data ?? []) as SocialAccount[];
+}
+
+function socialAccountDocId(platform: string, handle: string): string {
+  const clean = `${platform}_${handle.replace(/^@/, "").toLowerCase()}`
+    .replace(/[^a-zA-Z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 110);
+  return `soc_${clean}`;
+}
+
+export async function ensureSocialAccountsSeeded(
+  list: SeedSocialAccount[] = SEED_SOCIAL_ACCOUNTS,
+): Promise<{ socialAccounts: number }> {
+  try {
+    const { data: existing } = await firestoreAdmin
+      .from("newsroom_social_accounts")
+      .select("id, platform, handle")
+      .limit(2000);
+    const known = new Set(
+      ((existing ?? []) as Array<{ platform?: string | null; handle?: string | null }>).map(
+        (r) =>
+          `${String(r.platform ?? "x").toLowerCase()}:${String(r.handle ?? "")
+            .replace(/^@/, "")
+            .toLowerCase()}`,
+      ),
+    );
+    const missing = list.filter(
+      (a) => !known.has(`${a.platform.toLowerCase()}:${a.handle.replace(/^@/, "").toLowerCase()}`),
+    );
+    if (!missing.length) return { socialAccounts: 0 };
+
+    let inserted = 0;
+    let cursor = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(8, missing.length) }, async () => {
+        for (;;) {
+          const i = cursor++;
+          if (i >= missing.length) return;
+          const a = missing[i]!;
+          const cleanHandle = a.handle.replace(/^@/, "");
+          const docId = socialAccountDocId(a.platform, cleanHandle);
+          const { error } = await firestoreAdmin.from("newsroom_social_accounts").upsert(
+            {
+              id: docId,
+              platform: a.platform,
+              handle: cleanHandle,
+              display_name: a.display_name,
+              account_type: a.account_type,
+              tier: a.tier,
+              priority: a.priority,
+              verified: a.verified,
+              topics: a.topics,
+              regions: a.regions,
+              enabled: true,
+              notes: null,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: "id" },
+          );
+          if (!error) inserted += 1;
+        }
+      }),
+    );
+    return { socialAccounts: inserted };
+  } catch {
+    return { socialAccounts: 0 };
+  }
+}
+
+export async function ensureMissingSocialAccounts(): Promise<number> {
+  return (await ensureSocialAccountsSeeded()).socialAccounts;
 }
 
 type Candidate = {

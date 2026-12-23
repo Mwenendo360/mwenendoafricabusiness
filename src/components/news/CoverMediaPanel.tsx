@@ -30,6 +30,7 @@ import {
   updateNewsGalleryMeta,
 } from "@/lib/news-post-media.functions";
 import { CollageEditor } from "@/components/news/CollageEditor";
+import { displayNewsMediaUrl } from "@/lib/newsroom/media-url";
 
 type Props = {
   storyId: string;
@@ -249,13 +250,13 @@ export function CoverMediaPanel({
           <div className="overflow-hidden rounded-lg border border-border bg-background">
             {coverVideoUrl ? (
               <video
-                src={coverVideoUrl}
+                src={displayNewsMediaUrl(coverVideoUrl)}
                 controls
                 className="w-full aspect-video object-cover bg-black"
               />
             ) : (
               <img
-                src={coverImageUrl!}
+                src={displayNewsMediaUrl(coverImageUrl!)}
                 alt={coverAlt ?? ""}
                 className="w-full aspect-video object-contain"
               />

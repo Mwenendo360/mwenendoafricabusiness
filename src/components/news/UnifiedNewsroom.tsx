@@ -38,6 +38,7 @@ import {
   transferLeadToManualDesk,
   writeLeadWithAiNow,
   clearWriteStage,
+  syncNewsroomSourcesRegistry,
 } from "@/lib/newsroom/commandcentre.functions";
 
 import {
@@ -342,6 +343,7 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
   const sourceFn = useServerFn(upsertNewsroomSource);
   const delSourceFn = useServerFn(deleteNewsroomSource);
   const sourceControlsFn = useServerFn(setSourceControls);
+  const syncSourcesFn = useServerFn(syncNewsroomSourcesRegistry);
   const recallFn = useServerFn(recallPublishedLead);
   const socialPostFn = useServerFn(postArticleToFacebookNow);
 
@@ -452,6 +454,19 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
       toast.success("Newsroom cycle complete");
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Run failed"),
+  });
+
+  const syncSourcesM = useMutation({
+    mutationFn: () => syncSourcesFn({}),
+    onSuccess: (r) => {
+      invalidate();
+      void qc.invalidateQueries({ queryKey: ["newsroom-radar"] });
+      void qc.invalidateQueries({ queryKey: ["newsroom-source-monitor"] });
+      toast.success(
+        `Registry synced: ${r.totalSources} sources & ${r.totalSocialAccounts} monitored accounts ready`,
+      );
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Source sync failed"),
   });
 
   const leadM = useMutation({
@@ -875,6 +890,8 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                         })
                         .catch((e) => toast.error(e instanceof Error ? e.message : "Failed"))
                     }
+                    onSync={() => syncSourcesM.mutate()}
+                    syncing={syncSourcesM.isPending}
                   />
                 )}
                 {deskTab === "channels" && <NewsroomRadar part="channels" />}
@@ -1921,6 +1938,8 @@ function SourcesTab({
   onSave,
   onDelete,
   onControls,
+  onSync,
+  syncing,
 }: {
   onControls: (v: { id: string; priority?: number; reliability?: number }) => void;
   sources: SourceRow[];
@@ -1936,6 +1955,8 @@ function SourcesTab({
     enabled: boolean;
   }) => void;
   onDelete: (id: string) => void;
+  onSync: () => void;
+  syncing: boolean;
 }) {
   const [form, setForm] = useState({
     name: "",
@@ -1949,9 +1970,25 @@ function SourcesTab({
   return (
     <div className="space-y-3">
       <div className="rounded-2xl border border-border bg-card p-4 shadow-soft">
-        <div className="mb-3 flex items-center gap-2">
-          <Rss className="h-4 w-4 text-primary" />
-          <p className="text-sm font-semibold">Add an approved source</p>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Rss className="h-4 w-4 text-primary" />
+            <p className="text-sm font-semibold">Add an approved source</p>
+            <span className="text-xs text-muted-foreground">({sources.length} active)</span>
+          </div>
+          <button
+            type="button"
+            onClick={onSync}
+            disabled={syncing}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-muted/60 disabled:opacity-50"
+          >
+            {syncing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" />
+            )}
+            Sync official &amp; news sources
+          </button>
         </div>
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
           <input

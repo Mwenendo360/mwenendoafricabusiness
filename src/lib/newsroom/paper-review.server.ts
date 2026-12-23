@@ -28,8 +28,17 @@ import {
   type FeedItem,
 } from "./ai.server";
 import { CATEGORY_QUERY, mastheadsFor, REVIEW_CATEGORIES, type Masthead } from "./papers";
+import { GEMINI_MODELS } from "@/lib/gemini/server";
 import { categoryLabel } from "@/lib/news-categories";
-import { currencyDirective, stripEmDashes } from "./style-guide.server";
+import {
+  currencyDirective,
+  limitEditorialDecimals,
+  PUNCTUATION_DIRECTIVE,
+  scrubHouseStyle,
+  stripAsteriskEmphasis,
+  stripEmDashes,
+  VOICE_DIRECTIVE,
+} from "./style-guide.server";
 import { formatArticleBody } from "./format";
 import { generateNewsroomCover } from "./cover.server";
 import { DEFAULT_PLACEMENTS } from "@/lib/news-placement";
@@ -694,7 +703,7 @@ async function editReview(
 
   return aiJsonOptional<EditorOutput>({
     name: "emit_news_roundup",
-    model: "google/gemini-3.8-flash",
+    model: GEMINI_MODELS.text,
     maxTokens: 9000,
     system: `You are the duty editor of Mwenendo writing today's ${label} Daily News Roundup: a synthesised review of the most important ${label.toUpperCase()} stories credible publishers are reporting today.
 
@@ -708,6 +717,8 @@ RULES (mandatory):
 - headline_stories: the TWO or THREE biggest stories, each labelled in 2-5 words, Title Case.
 - Handle tragedy and sensitive material soberly: no sensationalism, clickbait, exaggeration or speculation.
 - Mwenendo style: simple, engaging, readable British English with restrained personality, calm and factual.
+${PUNCTUATION_DIRECTIVE}
+${VOICE_DIRECTIVE}
 ${currency}`,
     user: `Category: ${label}\nDate: ${new Date().toUTCString()}\n\nVERIFIED, CLUSTERED CATALOGUE OF TODAY'S COVERAGE:\n\n${catalogue}`,
     schema: {
@@ -1103,16 +1114,20 @@ export async function buildCategoryReview(
     day: "numeric",
     timeZone: "Africa/Nairobi",
   });
-  // Mandatory house rule: no em dash in published Mwenendo copy.
+  // Mandatory house rule: no em dash and full house-style scrub on published Mwenendo copy.
   const headline = stripEmDashes(
-    composeRoundupHeadline(
-      out,
-      used.map((c) => c.headline),
-      headlineDate,
+    scrubHouseStyle(
+      composeRoundupHeadline(
+        out,
+        used.map((c) => c.headline),
+        headlineDate,
+      ),
     ),
   );
-  const standfirst = stripEmDashes(esc(out.standfirst)).slice(0, 400);
-  const body = formatArticleBody(stripEmDashes(rawBody));
+  const standfirst = stripAsteriskEmphasis(
+    stripEmDashes(scrubHouseStyle(esc(out.standfirst))),
+  ).slice(0, 400);
+  const body = formatArticleBody(limitEditorialDecimals(stripEmDashes(scrubHouseStyle(rawBody))));
 
   // Final gate: no hyperlink may appear that is not a verified story link.
   const allowed = new Set<string>(used.map((c) => c.url));

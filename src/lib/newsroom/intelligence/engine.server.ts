@@ -141,9 +141,11 @@ export async function runIntelligenceCycle(opts?: {
   // Mwenendo reporting news rather than drifting into wall-to-wall explainers.
   const mix = coverage ? formatSaturation(coverage) : {};
 
-  if (await ensureMissingSeedSources().catch(() => 0)) {
-    // New primary channels registered this tick; they load below.
-  }
+  const { ensureMissingSocialAccounts } = await import("../social.server");
+  await Promise.all([
+    ensureMissingSeedSources().catch(() => 0),
+    ensureMissingSocialAccounts().catch(() => 0),
+  ]);
   let { feeds, sources } = await loadFeeds();
   if (!feeds.length) {
     await ensureRegistrySeeded();

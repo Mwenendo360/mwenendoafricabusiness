@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { extname, normalize, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Readable } from "node:stream";
 
 const ROOT_DIR = fileURLToPath(new URL(".", import.meta.url));
@@ -212,7 +212,7 @@ function buildRequestHeaders(rawHeaders) {
   return headers;
 }
 
-const serverModule = await import(SERVER_ENTRY);
+const serverModule = await import(pathToFileURL(SERVER_ENTRY).href);
 const appServer = serverModule.default;
 
 if (!appServer || typeof appServer.fetch !== "function") {

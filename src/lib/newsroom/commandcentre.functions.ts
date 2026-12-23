@@ -11,6 +11,8 @@ import { isFallbackDb } from "@/lib/firebase/env.server";
 import { mergeConfig, BRIEF_SHELVES } from "./config";
 import { assertAdmin, assertAdministrator } from "./admin.server";
 import { resolveOperatingMode } from "./operating-mode";
+import { SEED_SOURCES } from "./intelligence/registry.seed";
+import { SEED_SOCIAL_ACCOUNTS } from "./intelligence/social-accounts.seed";
 
 import snapshotData from "@/lib/public-news/snapshot.json";
 
@@ -251,127 +253,94 @@ const inMemoryRuns = [
   },
 ];
 
-let inMemorySources = [
-  {
-    id: "11111111-1111-4111-8111-111111110001",
-    name: "Reuters Africa",
-    domain: "reuters.com",
-    url: "https://www.reuters.com/world/africa/",
-    kind: "rss",
-    tier: 1,
-    topics: ["african-business", "african-markets"],
-    regions: ["WORLD", "AF"],
+function buildFallbackSources() {
+  return SEED_SOURCES.map((s) => ({
+    id: `src_${s.domain
+      .replace(/[^a-zA-Z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 110)}`,
+    name: s.name,
+    domain: s.domain,
+    url: s.url as string | null,
+    kind: s.feeds[0]?.kind ?? "rss",
+    tier: s.tier ?? 2,
+    topics: s.topics,
+    regions: [s.region],
     enabled: true,
-    priority: 1,
-    reliability: 95,
-    official: true,
-    last_fetched_at: new Date(Date.now() - 1000 * 60 * 12).toISOString(),
-    last_status: "ok",
+    priority: s.priority,
+    reliability: s.reliability,
+    official: Boolean(s.official),
+    last_fetched_at: null as string | null,
+    last_status: "pending",
     last_error: null as string | null,
-    items_found: 18,
-    leads_contributed: 3,
+    items_found: 0,
+    leads_contributed: 0,
     consecutive_failures: 0,
-  },
-  {
-    id: "11111111-1111-4111-8111-111111110002",
-    name: "Business Daily Africa",
-    domain: "businessdailyafrica.com",
-    url: "https://www.businessdailyafrica.com/",
-    kind: "rss",
-    tier: 1,
-    topics: ["african-business", "african-economy"],
-    regions: ["KE"],
-    enabled: true,
-    priority: 1,
-    reliability: 90,
-    official: true,
-    last_fetched_at: new Date(Date.now() - 1000 * 60 * 18).toISOString(),
-    last_status: "ok",
-    last_error: null as string | null,
-    items_found: 12,
-    leads_contributed: 2,
-    consecutive_failures: 0,
-  },
-  {
-    id: "11111111-1111-4111-8111-111111110003",
-    name: "Daily Nation",
-    domain: "nation.africa",
-    url: "https://nation.africa/kenya/business",
-    kind: "rss",
-    tier: 1,
-    topics: ["african-current-affairs"],
-    regions: ["KE"],
-    enabled: true,
-    priority: 1,
-    reliability: 88,
-    official: true,
-    last_fetched_at: new Date(Date.now() - 1000 * 60 * 25).toISOString(),
-    last_status: "ok",
-    last_error: null as string | null,
-    items_found: 10,
-    leads_contributed: 1,
-    consecutive_failures: 0,
-  },
-  {
-    id: "11111111-1111-4111-8111-111111110004",
-    name: "The Star",
-    domain: "the-star.co.ke",
-    url: "https://www.the-star.co.ke/business/",
-    kind: "rss",
-    tier: 2,
-    topics: ["african-current-affairs"],
-    regions: ["KE"],
-    enabled: true,
-    priority: 2,
-    reliability: 80,
-    official: false,
-    last_fetched_at: new Date(Date.now() - 1000 * 60 * 40).toISOString(),
-    last_status: "ok",
-    last_error: null as string | null,
-    items_found: 7,
-    leads_contributed: 1,
-    consecutive_failures: 0,
-  },
-];
+  }));
+}
 
-let inMemorySocialAccounts = [
-  {
-    id: "22222222-2222-4222-8222-222222220001",
-    platform: "x",
-    handle: "mwenendonews",
-    display_name: "Mwenendo News",
-    account_type: "official",
-    tier: 1,
-    priority: 1,
-    verified: true,
-    topics: ["african-business"],
-    regions: ["KE"],
+function buildFallbackSocialAccounts() {
+  const brand = [
+    {
+      id: "22222222-2222-4222-8222-222222220001",
+      platform: "x",
+      handle: "mwenendonews",
+      display_name: "Mwenendo News",
+      account_type: "official",
+      tier: 1,
+      priority: 5,
+      verified: true,
+      topics: ["african-business"],
+      regions: ["KE"],
+      enabled: true,
+      notes: null as string | null,
+      last_checked_at: null as string | null,
+      last_status: "pending",
+      items_found: 0,
+      leads_contributed: 0,
+    },
+    {
+      id: "22222222-2222-4222-8222-222222220002",
+      platform: "facebook",
+      handle: "mwenendo.news",
+      display_name: "Mwenendo",
+      account_type: "official",
+      tier: 1,
+      priority: 5,
+      verified: true,
+      topics: ["african-business"],
+      regions: ["KE"],
+      enabled: true,
+      notes: null as string | null,
+      last_checked_at: null as string | null,
+      last_status: "pending",
+      items_found: 0,
+      leads_contributed: 0,
+    },
+  ];
+  const seeded = SEED_SOCIAL_ACCOUNTS.map((a) => ({
+    id: `soc_${`${a.platform}_${a.handle}`.replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 110)}`,
+    platform: a.platform,
+    handle: a.handle,
+    display_name: a.display_name,
+    account_type: a.account_type,
+    tier: a.tier,
+    priority: a.priority,
+    verified: a.verified,
+    topics: a.topics,
+    regions: a.regions,
     enabled: true,
     notes: null as string | null,
-    last_checked_at: new Date(Date.now() - 1000 * 60 * 15).toISOString(),
-    last_status: "ok",
-    items_found: 4,
-    leads_contributed: 1,
-  },
-  {
-    id: "22222222-2222-4222-8222-222222220002",
-    platform: "facebook",
-    handle: "mwenendo.news",
-    display_name: "Mwenendo",
-    account_type: "official",
-    tier: 1,
-    priority: 1,
-    verified: true,
-    topics: ["african-business"],
-    regions: ["KE"],
-    enabled: true,
-    notes: null as string | null,
-    last_checked_at: new Date(Date.now() - 1000 * 60 * 15).toISOString(),
-    last_status: "ok",
-    items_found: 3,
-    leads_contributed: 1,
-  },
-];
+    last_checked_at: null as string | null,
+    last_status: "pending",
+    items_found: 0,
+    leads_contributed: 0,
+  }));
+  return [...brand, ...seeded];
+}
+
+let inMemorySources = buildFallbackSources();
+let inMemorySocialAccounts = buildFallbackSocialAccounts();
 
 let inMemorySocialQueue: Array<Record<string, unknown>> = [];
 let inMemoryWhatsAppDestinations: Array<Record<string, unknown>> = [];
@@ -542,7 +511,7 @@ export const getNewsroomOverview = createServerFn({ method: "GET" })
       };
     }
 
-    const [settingsRes, leadsRes, eventsRes, runsRes, sourcesRes, socialRes] = await Promise.all([
+    let [settingsRes, leadsRes, eventsRes, runsRes, sourcesRes, socialRes] = await Promise.all([
       db
         .from("newsroom_settings")
         .select("enabled, emergency_stop, config, updated_at")
@@ -580,6 +549,43 @@ export const getNewsroomOverview = createServerFn({ method: "GET" })
         .order("priority", { ascending: false })
         .order("display_name"),
     ]);
+
+    try {
+      const [{ REGISTRY_SEED_VERSION, ensureRegistrySeeded }, { ensureSocialAccountsSeeded }] =
+        await Promise.all([import("./intelligence/ingest.server"), import("./social.server")]);
+      const curConfig = (settingsRes.data?.config as Record<string, unknown> | undefined) ?? {};
+      if (curConfig.sources_registry_version !== REGISTRY_SEED_VERSION) {
+        await Promise.all([ensureRegistrySeeded(), ensureSocialAccountsSeeded()]);
+        await db
+          .from("newsroom_settings")
+          .upsert(
+            {
+              id: "default",
+              config: { ...curConfig, sources_registry_version: REGISTRY_SEED_VERSION },
+            } as never,
+            { onConflict: "id" },
+          )
+          .catch(() => undefined);
+        [sourcesRes, socialRes] = await Promise.all([
+          db
+            .from("newsroom_sources")
+            .select(
+              "id, name, domain, url, kind, tier, topics, regions, enabled, last_fetched_at, last_error, priority, reliability, official",
+            )
+            .order("tier")
+            .order("name"),
+          db
+            .from("newsroom_social_accounts")
+            .select(
+              "id, platform, handle, display_name, account_type, tier, priority, verified, topics, regions, enabled, last_checked_at, last_error",
+            )
+            .order("priority", { ascending: false })
+            .order("display_name"),
+        ]);
+      }
+    } catch {
+      // Non-fatal: overview still renders with existing rows
+    }
 
     // The pipeline module is heavy and server-only; never let a failure there
     // take down the whole Command Centre view.
@@ -1837,7 +1843,7 @@ export const upsertNewsroomSource = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) =>
     z
       .object({
-        id: z.string().uuid().optional(),
+        id: z.string().min(1).max(128).optional(),
         name: z.string().min(1),
         domain: z.string().min(3),
         url: z.string().url().nullable().optional(),
@@ -1893,7 +1899,7 @@ export const upsertNewsroomSource = createServerFn({ method: "POST" })
 
 export const deleteNewsroomSource = createServerFn({ method: "POST" })
   .middleware([requireFirebaseAuth])
-  .inputValidator((d: unknown) => z.object({ id: z.string().uuid() }).parse(d))
+  .inputValidator((d: unknown) => z.object({ id: z.string().min(1).max(128) }).parse(d))
   .handler(async ({ context, data }) => {
     const db = await assertAdmin(context.userId, context.claims, context.db);
     if (isFallbackDb(db)) {
@@ -1912,7 +1918,7 @@ export const upsertSocialAccount = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) =>
     z
       .object({
-        id: z.string().uuid().optional(),
+        id: z.string().min(1).max(128).optional(),
         platform: z.string().default("x"),
         handle: z.string().min(1),
         display_name: z.string().min(1),
@@ -1975,7 +1981,7 @@ export const upsertSocialAccount = createServerFn({ method: "POST" })
 
 export const deleteSocialAccount = createServerFn({ method: "POST" })
   .middleware([requireFirebaseAuth])
-  .inputValidator((d: unknown) => z.object({ id: z.string().uuid() }).parse(d))
+  .inputValidator((d: unknown) => z.object({ id: z.string().min(1).max(128) }).parse(d))
   .handler(async ({ context, data }) => {
     const db = await assertAdmin(context.userId, context.claims, context.db);
     if (isFallbackDb(db)) {
@@ -1985,6 +1991,62 @@ export const deleteSocialAccount = createServerFn({ method: "POST" })
     const { error } = await db.from("newsroom_social_accounts").delete().eq("id", data.id);
     if (error) throw new Error(error.message);
     return { ok: true };
+  });
+
+export const syncNewsroomSourcesRegistry = createServerFn({ method: "POST" })
+  .middleware([requireFirebaseAuth])
+  .handler(async ({ context }) => {
+    const db = await assertAdmin(context.userId, context.claims, context.db);
+    if (isFallbackDb(db)) {
+      const knownDomains = new Set(inMemorySources.map((s) => s.domain));
+      const addedSources = buildFallbackSources().filter((s) => !knownDomains.has(s.domain));
+      inMemorySources.push(...addedSources);
+
+      const knownSocial = new Set(
+        inMemorySocialAccounts.map((a) => `${a.platform}:${a.handle.toLowerCase()}`),
+      );
+      const addedSocial = buildFallbackSocialAccounts().filter(
+        (a) => !knownSocial.has(`${a.platform}:${a.handle.toLowerCase()}`),
+      );
+      inMemorySocialAccounts.push(...addedSocial);
+
+      return {
+        sources: addedSources.length,
+        feeds: addedSources.length,
+        socialAccounts: addedSocial.length,
+        totalSources: inMemorySources.length,
+        totalSocialAccounts: inMemorySocialAccounts.length,
+      };
+    }
+
+    const [{ ensureRegistrySeeded, REGISTRY_SEED_VERSION }, { ensureSocialAccountsSeeded }] =
+      await Promise.all([import("./intelligence/ingest.server"), import("./social.server")]);
+    const [srcRes, socRes, curSettings] = await Promise.all([
+      ensureRegistrySeeded(),
+      ensureSocialAccountsSeeded(),
+      db.from("newsroom_settings").select("config").eq("id", "default").maybeSingle(),
+    ]);
+    await db
+      .from("newsroom_settings")
+      .upsert(
+        {
+          id: "default",
+          config: {
+            ...((curSettings.data?.config as Record<string, unknown> | undefined) ?? {}),
+            sources_registry_version: REGISTRY_SEED_VERSION,
+          },
+        } as never,
+        { onConflict: "id" },
+      )
+      .catch(() => undefined);
+    (await import("./source-policy.server")).invalidateSourcePolicy();
+    return {
+      sources: srcRes.sources,
+      feeds: srcRes.feeds,
+      socialAccounts: socRes.socialAccounts,
+      totalSources: SEED_SOURCES.length,
+      totalSocialAccounts: SEED_SOCIAL_ACCOUNTS.length,
+    };
   });
 
 // ── Source Monitoring Dashboard ────────────────────────────────────────────

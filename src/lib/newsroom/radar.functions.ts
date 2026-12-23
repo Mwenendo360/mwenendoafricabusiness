@@ -154,9 +154,36 @@ export const seedRadarRegistry = createServerFn({ method: "POST" })
   .middleware([requireFirebaseAuth])
   .handler(async ({ context }) => {
     const db = await assertAdmin(context.userId, context.claims, context.db);
-    if (isFallbackDb(db)) return { sources: 0, feeds: 0 };
-    const { ensureRegistrySeeded } = await import("./intelligence/ingest.server");
-    return ensureRegistrySeeded();
+    if (isFallbackDb(db)) return { sources: 0, feeds: 0, socialAccounts: 0 };
+    const [{ ensureRegistrySeeded, REGISTRY_SEED_VERSION }, { ensureSocialAccountsSeeded }] =
+      await Promise.all([import("./intelligence/ingest.server"), import("./social.server")]);
+    const [srcRes, socRes] = await Promise.all([
+      ensureRegistrySeeded(),
+      ensureSocialAccountsSeeded(),
+    ]);
+    const { data: curSettings } = await db
+      .from("newsroom_settings")
+      .select("config")
+      .eq("id", "default")
+      .maybeSingle();
+    await db
+      .from("newsroom_settings")
+      .upsert(
+        {
+          id: "default",
+          config: {
+            ...((curSettings?.config as Record<string, unknown> | undefined) ?? {}),
+            sources_registry_version: REGISTRY_SEED_VERSION,
+          },
+        } as never,
+        { onConflict: "id" },
+      )
+      .catch(() => undefined);
+    return {
+      sources: srcRes.sources,
+      feeds: srcRes.feeds,
+      socialAccounts: socRes.socialAccounts,
+    };
   });
 
 export const saveRadarConfig = createServerFn({ method: "POST" })

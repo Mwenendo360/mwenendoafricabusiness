@@ -70,7 +70,9 @@ export async function resolveFetchableUrl(sourceUrl: string): Promise<string> {
     const path = decodeNewsMediaKey(decodeURIComponent(raw));
     if (!path) return sourceUrl;
     const { firestoreAdmin } = await import("@/lib/firebase/db.server");
-    const { data } = await firestoreAdmin.storage.from(NEWS_MEDIA_BUCKET).createSignedUrl(path, 600);
+    const { data } = await firestoreAdmin.storage
+      .from(NEWS_MEDIA_BUCKET)
+      .createSignedUrl(path, 600);
     return data?.signedUrl ?? sourceUrl;
   } catch {
     return sourceUrl;
@@ -85,14 +87,63 @@ export async function resolveFetchableUrl(sourceUrl: string): Promise<string> {
 export async function publerUploadMedia(
   sourceUrl: string,
 ): Promise<{ id: string | null; path: string } | null> {
+  let type = "image/jpeg";
+  let bytes: ArrayBuffer;
+
+  const parsed = (() => {
+    try {
+      return new URL(sourceUrl, NEWS_SITE_ORIGIN);
+    } catch {
+      return null;
+    }
+  })();
+
+  const marker = "/api/public/news-image/";
+  if (parsed?.pathname.startsWith(marker)) {
+    const raw = parsed.pathname.slice(marker.length);
+    const { decodeNewsMediaKey, NEWS_MEDIA_BUCKET } = await import("@/lib/newsroom/media-url");
+    const path = decodeNewsMediaKey(decodeURIComponent(raw));
+    if (path) {
+      const { firestoreAdmin } = await import("@/lib/firebase/db.server");
+      const { data: blob } = await firestoreAdmin.storage.from(NEWS_MEDIA_BUCKET).download(path);
+      if (blob) {
+        type = blob.type || "image/jpeg";
+        bytes = await blob.arrayBuffer();
+        const ext = type.includes("png") ? "png" : type.includes("webp") ? "webp" : "jpg";
+        const form = new FormData();
+        form.append("file", new Blob([bytes], { type }), `mwenendo-card.${ext}`);
+        const res = await fetch(`${PUBLER_BASE}/media`, {
+          method: "POST",
+          headers: authHeaders(false),
+          body: form,
+        });
+        const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!res.ok) {
+          const msg =
+            (data?.errors as string[] | undefined)?.join("; ") ??
+            (data?.error as string | undefined) ??
+            `Publer media upload HTTP ${res.status}`;
+          throw new Error(msg);
+        }
+        const id = data?.id ? String(data.id) : null;
+        const upPath =
+          (data?.path as string | undefined) ?? (data?.url as string | undefined) ?? "";
+        return upPath ? { id, path: upPath } : null;
+      }
+    }
+  }
+
   const fetchUrl = await resolveFetchableUrl(sourceUrl);
-  const src = await fetch(fetchUrl);
+  const resolvedUrl = fetchUrl.startsWith("/") ? `${NEWS_SITE_ORIGIN}${fetchUrl}` : fetchUrl;
+  const src = await fetch(resolvedUrl);
   if (!src.ok) {
-    throw new Error(`Could not read the image (HTTP ${src.status}) from ${fetchUrl.split("?")[0]}`);
+    throw new Error(
+      `Could not read the image (HTTP ${src.status}) from ${resolvedUrl.split("?")[0]}`,
+    );
   }
   const rawType = src.headers.get("content-type") ?? "image/jpeg";
-  const type = rawType.split(";")[0]!.trim() || "image/jpeg";
-  const bytes = await src.arrayBuffer();
+  type = rawType.split(";")[0]!.trim() || "image/jpeg";
+  bytes = await src.arrayBuffer();
   if (!type.startsWith("image/") || bytes.byteLength < 1024) {
     throw new Error(`The image is not usable (type ${type}, ${bytes.byteLength} bytes)`);
   }

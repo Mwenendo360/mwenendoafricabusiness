@@ -371,6 +371,33 @@
           "maxLength": 40
         }
       }
+    },
+    "NewsroomMediaObject": {
+      "title": "NewsroomMediaObject",
+      "description": "Metadata and optional Firebase Storage download token or chunk manifest for uploaded newsroom media.",
+      "type": "object",
+      "properties": {
+        "path": { "type": "string", "maxLength": 512 },
+        "bucket": { "type": "string", "maxLength": 80 },
+        "content_type": { "type": "string", "maxLength": 120 },
+        "byte_length": { "type": "number" },
+        "storage_backend": { "type": "string", "enum": ["firebase_storage", "firestore_chunks"] },
+        "download_token": { "type": "string", "maxLength": 200 },
+        "chunk_count": { "type": "number" },
+        "updated_at": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["path", "content_type", "byte_length", "storage_backend", "updated_at"]
+    },
+    "NewsroomMediaChunk": {
+      "title": "NewsroomMediaChunk",
+      "description": "Base64 media chunk belonging to a stored NewsroomMediaObject.",
+      "type": "object",
+      "properties": {
+        "object_id": { "type": "string", "maxLength": 128 },
+        "chunk_index": { "type": "number" },
+        "data_b64": { "type": "string", "maxLength": 480000 }
+      },
+      "required": ["object_id", "chunk_index", "data_b64"]
     }
   },
   "firestore": {
@@ -669,6 +696,14 @@
     "/ebooks/{ebookId}": {
       "schema": { "$ref": "#/entities/NewsroomRecord" },
       "description": "Legacy ebook metadata referenced by analytics."
+    },
+    "/newsroom_media_objects/{objectId}": {
+      "schema": { "$ref": "#/entities/NewsroomMediaObject" },
+      "description": "Newsroom uploaded media object manifests and storage download tokens."
+    },
+    "/newsroom_media_chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/NewsroomMediaChunk" },
+      "description": "Base64 media byte chunks for newsroom uploads when direct bucket rules block writes."
     }
   }
 }

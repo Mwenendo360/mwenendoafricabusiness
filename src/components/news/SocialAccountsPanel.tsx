@@ -2,11 +2,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
 import { toast } from "sonner";
-import { Plus, Radar, Trash2 } from "lucide-react";
+import { Loader2, Plus, Radar, RefreshCw, Trash2 } from "lucide-react";
 import {
   getNewsroomOverview,
   upsertSocialAccount,
   deleteSocialAccount,
+  syncNewsroomSourcesRegistry,
 } from "@/lib/newsroom/commandcentre.functions";
 import { tierLabel } from "@/lib/newsroom/config";
 import { formatNairobiTime } from "@/lib/newsroom/time";
@@ -64,6 +65,7 @@ export function SocialAccountsPanel() {
   const overviewFn = useServerFn(getNewsroomOverview);
   const saveFn = useServerFn(upsertSocialAccount);
   const delFn = useServerFn(deleteSocialAccount);
+  const syncRegistryFn = useServerFn(syncNewsroomSourcesRegistry);
 
   const q = useQuery({
     queryKey: ["newsroom-overview"],
@@ -103,6 +105,16 @@ export function SocialAccountsPanel() {
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
   });
+  const syncM = useMutation({
+    mutationFn: () => syncRegistryFn({}),
+    onSuccess: (r) => {
+      syncAll();
+      toast.success(
+        `Roster synced: ${r.totalSocialAccounts} official, leader & public figure accounts`,
+      );
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Roster sync failed"),
+  });
 
   const empty = {
     platform: "x",
@@ -138,9 +150,25 @@ export function SocialAccountsPanel() {
         <SocialServiceStatus />
       </div>
       <div className="rounded-2xl border border-border bg-card p-4 shadow-soft">
-        <div className="mb-1 flex items-center gap-2">
-          <Radar className="h-4 w-4 text-primary" />
-          <p className="text-sm font-semibold">Monitor a social account</p>
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Radar className="h-4 w-4 text-primary" />
+            <p className="text-sm font-semibold">Monitor a social account</p>
+            <span className="text-xs text-muted-foreground">({accounts.length} active)</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => syncM.mutate()}
+            disabled={syncM.isPending}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-muted/60 disabled:opacity-50"
+          >
+            {syncM.isPending ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" />
+            )}
+            Sync official &amp; leader roster
+          </button>
         </div>
         <p className="mb-3 text-[11px] text-muted-foreground">
           Accounts added here feed the Social pulse above and the autonomous discovery cycles.

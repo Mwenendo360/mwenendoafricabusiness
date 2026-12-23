@@ -45,7 +45,6 @@ const CategoryEnum = z.enum([
   // legacy slugs kept so existing rows keep validating
   "general",
   "politics",
-  "business",
   "technology",
   "science",
   "health",
@@ -58,20 +57,115 @@ const CategoryEnum = z.enum([
 
 // AI requests run through `@/lib/gemini/server` (`GEMINI_MODELS.text` / `GEMINI_MODELS.pro`).
 
-function styleGuideText(tone: z.infer<typeof ToneEnum>, styleGuide?: string) {
+async function styleGuideText(
+  tone: z.infer<typeof ToneEnum>,
+  styleGuide?: string,
+  formatHint?: string,
+): Promise<string> {
+  const {
+    VOICE_DIRECTIVE,
+    PLAIN_LANGUAGE_DIRECTIVE,
+    PUNCTUATION_DIRECTIVE,
+    HEADLINE_DIRECTIVE,
+    KEY_HIGHLIGHTS_DIRECTIVE,
+    STRUCTURE_DIRECTIVE,
+    ATTRIBUTION_POLICY_DIRECTIVE,
+    INTERNAL_LINKING_DIRECTIVE,
+    CONVERSATIONAL_EXPLAINER_DIRECTIVE,
+    isConversationalFormat,
+    currencyDirective,
+  } = await import("@/lib/newsroom/style-guide.server");
+
   const toneMap: Record<z.infer<typeof ToneEnum>, string> = {
-    "neutral-newsroom": "Neutral newsroom voice. AP-style. Active verbs. No editorializing.",
-    explanatory: "Explanatory, clear, accessible. Define jargon. Short paragraphs.",
-    "punchy-tabloid": "Punchy, energetic tabloid voice. Strong verbs. Vivid nouns. Still factual.",
-    analytical: "Analytical, measured, evidence-led. Cite figures and sources when given.",
-    conversational: "Conversational and human, like a smart friend explaining the story.",
+    "neutral-newsroom":
+      "Mwenendo newsroom voice: calm, authoritative, active voice, clear British English, zero editorialising.",
+    explanatory:
+      "Explanatory voice: define jargon and acronyms on first use, short paragraphs, everyday Kenyan/African stakes.",
+    "punchy-tabloid":
+      "Crisp, energetic headline-led business prose: strong verbs, concrete nouns, strictly verified.",
+    analytical:
+      "Analytical, evidence-led, measured prose separating confirmed facts from claims and Mwenendo analysis.",
+    conversational:
+      "Conversational explainer voice: smart, plain-spoken British English with relatable local prices and direct reader address.",
   };
+
+  const currency = await currencyDirective();
+  const conversational =
+    tone === "conversational" || isConversationalFormat(formatHint)
+      ? CONVERSATIONAL_EXPLAINER_DIRECTIVE
+      : "";
+
   return [
     `Tone: ${toneMap[tone]}`,
-    styleGuide?.trim() ? `House style guide:\n${styleGuide.trim()}` : null,
+    VOICE_DIRECTIVE,
+    PLAIN_LANGUAGE_DIRECTIVE,
+    PUNCTUATION_DIRECTIVE,
+    HEADLINE_DIRECTIVE,
+    KEY_HIGHLIGHTS_DIRECTIVE,
+    STRUCTURE_DIRECTIVE,
+    ATTRIBUTION_POLICY_DIRECTIVE,
+    INTERNAL_LINKING_DIRECTIVE,
+    currency,
+    conversational,
+    styleGuide?.trim() ? `Additional desk direction:\n${styleGuide.trim()}` : null,
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+
+async function scrubEditorialOutput(fields: {
+  headline?: string;
+  lead?: string;
+  body?: string;
+  summary?: string;
+  key_points?: string[];
+  kind?: string;
+}) {
+  const [
+    {
+      scrubHouseStyle,
+      limitEditorialDecimals,
+      opensWithQuestionWord,
+      repairQuestionHeadline,
+      stripAsteriskEmphasis,
+      stripLabelPrefix,
+    },
+    { normaliseBritishSpelling },
+    { reviewArticleBody },
+    { formatArticleBody },
+  ] = await Promise.all([
+    import("@/lib/newsroom/style-guide.server"),
+    import("@/lib/newsroom/editorial-text"),
+    import("@/lib/newsroom/prepublish-review"),
+    import("@/lib/newsroom/format"),
+  ]);
+
+  const cleanLine = (v: string) =>
+    normaliseBritishSpelling(limitEditorialDecimals(scrubHouseStyle(v))).trim();
+
+  let headline = fields.headline;
+  if (headline !== undefined && headline !== "INSUFFICIENT_SOURCES") {
+    headline = stripLabelPrefix(cleanLine(headline)).replace(/[.]+$/, "").trim();
+    if (opensWithQuestionWord(headline, fields.kind)) {
+      headline = repairQuestionHeadline(headline);
+    }
+  }
+
+  const lead =
+    fields.lead !== undefined ? stripAsteriskEmphasis(cleanLine(fields.lead)) : undefined;
+
+  const body =
+    fields.body !== undefined
+      ? formatArticleBody(reviewArticleBody(cleanLine(fields.body)).body)
+      : undefined;
+
+  const summary = fields.summary !== undefined ? cleanLine(fields.summary) : undefined;
+  const key_points =
+    fields.key_points !== undefined
+      ? fields.key_points.map((p) => stripAsteriskEmphasis(cleanLine(p))).filter(Boolean)
+      : undefined;
+
+  return { headline, lead, body, summary, key_points };
 }
 
 // ── Headlines ──────────────────────────────────────────────────────────────
@@ -101,15 +195,15 @@ export const generateHeadlines = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data }) => {
-    const system = `You are a senior news editor. Generate distinct headline + lead pairs for a story brief.
+    const system = `You are a senior Mwenendo news editor. Generate distinct headline + lead pairs for a story brief.
 
 Rules:
-- Headlines: max 12 words, factual, no clickbait, no ALL CAPS, no emoji.
-- Leads: 1–2 sentences, ~30–45 words, answer who/what/when/where/why.
-- Vary angle across variants (straight news, human interest, impact, context).
-- Never invent facts not implied by the brief.
+- Headlines: 8 to 16 words, declarative, NEVER open with a question word (Why, How, What, When, Where, Who, Which), zero em dashes, zero jargon, KSh first if amounts appear, no clickbait, no ALL CAPS, no emoji.
+- Leads: single-sentence Key Highlight teaser (12 to 18 words) that draws the reader in without summarising away the story or repeating the headline.
+- Vary angle across variants (straight news, wallet/business impact, market signal, regional context).
+- Never invent facts not present in the brief.
 
-${styleGuideText(data.tone, data.styleGuide)}`;
+${await styleGuideText(data.tone, data.styleGuide)}`;
 
     const raw = await geminiJson<z.infer<typeof HeadlinesSchema>>({
       model: GEMINI_MODELS.text,
@@ -135,7 +229,16 @@ ${styleGuideText(data.tone, data.styleGuide)}`;
     });
 
     const parsed = HeadlinesSchema.parse(raw);
-    return { headlines: parsed.headlines };
+    const cleaned = await Promise.all(
+      parsed.headlines.map(async (item) => {
+        const res = await scrubEditorialOutput({ headline: item.headline, lead: item.lead });
+        return {
+          headline: res.headline ?? item.headline,
+          lead: res.lead ?? item.lead,
+        };
+      }),
+    );
+    return { headlines: cleaned };
   });
 
 // ── Article ────────────────────────────────────────────────────────────────
@@ -204,36 +307,39 @@ export const generateArticle = createServerFn({ method: "POST" })
 
     const sourcesBlock =
       data.sources && data.sources.length > 0
-        ? `Credible sources (use as inline Markdown hyperlinks, [anchor](url), in the relevant sentences):\n${data.sources.map((s) => `- ${s.title} — ${s.url}`).join("\n")}`
+        ? `Credible sources (attribute in sentence from paragraph two onward as inline Markdown links [source name](url)):\n${data.sources.map((s) => `- ${s.title} — ${s.url}`).join("\n")}`
         : "No external sources were provided. You MUST still include at least 2 hyperlinks to credible original sources you can cite reliably from the brief; if you cannot, return an error in the headline field saying 'INSUFFICIENT_SOURCES' and leave body empty.";
 
     const internalBlock =
       data.internal_links && data.internal_links.length > 0
-        ? `Internal links to related published articles on this platform — weave 1–2 of these in as contextual inline links where naturally relevant:\n${data.internal_links.map((s) => `- ${s.title} — ${s.url}`).join("\n")}`
+        ? `Internal links to related Mwenendo articles (weave 2 as natural 2 to 6 word descriptive inline links where topically relevant):\n${data.internal_links.map((s) => `- ${s.title} — ${s.url}`).join("\n")}`
         : "";
 
-    const system = `You are a senior staff writer. Produce a publish-ready news article from the brief.
+    const system = `You are a senior Mwenendo staff writer. Produce a publish-ready news article from the brief in clear British English.
 
 STRUCTURE RULES (non-negotiable):
 - Length: ${wordTarget[format]}
-- Lead paragraph first, then nut graf, then supporting details in inverted-pyramid order.
-- Insert a Markdown H2 subheading (## …) after every TWO paragraphs.
-- Each subheading: MAX 4 WORDS, keyword-rich, no punctuation, no clickbait.
-- Include AT LEAST 2 inline Markdown hyperlinks to credible original sources.
-- Plain Markdown only. No headline at the top — return it via the headline field.
-- Do not invent quotes, names, statistics, or sources. If detail is missing, write generally.
-- No emoji. No first person. No "in conclusion".
+- Headline: 8 to 16 words, declarative, NEVER open with a question word (Why, How, What, When, Where, Who, Which), zero em dashes.
+- Lead field: a sharp single-sentence teaser Key Highlight (12 to 18 words) that complements the headline without repeating the opening paragraph.
+- Body opening intro (paragraph 1): draw the reader in with the verified news without citing any reporting source ("According to X"); start attribution from paragraph two onward.
+- Insert a story-specific Markdown H2 subheading (## …) every 250 to 300 words: 3 to 7 words, plain sentence case, never generic labels like "What happened?" or "The details".
+- Include inline Markdown hyperlinks to credible primary sources (never link local media outlets; name them in plain prose) and no trailing "## Sources" or "## In Summary" block.
+- Every money amount puts Kenya Shillings (KSh) first, with the foreign figure in brackets, max two decimal places.
+- Plain Markdown only. Do not include the headline or a "Kicker:" line inside the body field.
+- Do not invent quotes, names, statistics, or sources. Zero em dashes, zero emoji, zero canned AI phrases ("this matters because", "it is important to note", "delve", "landscape", "underscore").
 
 ${sourcesBlock}
 
 ${internalBlock}
 
-${styleGuideText(data.tone, data.styleGuide)}`;
+${await styleGuideText(data.tone, data.styleGuide, format)}`;
 
     const userParts = [
       `Brief:\n${data.brief}`,
       data.headline ? `Use this headline (you may refine slightly): ${data.headline}` : null,
-      data.lead ? `Use this lead as the opener (you may refine slightly): ${data.lead}` : null,
+      data.lead
+        ? `Use this lead as the teaser highlight (you may refine slightly): ${data.lead}`
+        : null,
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -253,11 +359,22 @@ ${styleGuideText(data.tone, data.styleGuide)}`;
       },
     });
 
-    const parsed = ArticleSchema.parse(raw);
+    const parsedRaw = ArticleSchema.parse(raw);
 
-    if (parsed.headline === "INSUFFICIENT_SOURCES") {
+    if (parsedRaw.headline === "INSUFFICIENT_SOURCES") {
       throw new Error("Add at least 2 credible source URLs to the brief before generating.");
     }
+
+    const scrubbed = await scrubEditorialOutput({
+      headline: parsedRaw.headline,
+      lead: parsedRaw.lead,
+      body: parsedRaw.body,
+    });
+    const parsed = {
+      headline: scrubbed.headline ?? parsedRaw.headline,
+      lead: scrubbed.lead ?? parsedRaw.lead,
+      body: scrubbed.body ?? parsedRaw.body,
+    };
 
     // Soft validation — surfaced to caller so the UI can warn
     const wordCount = parsed.body.trim().split(/\s+/).length;
@@ -705,27 +822,28 @@ export const analyzeVideoToArticle = createServerFn({ method: "POST" })
         ? `VIDEO PAGE CONTEXT (scraped from the video page — title, description, captions excerpt; treat as secondary):\n${pageContext}`
         : `No transcript or page context was retrievable for this video. Work from the URL, the video platform (${youTube ? "YouTube" : new URL(data.video_url).hostname}), and the reporter's notes. Do NOT invent specifics (names, quotes, numbers, dates). If a detail is unverifiable, write generally or omit it.`;
 
-    const system = `You are a senior multimedia journalist. You will analyze a video and produce a publish-ready ${data.kind} article based on its content.
+    const system = `You are a senior Mwenendo multimedia journalist. You will analyse a video and produce a publish-ready ${data.kind} article based on its content in British English.
 
 ARTICLE TYPE: ${data.kind.toUpperCase()}
 ${kindGuide[data.kind]}
 
 STRUCTURE RULES (non-negotiable):
 - Length target: ${lengthTarget[data.length]}.
-- Lead paragraph first, then nut graf, then supporting detail.
-- Insert a Markdown H2 (## …) subheading after every two paragraphs.
-- Each subheading: MAX 4 WORDS, keyword-rich, no punctuation.
-- Cite the video itself as a source with an inline Markdown link: [video title or descriptor](${data.video_url}).
-- Plain Markdown only. No headline at the top — return it via the headline field.
-- Attribute claims to the video ("In the video, X says…", "the footage shows…").
+- Headline: 8 to 16 words, declarative, NEVER open with a question word (Why, How, What, When, Where, Who, Which), zero em dashes.
+- Lead field: a single-sentence Key Highlight teaser (12 to 18 words) that draws the reader in without repeating the opening paragraph.
+- Opening body intro (paragraph 1): crisp hook introducing what happened without citing a reporting source in paragraph 1; place inline attribution from paragraph two onward.
+- Insert a story-specific Markdown H2 (## …) subheading every 250 to 300 words: 3 to 7 words, plain sentence case, never generic labels like "What happened?" or "The details".
+- Cite the video itself as a source with a concise inline Markdown link from paragraph two onward: [video descriptor](${data.video_url}).
+- Plain Markdown only. Do not include the headline, "Kicker:", "# Key highlights", or trailing "## Sources" / "## In Summary" in the body field.
+- Attribute claims clearly ("In the video, X says…", "the footage shows…"). Put money figures in KSh first with foreign amounts in brackets.
 - NEVER fabricate quotes, statistics, names, or facts not supported by the provided context.
-- No emoji. No first person. No "in conclusion".
+- Zero em dashes, zero emoji, zero banned AI phrases ("it is worth noting", "in conclusion", "this matters because", "delve", "landscape").
 
 Also return:
 - A 2–3 sentence summary of what the video covers (for the brief).
 - 4–8 key_points the video makes (short bullet phrases).
 
-${styleGuideText(data.tone, data.styleGuide)}`;
+${await styleGuideText(data.tone, data.styleGuide, data.kind)}`;
 
     const userParts = [
       `VIDEO URL: ${data.video_url}`,
@@ -754,7 +872,22 @@ ${styleGuideText(data.tone, data.styleGuide)}`;
       },
     });
 
-    const parsed = VideoArticleSchema.parse(raw);
+    const parsedRaw = VideoArticleSchema.parse(raw);
+    const scrubbed = await scrubEditorialOutput({
+      headline: parsedRaw.headline,
+      lead: parsedRaw.lead,
+      body: parsedRaw.body,
+      summary: parsedRaw.summary,
+      key_points: parsedRaw.key_points,
+      kind: data.kind,
+    });
+    const parsed = {
+      headline: scrubbed.headline ?? parsedRaw.headline,
+      lead: scrubbed.lead ?? parsedRaw.lead,
+      body: scrubbed.body ?? parsedRaw.body,
+      summary: scrubbed.summary ?? parsedRaw.summary,
+      key_points: scrubbed.key_points ?? parsedRaw.key_points,
+    };
 
     const wordCount = parsed.body.trim().split(/\s+/).length;
     const linkCount = (parsed.body.match(/\]\(https?:\/\//g) ?? []).length;
@@ -869,28 +1002,29 @@ export const analyzeSocialPostToArticle = createServerFn({ method: "POST" })
       );
     }
 
-    const system = `You are a senior social-media journalist. You will analyze a social media post (and any embedded video/media) and produce a publish-ready ${data.kind} article.
+    const system = `You are a senior Mwenendo social-media journalist. You will analyse a social media post (and any embedded video/media) and produce a publish-ready ${data.kind} article in British English.
 
 ARTICLE TYPE: ${data.kind.toUpperCase()}
 ${kindGuide[data.kind]}
 
 STRUCTURE RULES (non-negotiable):
 - Length target: ${lengthTarget[data.length]}.
-- Lead with the most newsworthy element of the post (the claim, the moment, the footage).
-- Insert a Markdown H2 (## …) subheading after every two paragraphs. Each subheading: MAX 4 WORDS.
-- Cite the post itself as a source with an inline Markdown link: [${platform} post](${data.post_url}).
-${data.video_url ? `- Also cite the embedded video: [video](${data.video_url}).` : ""}
-- Attribute claims clearly ("In the ${platform} post, …", "the video shows…", "the user wrote…").
-- Treat social posts as claims, not verified fact. Where appropriate, note that the claim is unverified and should be confirmed.
+- Headline: 8 to 16 words, declarative, NEVER open with a question word (Why, How, What, When, Where, Who, Which), zero em dashes.
+- Lead field: a single-sentence Key Highlight teaser (12 to 18 words) without repeating the opening paragraph.
+- Opening body intro (paragraph 1): lead sharply with the newsworthy development without citing any source in paragraph 1; place inline attribution from paragraph two onward.
+- Insert a story-specific Markdown H2 (## …) subheading every 250 to 300 words: 3 to 7 words, plain sentence case, never generic labels.
+- Cite the post itself inside paragraph two onward with a concise inline link: [${platform} post](${data.post_url}).
+${data.video_url ? `- Also cite the embedded video: [embedded video](${data.video_url}).` : ""}
+- Attribute claims clearly ("In the ${platform} post, …", "the video shows…", "the user wrote…"). Put money figures in KSh first with foreign amounts in brackets.
+- Treat social posts as claims, not verified fact. Note clearly what remains unconfirmed.
 - NEVER fabricate quotes, statistics, names, dates, or facts not supported by the provided context.
-- Plain Markdown only. No headline at the top — return it via the headline field.
-- No emoji. No first person. No "in conclusion".
+- Plain Markdown only. Zero em dashes, zero emoji, zero banned AI phrases, no trailing "## Sources" or "## In Summary".
 
 Also return:
 - A 2–3 sentence summary of what the post (and any video) shows.
 - 4–8 key_points (short bullet phrases) of the claims/facts the post conveys.
 
-${styleGuideText(data.tone, data.styleGuide)}`;
+${await styleGuideText(data.tone, data.styleGuide, data.kind)}`;
 
     const userParts = [
       `POST URL: ${data.post_url}`,
@@ -920,7 +1054,22 @@ ${styleGuideText(data.tone, data.styleGuide)}`;
       },
     });
 
-    const parsed = SocialArticleSchema.parse(raw);
+    const parsedRaw = SocialArticleSchema.parse(raw);
+    const scrubbed = await scrubEditorialOutput({
+      headline: parsedRaw.headline,
+      lead: parsedRaw.lead,
+      body: parsedRaw.body,
+      summary: parsedRaw.summary,
+      key_points: parsedRaw.key_points,
+      kind: data.kind,
+    });
+    const parsed = {
+      headline: scrubbed.headline ?? parsedRaw.headline,
+      lead: scrubbed.lead ?? parsedRaw.lead,
+      body: scrubbed.body ?? parsedRaw.body,
+      summary: scrubbed.summary ?? parsedRaw.summary,
+      key_points: scrubbed.key_points ?? parsedRaw.key_points,
+    };
 
     const wordCount = parsed.body.trim().split(/\s+/).length;
     const linkCount = (parsed.body.match(/\]\(https?:\/\//g) ?? []).length;
@@ -1659,7 +1808,7 @@ export const analyzeUploadsToArticle = createServerFn({ method: "POST" })
       }
     }
 
-    const system = `You are a senior multimedia journalist working from RAW UPLOADED MATERIAL (screenshots, photographs, audio recordings or documents). Decode the material carefully and produce a publish-ready ${data.kind} article draft plus newsroom notes.
+    const system = `You are a senior Mwenendo multimedia journalist working from RAW UPLOADED MATERIAL (screenshots, photographs, audio recordings or documents). Decode the material carefully and produce a publish-ready ${data.kind} article draft plus newsroom notes in British English.
 
 DECODING RULES:
 - For images and screenshots: transcribe ALL legible on-screen text verbatim into extracted_text (posts, captions, chyrons, documents, charts, handles, timestamps). Describe what the image shows factually.
@@ -1672,17 +1821,19 @@ ${kindGuide[data.kind]}
 
 STRUCTURE RULES (non-negotiable):
 - Length target: ${lengthTarget[data.length]}.
-- Lead paragraph first, then nut graf, then supporting detail.
-- Insert a Markdown H2 (## …) subheading after every two paragraphs. Each subheading MAX 4 WORDS, no punctuation.
-- Plain Markdown only. No headline at the top.
-- Attribute everything to the uploaded material ("a screenshot reviewed by Mwenendo shows…", "in the recording, X says…").
+- Headline: 8 to 16 words, declarative, NEVER open with a question word (Why, How, What, When, Where, Who, Which), zero em dashes.
+- Lead field: a single-sentence Key Highlight teaser (12 to 18 words) without repeating the opening paragraph.
+- Opening body intro (paragraph 1): sharp opening hook without citing sources in paragraph 1; place attribution from paragraph two onward.
+- Insert a story-specific Markdown H2 (## …) subheading every 250 to 300 words: 3 to 7 words, plain sentence case, never generic labels.
+- Plain Markdown only. Do not include headline, "Kicker:", "# Key highlights", or trailing "## Sources" / "## In Summary" in the body.
+- Attribute evidence clearly from paragraph two onward ("a screenshot reviewed by Mwenendo shows…", "in the recording, X says…"). Put money figures in KSh first with foreign amounts in brackets.
 - NEVER fabricate quotes, names, numbers or dates that are not in the material.
 - Treat all claims in the material as UNVERIFIED until confirmed by reporting.
-- No emoji. No first person. No "in conclusion".
+- Zero em dashes, zero emoji, zero banned AI phrases.
 
 Also return a 2–3 sentence neutral summary and 4–8 short key_points.
 
-${styleGuideText(data.tone, data.styleGuide)}`;
+${await styleGuideText(data.tone, data.styleGuide, data.kind)}`;
 
     content.unshift({
       type: "text",
@@ -1723,7 +1874,23 @@ ${styleGuideText(data.tone, data.styleGuide)}`;
       },
     });
 
-    const parsed = UploadArticleSchema.parse(raw);
+    const parsedRaw = UploadArticleSchema.parse(raw);
+    const scrubbed = await scrubEditorialOutput({
+      headline: parsedRaw.headline,
+      lead: parsedRaw.lead,
+      body: parsedRaw.body,
+      summary: parsedRaw.summary,
+      key_points: parsedRaw.key_points,
+      kind: data.kind,
+    });
+    const parsed = {
+      ...parsedRaw,
+      headline: scrubbed.headline ?? parsedRaw.headline,
+      lead: scrubbed.lead ?? parsedRaw.lead,
+      body: scrubbed.body ?? parsedRaw.body,
+      summary: scrubbed.summary ?? parsedRaw.summary,
+      key_points: scrubbed.key_points ?? parsedRaw.key_points,
+    };
 
     return {
       ...parsed,

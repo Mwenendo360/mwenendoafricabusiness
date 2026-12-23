@@ -36,12 +36,20 @@ export const generateStoryCoverCaption = createServerFn({ method: "POST" })
       ? (seo.keywords as string[]).slice(0, 6).join(", ")
       : "";
 
+    const [
+      { IMAGE_DIRECTIVE, PUNCTUATION_DIRECTIVE, scrubHouseStyle, stripAsteriskEmphasis },
+      { normaliseBritishSpelling },
+    ] = await Promise.all([
+      import("@/lib/newsroom/style-guide.server"),
+      import("@/lib/newsroom/editorial-text"),
+    ]);
+
     const system =
-      "You are a newsroom photo editor writing SEO-friendly captions. " +
-      "Write ONE caption sentence (max 160 characters) describing what is visible in the photograph " +
-      "and tying it to the article's topic. Naturally incorporate 1–2 of the provided keywords when relevant. " +
-      "Be factual, neutral, concrete, present tense. No emojis, hashtags, quotes, attribution prefix, or 'Caption:' label. " +
-      "Do not invent identities of unrecognizable people or places.";
+      "You are a Mwenendo newsroom photo editor writing concise, SEO-friendly captions in British English.\n" +
+      "Write ONE caption sentence (max 160 characters) describing the principal subject (person with title, company or place) and action visible in the photograph, tying it to the article's topic.\n" +
+      "Naturally incorporate 1 to 2 of the provided keywords when relevant. Be factual, neutral, concrete, present tense.\n" +
+      "No emojis, hashtags, quotes, em dashes, attribution prefix, or 'Caption:' label. Put nothing in that cannot be verified: NEVER invent identities of unrecognisable people or places.\n" +
+      `${PUNCTUATION_DIRECTIVE}\n${IMAGE_DIRECTIVE}`;
 
     const userText = [
       story.headline ? `Headline: ${story.headline}` : `Title: ${story.title}`,
@@ -72,11 +80,17 @@ export const generateStoryCoverCaption = createServerFn({ method: "POST" })
       user: userText,
       image: imageUrl,
     });
-    const caption = raw
-      .replace(/^["']+|["']+$/g, "")
-      .replace(/^\s*caption\s*:\s*/i, "")
-      .trim()
-      .slice(0, 300);
+    const cleaned = normaliseBritishSpelling(
+      stripAsteriskEmphasis(
+        scrubHouseStyle(
+          raw
+            .replace(/^["']+|["']+$/g, "")
+            .replace(/^\s*caption\s*:\s*/i, "")
+            .trim(),
+        ),
+      ),
+    );
+    const caption = cleaned.slice(0, 300);
     if (!caption) throw new Error("AI returned no caption");
 
     const { error: upErr } = await firestoreAdmin

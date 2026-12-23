@@ -19,3 +19,21 @@ env:
     value: --max-old-space-size=3072
     availability:
       - BUILD
+  # After creating secrets via `firebase apphosting:secrets:set <NAME>`,
+  # uncomment the entries below and grant backend access (`firebase apphosting:secrets:grantaccess <NAME>`):
+  # - variable: GEMINI_API_KEY
+  #   secret: GEMINI_API_KEY
+  #   availability:
+  #     - RUNTIME
+  # - variable: CRON_SECRET
+  #   secret: CRON_SECRET
+  #   availability:
+  #     - RUNTIME
+  # - variable: JINA_API_KEY
+  #   secret: JINA_API_KEY
+  #   availability:
+  #     - RUNTIME
+  # - variable: FIREBASE_SERVICE_ACCOUNT
+  #   secret: FIREBASE_SERVICE_ACCOUNT
+  #   availability:
+  #     - RUNTIME
