@@ -13,7 +13,7 @@
 // Everything is time-boxed and every source scan is recorded so the Source
 // Monitor dashboard can show exactly what the engine did.
 
-import { firestoreAdmin } from "@/lib/firebase/db.server";
+import { firestoreAdmin, isFirestoreQuotaCooldownActive } from "@/lib/firebase/db.server";
 import {
   aiJson,
   backgroundTriageAi,
@@ -202,12 +202,28 @@ async function scanSource(
   }
 }
 
-/** Persist per-source scan health so the dashboard reflects reality. */
+const SCAN_WRITE_INTERVAL_MS = 60 * 60_000;
+const lastScanWriteAt = new Map<string, number>();
+const lastScanStatus = new Map<string, ScanOutcome["status"]>();
+
+/** Persist per-source scan health (throttled for unchanged healthy/empty scans). */
 async function recordScans(outcomes: ScanOutcome[]) {
-  const now = new Date().toISOString();
+  if (isFirestoreQuotaCooldownActive() || !outcomes.length) return;
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const toWrite = outcomes.filter((o) => {
+    if (o.status === "error") return true;
+    const prevStatus = lastScanStatus.get(o.id);
+    const lastWrite = lastScanWriteAt.get(o.id) ?? 0;
+    return prevStatus !== o.status || nowMs - lastWrite >= SCAN_WRITE_INTERVAL_MS;
+  });
+  if (!toWrite.length) return;
   await Promise.all(
-    outcomes.map((o) =>
-      firestoreAdmin
+    toWrite.map((o) => {
+      if (isFirestoreQuotaCooldownActive()) return Promise.resolve();
+      lastScanStatus.set(o.id, o.status);
+      lastScanWriteAt.set(o.id, nowMs);
+      return firestoreAdmin
         .from("newsroom_sources")
         .update({
           last_fetched_at: now,
@@ -216,8 +232,8 @@ async function recordScans(outcomes: ScanOutcome[]) {
           items_found: o.items,
           consecutive_failures: o.status === "error" ? 1 : 0,
         } as never)
-        .eq("id", o.id),
-    ),
+        .eq("id", o.id);
+    }),
   );
 }
 
@@ -1021,16 +1037,21 @@ For each item return:
   ).catch(() => undefined);
 
   // Credit the sources that actually produced leads (learning signal + dashboard).
-  await Promise.all(
-    Array.from(contributions.entries()).map(async ([id, n]) => {
-      const src = allSources.find((s) => s.id === id);
-      await firestoreAdmin
-        .from("newsroom_sources")
-        .update({ leads_contributed: n } as never)
-        .eq("id", id)
-        .then(() => src);
-    }),
-  ).catch(() => undefined);
+  if (!isFirestoreQuotaCooldownActive()) {
+    await Promise.all(
+      Array.from(contributions.entries())
+        .filter(([, n]) => n > 0)
+        .map(async ([id, n]) => {
+          if (isFirestoreQuotaCooldownActive()) return;
+          const src = allSources.find((s) => s.id === id);
+          await firestoreAdmin
+            .from("newsroom_sources")
+            .update({ leads_contributed: n } as never)
+            .eq("id", id)
+            .then(() => src);
+        }),
+    ).catch(() => undefined);
+  }
 
   const topContributors = Array.from(
     candidates.reduce(

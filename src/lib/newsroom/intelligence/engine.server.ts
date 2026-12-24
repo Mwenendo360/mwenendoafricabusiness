@@ -8,7 +8,7 @@
 // confirmed, and how much does it matter to our audience?" It never publishes,
 // and it never crawls. A discovered story is a LEAD, nothing more.
 
-import { firestoreAdmin } from "@/lib/firebase/db.server";
+import { firestoreAdmin, isFirestoreQuotaCooldownActive } from "@/lib/firebase/db.server";
 import { domainOf, type FeedItem } from "../ai.server";
 import { isObviousJunk } from "../heuristics";
 import {
@@ -135,21 +135,23 @@ export async function runIntelligenceCycle(opts?: {
   const deadline = started + Math.max(5_000, opts?.budgetMs ?? 12_000);
   const { weights, thresholds } = await loadRadarConfig();
   // Where the publication currently needs content, and what it is already
-  // saturated with. Refreshed once per cycle and shared by every event.
-  const coverage = await getCoverageModel({ force: true }).catch(() => null);
+  // saturated with. Reuses the cached coverage model to avoid scanning news_posts every cycle.
+  const coverage = await getCoverageModel().catch(() => null);
   // How much of the recent mix each format already holds, so the radar keeps
   // Mwenendo reporting news rather than drifting into wall-to-wall explainers.
   const mix = coverage ? formatSaturation(coverage) : {};
 
-  const { ensureMissingSocialAccounts } = await import("../social.server");
-  await Promise.all([
-    ensureMissingSeedSources().catch(() => 0),
-    ensureMissingSocialAccounts().catch(() => 0),
-  ]);
+  if (!isFirestoreQuotaCooldownActive()) {
+    const { ensureMissingSocialAccounts } = await import("../social.server");
+    await Promise.all([
+      ensureMissingSeedSources().catch(() => 0),
+      ensureMissingSocialAccounts().catch(() => 0),
+    ]);
+  }
   let { feeds, sources } = await loadFeeds();
-  if (!feeds.length) {
+  if (!feeds.length && !isFirestoreQuotaCooldownActive()) {
     await ensureRegistrySeeded();
-    ({ feeds, sources } = await loadFeeds());
+    ({ feeds, sources } = await loadFeeds(true));
   }
 
   const due = (opts?.force ? feeds : feeds.filter((f) => isDue(f))).slice(

@@ -18,7 +18,7 @@ export async function runFollowUpScan(cfg: NewsroomConfig) {
 
   // In archive-first mode the whole engine runs off published Mwenendo coverage,
   // so performance is not a gate: every recent story is a follow-up candidate.
-  const archiveFirst = (cfg.autonomous_mode ?? "followups_only") === "followups_only";
+  const archiveFirst = (cfg.autonomous_mode ?? "full_news") === "followups_only";
   const minViews = archiveFirst ? 0 : (icfg.followup_min_views ?? 1000);
   const analytics = await getNewsroomAnalyticsData("30d");
   let candidates = analytics.topArticles.filter((a) => a.views >= minViews).slice(0, 8);

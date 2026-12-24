@@ -10,6 +10,7 @@ import {
   Loader2,
   RefreshCw,
   Radar as RadarIcon,
+  Search,
   ShieldCheck,
   Sliders,
   X,
@@ -173,6 +174,89 @@ function EventDetail({ id }: { id: string }) {
 
 export type RadarPart = "radar" | "coverage" | "channels" | "scoring";
 
+function ChannelsListCard({
+  feeds,
+  sources,
+  onToggleFeed,
+}: {
+  feeds: any[];
+  sources: any[];
+  onToggleFeed: (id: string, enabled: boolean) => void;
+}) {
+  const [channelQuery, setChannelQuery] = useState("");
+  const safeFeeds = Array.isArray(feeds) ? feeds : [];
+  const safeSources = Array.isArray(sources) ? sources : [];
+
+  const filteredFeeds = useMemo(() => {
+    const q = channelQuery.trim().toLowerCase();
+    if (!q) return safeFeeds;
+    return safeFeeds.filter((f: any) =>
+      `${f.label ?? ""} ${f.url ?? ""} ${f.kind ?? ""}`.toLowerCase().includes(q),
+    );
+  }, [safeFeeds, channelQuery]);
+
+  return (
+    <Card className="divide-y">
+      <div className="flex flex-wrap items-center justify-between gap-2 p-3">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Channel health ({filteredFeeds.length} of {safeFeeds.length})
+          </p>
+          <p className="text-[11px] text-muted-foreground">
+            {safeSources.length} approved sources · {safeFeeds.length} monitored feed channels
+          </p>
+        </div>
+        <label className="relative flex items-center">
+          <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground" />
+          <input
+            value={channelQuery}
+            onChange={(e) => setChannelQuery(e.target.value)}
+            placeholder="Search channels or URLs..."
+            className="h-8 w-56 rounded-md border border-input bg-background pl-8 pr-2.5 text-xs outline-none focus:border-foreground"
+          />
+        </label>
+      </div>
+      {filteredFeeds.map((f: any) => {
+        const urlStr = String(f.url ?? "");
+        return (
+          <div key={f.id} className="flex flex-wrap items-center gap-3 p-3 text-sm">
+            <span
+              className={`h-2.5 w-2.5 shrink-0 rounded-full ${HEALTH_DOT[f.health] ?? "bg-muted"}`}
+            />
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-medium">{f.label || urlStr}</p>
+              <p className="truncate text-[11px] text-muted-foreground">
+                {f.kind ?? "rss"} · every {f.update_frequency_minutes ?? 15}m ·{" "}
+                {ago(f.last_fetched_at)} · {f.items_last ?? 0} items ·{" "}
+                {Math.round((f.duplicate_rate ?? 0) * 100)}% dupes · {f.response_ms ?? 0}ms
+                {f.last_http_status ? ` · HTTP ${f.last_http_status}` : ""}
+                {f.consecutive_failures ? ` · ${f.consecutive_failures} failures` : ""}
+                {f.last_error ? ` · ${f.last_error}` : ""}
+              </p>
+            </div>
+            <a
+              href={urlStr.startsWith("http") ? urlStr : "#"}
+              target="_blank"
+              rel="noreferrer"
+              className="text-muted-foreground"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+            <Switch checked={f.enabled !== false} onCheckedChange={(v) => onToggleFeed(f.id, v)} />
+          </div>
+        );
+      })}
+      {!filteredFeeds.length && (
+        <p className="p-6 text-center text-xs text-muted-foreground">
+          {safeFeeds.length === 0
+            ? "No channels found yet. Click Sync official & news sources or Install registry to populate channels."
+            : "No channels match your search."}
+        </p>
+      )}
+    </Card>
+  );
+}
+
 /** One part of the radar at a time: the story list, section coverage, channel health or scoring. */
 export function NewsroomRadar({ part = "radar" }: { part?: RadarPart }) {
   const qc = useQueryClient();
@@ -193,7 +277,8 @@ export function NewsroomRadar({ part = "radar" }: { part?: RadarPart }) {
   const { data, isLoading } = useQuery({
     queryKey: ["newsroom-radar"],
     queryFn: () => radarFn(),
-    refetchInterval: 60_000,
+    refetchInterval: 180_000,
+    staleTime: 120_000,
   });
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ["newsroom-radar"] });
@@ -429,43 +514,11 @@ export function NewsroomRadar({ part = "radar" }: { part?: RadarPart }) {
 
       {view === "channels" && (
         <div className="space-y-4">
-          <Card className="divide-y">
-            <p className="p-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Channel health
-            </p>
-            {(data?.feeds ?? []).map((f: any) => (
-              <div key={f.id} className="flex flex-wrap items-center gap-3 p-3 text-sm">
-                <span
-                  className={`h-2.5 w-2.5 shrink-0 rounded-full ${HEALTH_DOT[f.health] ?? "bg-muted"}`}
-                />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-medium">{f.label || f.url}</p>
-                  <p className="truncate text-[11px] text-muted-foreground">
-                    {f.kind} · every {f.update_frequency_minutes}m · {ago(f.last_fetched_at)} ·{" "}
-                    {f.items_last} items · {Math.round((f.duplicate_rate ?? 0) * 100)}% dupes ·{" "}
-                    {f.response_ms}ms
-                    {f.last_http_status ? ` · HTTP ${f.last_http_status}` : ""}
-                    {f.consecutive_failures ? ` · ${f.consecutive_failures} failures` : ""}
-                    {f.last_error ? ` · ${f.last_error}` : ""}
-                  </p>
-                </div>
-                <a
-                  href={f.url.startsWith("http") ? f.url : "#"}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-muted-foreground"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-                <Switch
-                  checked={f.enabled}
-                  onCheckedChange={(v) =>
-                    feedFn({ data: { id: f.id, enabled: v } }).then(invalidate)
-                  }
-                />
-              </div>
-            ))}
-          </Card>
+          <ChannelsListCard
+            feeds={data?.feeds ?? []}
+            sources={data?.sources ?? []}
+            onToggleFeed={(id, enabled) => feedFn({ data: { id, enabled } }).then(invalidate)}
+          />
         </div>
       )}
 

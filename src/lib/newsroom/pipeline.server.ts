@@ -5597,7 +5597,7 @@ export async function newsroomTick(
         gap: supplyGap,
       };
 
-      const mode = cfg.autonomous_mode ?? "followups_only";
+      const mode = cfg.autonomous_mode ?? "full_news";
       // Follow-up mode: the engine never goes looking for new stories. It works
       // the archive, monitoring what Mwenendo already published and building on
       // it. Discovery, social scanning and the paper roundup all stay off.
@@ -5627,7 +5627,7 @@ export async function newsroomTick(
       // detection and never publish on their own, an editor commissions them.
       if (
         !degraded &&
-        (cfg.autonomous_mode ?? "followups_only") !== "followups_only" &&
+        (cfg.autonomous_mode ?? "full_news") !== "followups_only" &&
         cfg.intelligence?.enabled !== false
       ) {
         const intervalMs = Math.max(1, cfg.intelligence?.scan_interval_minutes ?? 10) * 60_000;

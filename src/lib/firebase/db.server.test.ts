@@ -302,4 +302,197 @@ describe("db.server quota efficiency & caching", () => {
     expect(listed.error).toBeNull();
     expect(listed.data).toEqual([{ name: "cover-1.png" }]);
   });
+
+  it("uses direct single-document PATCH/DELETE for eq('id', ...) without scanning the collection and handles 404", async () => {
+    const calls: Array<{ url: string; method: string }> = [];
+    const fetchMock = vi.fn(async (url: unknown, init?: RequestInit) => {
+      const href = String(url);
+      const method = init?.method ?? "GET";
+      calls.push({ url: href, method });
+      if (href.includes("/newsroom_sources/missing") && method === "PATCH") {
+        return new Response(
+          JSON.stringify({
+            error: { code: 404, message: "Document not found", status: "NOT_FOUND" },
+          }),
+          { status: 404, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (href.includes("/newsroom_sources/src-1") && method === "PATCH") {
+        return new Response(
+          JSON.stringify(makeDoc("newsroom_sources", "src-1", { name: "Updated Source" }).document),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (href.includes("/newsroom_sources/src-1") && method === "DELETE") {
+        return new Response("{}", { status: 200 });
+      }
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const db = createFirestoreDbClient({ idToken: "tok-admin", userId: "admin-1" });
+
+    const upd = await db
+      .from("newsroom_sources")
+      .update({ name: "Updated Source" })
+      .eq("id", "src-1");
+    expect(upd.error).toBeNull();
+
+    const del = await db.from("newsroom_sources").delete().eq("id", "src-1");
+    expect(del.error).toBeNull();
+
+    const missingList = await db
+      .from("newsroom_sources")
+      .update({ name: "Ghost" })
+      .eq("id", "missing");
+    expect(missingList.error).toBeNull();
+    expect(missingList.data).toEqual([]);
+
+    const missingSingle = await db
+      .from("newsroom_sources")
+      .update({ name: "Ghost" })
+      .eq("id", "missing")
+      .single();
+    expect(missingSingle.error?.code).toBe("NOT_FOUND");
+
+    // Zero full-collection :runQuery scans for direct-ID updates or deletes.
+    expect(calls.some((c) => c.url.includes(":runQuery"))).toBe(false);
+    expect(calls.map((c) => c.method)).toEqual(["PATCH", "DELETE", "PATCH", "PATCH"]);
+  });
+
+  it("activates 429 cooldown on write/update/delete errors and short-circuits subsequent mutations", async () => {
+    let networkCalls = 0;
+    const fetchMock = vi.fn(async () => {
+      networkCalls++;
+      return new Response(
+        JSON.stringify({
+          error: { code: 429, message: "Quota exceeded.", status: "RESOURCE_EXHAUSTED" },
+        }),
+        { status: 429, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const db = createFirestoreDbClient({ idToken: "tok-admin", userId: "admin-1" });
+
+    const firstUpdate = await db
+      .from("newsroom_sources")
+      .update({ enabled: true })
+      .eq("id", "src-1");
+    expect(firstUpdate.error?.code).toBe("429");
+    expect(isFirestoreQuotaCooldownActive()).toBe(true);
+    expect(networkCalls).toBe(1);
+
+    // Subsequent upsert, update, and delete fail fast during cooldown without network calls.
+    const nextUpsert = await db
+      .from("newsroom_sources")
+      .upsert({ id: "src-2", name: "Test" }, { onConflict: "id" });
+    const nextUpdate = await db
+      .from("newsroom_sources")
+      .update({ enabled: false })
+      .eq("id", "src-2");
+    const nextDelete = await db.from("newsroom_sources").delete().eq("id", "src-2");
+
+    expect(nextUpsert.error?.code).toBe("429");
+    expect(nextUpdate.error?.code).toBe("429");
+    expect(nextDelete.error?.code).toBe("429");
+    expect(networkCalls).toBe(1);
+  });
+
+  it("caches authenticated newsroom_sources reads for 30m and invalidates immediately on mutation", async () => {
+    const baseTime = Date.parse("2026-12-24T10:00:00.000Z");
+    vi.spyOn(Date, "now").mockReturnValue(baseTime);
+
+    let runQueryCount = 0;
+    const fetchMock = vi.fn(async (url: unknown, init?: RequestInit) => {
+      const href = String(url);
+      if (href.includes(":runQuery")) {
+        runQueryCount++;
+        return new Response(
+          JSON.stringify([
+            makeDoc("newsroom_sources", "src-1", { name: "CBK", domain: "centralbank.go.ke" }),
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (init?.method === "PATCH") {
+        return new Response(
+          JSON.stringify(
+            makeDoc("newsroom_sources", "src-1", { name: "CBK", domain: "centralbank.go.ke" })
+              .document,
+          ),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const db = createFirestoreDbClient({ idToken: "tok-admin", userId: "admin-1" });
+
+    const first = await db.from("newsroom_sources").select("*");
+    expect(first.error).toBeNull();
+    expect(first.data).toHaveLength(1);
+    expect(runQueryCount).toBe(1);
+
+    // 20 minutes later: still served from 30-minute cache with zero extra reads.
+    vi.spyOn(Date, "now").mockReturnValue(baseTime + 20 * 60_000);
+    const second = await db.from("newsroom_sources").select("*");
+    expect(second.error).toBeNull();
+    expect(second.data).toHaveLength(1);
+    expect(runQueryCount).toBe(1);
+
+    // Explicit mutation invalidates cache immediately so next read fetches fresh state.
+    await db.from("newsroom_sources").update({ name: "CBK Updated" }).eq("id", "src-1");
+    const afterMutation = await db.from("newsroom_sources").select("*");
+    expect(afterMutation.error).toBeNull();
+    expect(runQueryCount).toBe(2);
+  });
+
+  it("serves stale backup docs for newsroom_sources up to 24h during 429 cooldown", async () => {
+    const baseTime = Date.parse("2026-12-24T10:00:00.000Z");
+    vi.spyOn(Date, "now").mockReturnValue(baseTime);
+
+    let callCount = 0;
+    const fetchMock = vi.fn(async () => {
+      callCount++;
+      if (callCount === 1) {
+        return new Response(
+          JSON.stringify([
+            makeDoc("newsroom_sources", "src-1", {
+              name: "Treasury",
+              domain: "treasury.go.ke",
+            }),
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify([
+          { error: { code: 429, message: "Quota exceeded.", status: "RESOURCE_EXHAUSTED" } },
+        ]),
+        { status: 429, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const db = createFirestoreDbClient({ idToken: "tok-admin", userId: "admin-1" });
+    const initial = await db.from("newsroom_sources").select("*");
+    expect(initial.data).toHaveLength(1);
+    expect(callCount).toBe(1);
+
+    // Advance 6 hours (past 30m fresh TTL, well inside 24h stale backup window).
+    vi.spyOn(Date, "now").mockReturnValue(baseTime + 6 * 60 * 60_000);
+    const onQuotaHit = await db.from("newsroom_sources").select("*");
+    expect(isFirestoreQuotaCooldownActive()).toBe(true);
+    expect(onQuotaHit.error).toBeNull();
+    expect(onQuotaHit.data).toHaveLength(1);
+    expect(callCount).toBe(2);
+
+    // Subsequent call during cooldown serves the same stale backup with zero network calls.
+    const duringCooldown = await db.from("newsroom_sources").select("*");
+    expect(duringCooldown.error).toBeNull();
+    expect(duringCooldown.data).toHaveLength(1);
+    expect(callCount).toBe(2);
+  });
 });

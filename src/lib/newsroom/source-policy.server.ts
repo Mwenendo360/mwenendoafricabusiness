@@ -22,7 +22,7 @@ export type SourcePolicy = {
   loadedAt: number;
 };
 
-const TTL_MS = 60_000;
+const TTL_MS = 30 * 60_000;
 let cache: SourcePolicy | null = null;
 let inflight: Promise<SourcePolicy> | null = null;
 
@@ -84,7 +84,7 @@ function matches(host: string, registry: Set<string>): string | null {
   return null;
 }
 
-async function load(): Promise<SourcePolicy> {
+async function load(): Promise<{ policy: SourcePolicy; ok: boolean }> {
   const policy: SourcePolicy = {
     enabled: new Set(),
     disabled: new Set(),
@@ -93,10 +93,21 @@ async function load(): Promise<SourcePolicy> {
     loadedAt: Date.now(),
   };
   try {
-    const [{ data: pubs }, { data: social }] = await Promise.all([
-      firestoreAdmin.from("newsroom_sources").select("name, domain, url, tier, enabled").limit(2000),
-      firestoreAdmin.from("newsroom_social_accounts").select("platform, handle, enabled").limit(500),
+    const [pubsRes, socialRes] = await Promise.all([
+      firestoreAdmin
+        .from("newsroom_sources")
+        .select("name, domain, url, tier, enabled")
+        .limit(2000),
+      firestoreAdmin
+        .from("newsroom_social_accounts")
+        .select("platform, handle, enabled")
+        .limit(500),
     ]);
+    if (pubsRes.error || socialRes.error) {
+      return { policy, ok: false };
+    }
+    const pubs = pubsRes.data;
+    const social = socialRes.data;
     for (const row of (pubs ?? []) as Array<{
       name?: string | null;
       domain?: string | null;
@@ -136,20 +147,28 @@ async function load(): Promise<SourcePolicy> {
       if (row.enabled === false) continue;
       policy.enabled.add(host);
     }
+    return { policy, ok: true };
   } catch {
     /* leave the policy empty — see sourceAllowed(): an empty registry fails open */
+    return { policy, ok: false };
   }
-  return policy;
 }
 
 export async function sourcePolicy(force = false): Promise<SourcePolicy> {
   if (!force && cache && Date.now() - cache.loadedAt < TTL_MS) return cache;
   if (!inflight) {
-    inflight = load().then((p) => {
-      cache = p;
-      inflight = null;
-      return p;
-    });
+    inflight = load()
+      .then(({ policy, ok }) => {
+        if (ok) {
+          cache = policy;
+          return policy;
+        }
+        // Preserve the previous valid policy during transient errors / 429 cooldown.
+        return cache ?? policy;
+      })
+      .finally(() => {
+        inflight = null;
+      });
   }
   return inflight;
 }

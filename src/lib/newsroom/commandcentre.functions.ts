@@ -8,6 +8,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireFirebaseAuth } from "@/lib/firebase/auth-middleware";
 import { isFallbackDb } from "@/lib/firebase/env.server";
+import { isFirestoreQuotaCooldownActive } from "@/lib/firebase/db.server";
 import { mergeConfig, BRIEF_SHELVES } from "./config";
 import { assertAdmin, assertAdministrator } from "./admin.server";
 import { resolveOperatingMode } from "./operating-mode";
@@ -401,6 +402,106 @@ export function resetFallbackCommandCentreForTest() {
   inMemoryWhatsAppDestinations = [];
 }
 
+function normalizeSourceRow(s: Record<string, any>) {
+  return {
+    id: String(s.id ?? ""),
+    name: String(s.name ?? s.domain ?? "Unnamed source"),
+    domain: String(s.domain ?? ""),
+    url: typeof s.url === "string" ? s.url : null,
+    kind: String(s.kind ?? "rss"),
+    category: typeof s.category === "string" ? s.category : null,
+    tier: Number(s.tier) || 2,
+    topics: Array.isArray(s.topics) ? s.topics : [],
+    regions: Array.isArray(s.regions) ? s.regions : [],
+    enabled: s.enabled !== false,
+    last_fetched_at: typeof s.last_fetched_at === "string" ? s.last_fetched_at : null,
+    last_error: typeof s.last_error === "string" ? s.last_error : null,
+    last_status: typeof s.last_status === "string" ? s.last_status : null,
+    items_found: typeof s.items_found === "number" ? s.items_found : 0,
+    leads_contributed: typeof s.leads_contributed === "number" ? s.leads_contributed : 0,
+    priority: typeof s.priority === "number" ? s.priority : null,
+    reliability: typeof s.reliability === "number" ? s.reliability : null,
+    official: Boolean(s.official),
+  };
+}
+
+function normalizeSocialAccountRow(a: Record<string, any>) {
+  return {
+    id: String(a.id ?? ""),
+    platform: String(a.platform ?? "x"),
+    handle: String(a.handle ?? ""),
+    display_name: String(a.display_name ?? a.handle ?? ""),
+    account_type: String(a.account_type ?? "official"),
+    tier: Number(a.tier) || 2,
+    priority: Number(a.priority) || 3,
+    verified: Boolean(a.verified),
+    topics: Array.isArray(a.topics) ? a.topics : [],
+    regions: Array.isArray(a.regions) ? a.regions : [],
+    enabled: a.enabled !== false,
+    last_checked_at: typeof a.last_checked_at === "string" ? a.last_checked_at : null,
+    last_error: typeof a.last_error === "string" ? a.last_error : null,
+  };
+}
+
+const AUTO_GUARD_BACKOFF_MS = 5 * 60_000;
+const CLUSTER_CLEANUP_INTERVAL_MS = 60 * 60_000;
+let lastDiscoveryActivationAttemptAt = 0;
+let lastRegistryBootstrapAttemptAt = 0;
+let lastClusterCleanupAt = 0;
+
+async function ensureDiscoveryActivatedOnce(
+  db: any,
+  settingsRow:
+    | { enabled?: boolean; emergency_stop?: boolean; config?: unknown; updated_at?: string }
+    | null
+    | undefined,
+  readError?: unknown,
+) {
+  if (readError || isFirestoreQuotaCooldownActive()) {
+    return settingsRow;
+  }
+  const curCfg = (settingsRow?.config as Record<string, unknown> | undefined) ?? {};
+  if (curCfg.discovery_enabled_v1) {
+    return settingsRow;
+  }
+  const nowMs = Date.now();
+  if (nowMs - lastDiscoveryActivationAttemptAt < AUTO_GUARD_BACKOFF_MS) {
+    return settingsRow;
+  }
+  lastDiscoveryActivationAttemptAt = nowMs;
+  const nextCfg: Record<string, unknown> = {
+    ...curCfg,
+    discovery_enabled_v1: true,
+    autonomous_mode: "full_news",
+    operating_mode:
+      curCfg.operating_mode === "manual" || !curCfg.operating_mode
+        ? "autonomous"
+        : curCfg.operating_mode,
+  };
+  const now = new Date().toISOString();
+  const { error } = await db.from("newsroom_settings").upsert(
+    {
+      id: "default",
+      enabled: true,
+      emergency_stop: false,
+      config: nextCfg,
+      updated_at: now,
+    } as never,
+    { onConflict: "id" },
+  );
+  if (error) {
+    console.warn("[newsroom] Failed to auto-enable source discovery:", error.message);
+    return settingsRow;
+  }
+  return {
+    ...(settingsRow ?? {}),
+    enabled: true,
+    emergency_stop: false,
+    config: nextCfg,
+    updated_at: now,
+  };
+}
+
 // ── Overview: settings + pipeline snapshot ─────────────────────────────────
 export const getNewsroomOverview = createServerFn({ method: "GET" })
   .middleware([requireFirebaseAuth])
@@ -506,8 +607,8 @@ export const getNewsroomOverview = createServerFn({ method: "GET" })
         whatsappConfigured: false,
         events: inMemoryEvents,
         runs: inMemoryRuns,
-        sources: inMemorySources,
-        socialAccounts: inMemorySocialAccounts,
+        sources: inMemorySources.map((s) => normalizeSourceRow(s)),
+        socialAccounts: inMemorySocialAccounts.map((a) => normalizeSocialAccountRow(a)),
       };
     }
 
@@ -537,73 +638,106 @@ export const getNewsroomOverview = createServerFn({ method: "GET" })
       db
         .from("newsroom_sources")
         .select(
-          "id, name, domain, url, kind, tier, topics, regions, enabled, last_fetched_at, last_error, priority, reliability, official",
+          "id, name, domain, url, kind, category, tier, topics, regions, enabled, last_fetched_at, last_error, priority, reliability, official",
         )
         .order("tier")
-        .order("name"),
+        .order("name")
+        .limit(1000),
       db
         .from("newsroom_social_accounts")
         .select(
           "id, platform, handle, display_name, account_type, tier, priority, verified, topics, regions, enabled, last_checked_at, last_error",
         )
         .order("priority", { ascending: false })
-        .order("display_name"),
+        .order("display_name")
+        .limit(1000),
     ]);
 
-    try {
-      const [{ REGISTRY_SEED_VERSION, ensureRegistrySeeded }, { ensureSocialAccountsSeeded }] =
-        await Promise.all([import("./intelligence/ingest.server"), import("./social.server")]);
-      const curConfig = (settingsRes.data?.config as Record<string, unknown> | undefined) ?? {};
-      const existingSourceCount = Array.isArray(sourcesRes.data) ? sourcesRes.data.length : 0;
-      const existingSocialCount = Array.isArray(socialRes.data) ? socialRes.data.length : 0;
-      if (
-        curConfig.sources_registry_version !== REGISTRY_SEED_VERSION ||
-        existingSourceCount === 0 ||
-        existingSocialCount === 0
-      ) {
-        const [srcSeed, socSeed] = await Promise.all([
-          ensureRegistrySeeded(),
-          ensureSocialAccountsSeeded(),
-        ]);
-        const seededAny =
-          srcSeed.sources > 0 ||
-          socSeed.socialAccounts > 0 ||
-          existingSourceCount > 0 ||
-          existingSocialCount > 0;
-        if (seededAny) {
-          const { error: settingsErr } = await db.from("newsroom_settings").upsert(
-            {
-              id: "default",
-              config: { ...curConfig, sources_registry_version: REGISTRY_SEED_VERSION },
-            } as never,
-            { onConflict: "id" },
-          );
-          if (settingsErr) {
-            console.warn(
-              "[newsroom] Failed to record sources_registry_version:",
-              settingsErr.message,
+    if (sourcesRes.error) {
+      console.warn("[newsroom] Failed to load newsroom_sources:", sourcesRes.error.message);
+    }
+    if (socialRes.error) {
+      console.warn("[newsroom] Failed to load newsroom_social_accounts:", socialRes.error.message);
+    }
+
+    if (!settingsRes.error) {
+      settingsRes = {
+        ...settingsRes,
+        data: (await ensureDiscoveryActivatedOnce(
+          db,
+          settingsRes.data as any,
+          settingsRes.error,
+        )) as any,
+      };
+    }
+
+    if (
+      !settingsRes.error &&
+      !sourcesRes.error &&
+      !socialRes.error &&
+      !isFirestoreQuotaCooldownActive() &&
+      Date.now() - lastRegistryBootstrapAttemptAt >= AUTO_GUARD_BACKOFF_MS
+    ) {
+      try {
+        const [{ REGISTRY_SEED_VERSION, ensureRegistrySeeded }, { ensureSocialAccountsSeeded }] =
+          await Promise.all([import("./intelligence/ingest.server"), import("./social.server")]);
+        const curConfig = (settingsRes.data?.config as Record<string, unknown> | undefined) ?? {};
+        const existingSourceCount = Array.isArray(sourcesRes.data) ? sourcesRes.data.length : 0;
+        const existingSocialCount = Array.isArray(socialRes.data) ? socialRes.data.length : 0;
+        if (
+          curConfig.sources_registry_version !== REGISTRY_SEED_VERSION ||
+          existingSourceCount === 0 ||
+          existingSocialCount === 0
+        ) {
+          lastRegistryBootstrapAttemptAt = Date.now();
+          const [srcSeed, socSeed] = await Promise.all([
+            ensureRegistrySeeded(),
+            ensureSocialAccountsSeeded(),
+          ]);
+          const seededAny =
+            srcSeed.sources > 0 ||
+            socSeed.socialAccounts > 0 ||
+            existingSourceCount > 0 ||
+            existingSocialCount > 0;
+          if (seededAny && !isFirestoreQuotaCooldownActive()) {
+            const { error: settingsErr } = await db.from("newsroom_settings").upsert(
+              {
+                id: "default",
+                config: { ...curConfig, sources_registry_version: REGISTRY_SEED_VERSION },
+              } as never,
+              { onConflict: "id" },
             );
+            if (settingsErr) {
+              console.warn(
+                "[newsroom] Failed to record sources_registry_version:",
+                settingsErr.message,
+              );
+            }
+          }
+          if (!isFirestoreQuotaCooldownActive()) {
+            [sourcesRes, socialRes] = await Promise.all([
+              db
+                .from("newsroom_sources")
+                .select(
+                  "id, name, domain, url, kind, category, tier, topics, regions, enabled, last_fetched_at, last_error, priority, reliability, official",
+                )
+                .order("tier")
+                .order("name")
+                .limit(1000),
+              db
+                .from("newsroom_social_accounts")
+                .select(
+                  "id, platform, handle, display_name, account_type, tier, priority, verified, topics, regions, enabled, last_checked_at, last_error",
+                )
+                .order("priority", { ascending: false })
+                .order("display_name")
+                .limit(1000),
+            ]);
           }
         }
-        [sourcesRes, socialRes] = await Promise.all([
-          db
-            .from("newsroom_sources")
-            .select(
-              "id, name, domain, url, kind, tier, topics, regions, enabled, last_fetched_at, last_error, priority, reliability, official",
-            )
-            .order("tier")
-            .order("name"),
-          db
-            .from("newsroom_social_accounts")
-            .select(
-              "id, platform, handle, display_name, account_type, tier, priority, verified, topics, regions, enabled, last_checked_at, last_error",
-            )
-            .order("priority", { ascending: false })
-            .order("display_name"),
-        ]);
+      } catch (e) {
+        console.warn("[newsroom] Registry bootstrap failed:", e instanceof Error ? e.message : e);
       }
-    } catch (e) {
-      console.warn("[newsroom] Registry bootstrap failed:", e instanceof Error ? e.message : e);
     }
 
     // The pipeline module is heavy and server-only; never let a failure there
@@ -784,8 +918,10 @@ export const getNewsroomOverview = createServerFn({ method: "GET" })
 
       events: eventsRes.data ?? [],
       runs: runsRes.data ?? [],
-      sources: sourcesRes.data ?? [],
-      socialAccounts: socialRes.data ?? [],
+      sources: ((sourcesRes.data ?? []) as Record<string, any>[]).map(normalizeSourceRow),
+      socialAccounts: ((socialRes.data ?? []) as Record<string, any>[]).map(
+        normalizeSocialAccountRow,
+      ),
     };
   });
 
@@ -1267,9 +1403,17 @@ export const saveNewsroomSettings = createServerFn({ method: "POST" })
       .select("config")
       .eq("id", "default")
       .maybeSingle();
-    const config = data.config
+    const mergedCfg = data.config
       ? mergeConfig({ ...(existing?.config as object), ...data.config })
-      : undefined;
+      : mergeConfig((existing?.config as object | undefined) ?? {});
+    const config =
+      data.config ||
+      !(existing?.config as Record<string, unknown> | undefined)?.discovery_enabled_v1
+        ? {
+            ...mergedCfg,
+            discovery_enabled_v1: true,
+          }
+        : undefined;
     const patch: Record<string, unknown> = { id: "default" };
     if (data.enabled !== undefined) patch.enabled = data.enabled;
     if (data.emergency_stop !== undefined) patch.emergency_stop = data.emergency_stop;
@@ -1911,8 +2055,16 @@ export const upsertNewsroomSource = createServerFn({ method: "POST" })
       domain: row.domain,
     } as never);
     if (error) throw new Error(error.message);
-    // Enable/disable takes effect immediately across every fetcher.
-    (await import("./source-policy.server")).invalidateSourcePolicy();
+    // Enable/disable takes effect immediately across every fetcher and cache layer.
+    const [{ invalidateSourcePolicy }, { invalidateSourceRegistry }, { invalidateFeedsCache }] =
+      await Promise.all([
+        import("./source-policy.server"),
+        import("./source-registry.server"),
+        import("./intelligence/ingest.server"),
+      ]);
+    invalidateSourcePolicy();
+    invalidateSourceRegistry();
+    invalidateFeedsCache();
     return { ok: true };
   });
 
@@ -1927,7 +2079,15 @@ export const deleteNewsroomSource = createServerFn({ method: "POST" })
     }
     const { error } = await db.from("newsroom_sources").delete().eq("id", data.id);
     if (error) throw new Error(error.message);
-    (await import("./source-policy.server")).invalidateSourcePolicy();
+    const [{ invalidateSourcePolicy }, { invalidateSourceRegistry }, { invalidateFeedsCache }] =
+      await Promise.all([
+        import("./source-policy.server"),
+        import("./source-registry.server"),
+        import("./intelligence/ingest.server"),
+      ]);
+    invalidateSourcePolicy();
+    invalidateSourceRegistry();
+    invalidateFeedsCache();
     return { ok: true };
   });
 
@@ -1995,6 +2155,12 @@ export const upsertSocialAccount = createServerFn({ method: "POST" })
       .from("newsroom_social_accounts")
       .upsert(row as never, { onConflict: data.id ? "id" : "platform,handle" });
     if (error) throw new Error(error.message);
+    const [{ invalidateSourcePolicy }, { invalidateSourceRegistry }] = await Promise.all([
+      import("./source-policy.server"),
+      import("./source-registry.server"),
+    ]);
+    invalidateSourcePolicy();
+    invalidateSourceRegistry();
     return { ok: true };
   });
 
@@ -2009,6 +2175,12 @@ export const deleteSocialAccount = createServerFn({ method: "POST" })
     }
     const { error } = await db.from("newsroom_social_accounts").delete().eq("id", data.id);
     if (error) throw new Error(error.message);
+    const [{ invalidateSourcePolicy }, { invalidateSourceRegistry }] = await Promise.all([
+      import("./source-policy.server"),
+      import("./source-registry.server"),
+    ]);
+    invalidateSourcePolicy();
+    invalidateSourceRegistry();
     return { ok: true };
   });
 
@@ -2038,6 +2210,12 @@ export const syncNewsroomSourcesRegistry = createServerFn({ method: "POST" })
       };
     }
 
+    if (isFirestoreQuotaCooldownActive()) {
+      throw new Error(
+        "Firestore daily quota exceeded (429). Quota resets at midnight Pacific — upgrade your Firebase plan to sync sources now.",
+      );
+    }
+
     const [{ ensureRegistrySeeded, REGISTRY_SEED_VERSION }, { ensureSocialAccountsSeeded }] =
       await Promise.all([import("./intelligence/ingest.server"), import("./social.server")]);
     const [srcRes, socRes, curSettings] = await Promise.all([
@@ -2045,24 +2223,73 @@ export const syncNewsroomSourcesRegistry = createServerFn({ method: "POST" })
       ensureSocialAccountsSeeded(),
       db.from("newsroom_settings").select("config").eq("id", "default").maybeSingle(),
     ]);
-    const { error: settingsErr } = await db.from("newsroom_settings").upsert(
-      {
-        id: "default",
-        config: {
-          ...((curSettings.data?.config as Record<string, unknown> | undefined) ?? {}),
-          sources_registry_version: REGISTRY_SEED_VERSION,
-        },
-      } as never,
-      { onConflict: "id" },
-    );
+    if (isFirestoreQuotaCooldownActive()) {
+      throw new Error(
+        "Firestore daily quota exceeded (429) while syncing sources. Quota resets at midnight Pacific — upgrade your Firebase plan to sync sources now.",
+      );
+    }
+    const existingSyncCfg = (curSettings.data?.config as Record<string, unknown> | undefined) ?? {};
+    const syncPatch: Record<string, unknown> = {
+      id: "default",
+      config: {
+        ...existingSyncCfg,
+        sources_registry_version: REGISTRY_SEED_VERSION,
+        ...(existingSyncCfg.discovery_enabled_v1
+          ? {}
+          : {
+              discovery_enabled_v1: true,
+              autonomous_mode: "full_news",
+              operating_mode:
+                existingSyncCfg.operating_mode === "manual" || !existingSyncCfg.operating_mode
+                  ? "autonomous"
+                  : existingSyncCfg.operating_mode,
+            }),
+      },
+    };
+    if (!existingSyncCfg.discovery_enabled_v1) {
+      syncPatch.enabled = true;
+      syncPatch.emergency_stop = false;
+    }
+    const { error: settingsErr } = await db
+      .from("newsroom_settings")
+      .upsert(syncPatch as never, { onConflict: "id" });
     if (settingsErr) {
+      if (settingsErr.code === "429" || isFirestoreQuotaCooldownActive()) {
+        throw new Error(
+          "Firestore daily quota exceeded (429) while saving sync state. Quota resets at midnight Pacific — upgrade your Firebase plan to sync sources now.",
+        );
+      }
       console.warn("[newsroom] Failed to record sources_registry_version:", settingsErr.message);
     }
     const [srcCountRes, socCountRes] = await Promise.all([
       db.from("newsroom_sources").select("id", { count: "exact", head: true }),
       db.from("newsroom_social_accounts").select("id", { count: "exact", head: true }),
     ]);
-    (await import("./source-policy.server")).invalidateSourcePolicy();
+    if (
+      srcCountRes.error?.code === "429" ||
+      socCountRes.error?.code === "429" ||
+      isFirestoreQuotaCooldownActive()
+    ) {
+      throw new Error(
+        "Firestore daily quota exceeded (429). Quota resets at midnight Pacific — upgrade your Firebase plan to load and sync sources now.",
+      );
+    }
+    if (srcCountRes.error || socCountRes.error) {
+      throw new Error(
+        srcCountRes.error?.message ??
+          socCountRes.error?.message ??
+          "Could not read source registry",
+      );
+    }
+    const [{ invalidateSourcePolicy }, { invalidateSourceRegistry }, { invalidateFeedsCache }] =
+      await Promise.all([
+        import("./source-policy.server"),
+        import("./source-registry.server"),
+        import("./intelligence/ingest.server"),
+      ]);
+    invalidateSourcePolicy();
+    invalidateSourceRegistry();
+    invalidateFeedsCache();
     return {
       sources: srcRes.sources,
       feeds: srcRes.feeds,
@@ -2133,6 +2360,13 @@ export const getSourceMonitor = createServerFn({ method: "GET" })
             error: s.last_error,
             at: s.last_fetched_at,
           })),
+        allSources: inMemorySources.map((s) => ({
+          ...normalizeSourceRow(s),
+          status: s.last_status ?? (s.last_fetched_at ? "ok" : "pending"),
+          items: s.items_found ?? 0,
+          leads: s.leads_contributed ?? 0,
+          at: s.last_fetched_at ?? null,
+        })),
         failing: [],
         topContributors: inMemorySources.map((s) => ({
           domain: s.domain,
@@ -2156,24 +2390,30 @@ export const getSourceMonitor = createServerFn({ method: "GET" })
     }
     const since = new Date(Date.now() - 24 * 3600_000).toISOString();
 
-    // Emerging stories are a live board: drop anything not seen in 24h.
-    await db
-      .from("newsroom_story_clusters")
-      .delete()
-      .lt("last_seen_at", since)
-      .then(
-        () => undefined,
-        () => undefined,
-      );
+    // Emerging stories are a live board: drop anything not seen in 24h (at most hourly).
+    if (
+      !isFirestoreQuotaCooldownActive() &&
+      Date.now() - lastClusterCleanupAt >= CLUSTER_CLEANUP_INTERVAL_MS
+    ) {
+      lastClusterCleanupAt = Date.now();
+      await db
+        .from("newsroom_story_clusters")
+        .delete()
+        .lt("last_seen_at", since)
+        .then(
+          () => undefined,
+          () => undefined,
+        );
+    }
 
     const [sourcesRes, socialRes, runsRes, leadsRes, clustersRes] = await Promise.all([
       db
         .from("newsroom_sources")
         .select(
-          "id, name, domain, tier, kind, enabled, regions, topics, last_fetched_at, last_status, last_error, items_found, leads_contributed, consecutive_failures",
+          "id, name, domain, url, category, official, priority, reliability, tier, kind, enabled, regions, topics, last_fetched_at, last_status, last_error, items_found, leads_contributed, consecutive_failures",
         )
         .order("last_fetched_at", { ascending: false, nullsFirst: false })
-        .limit(3000),
+        .limit(1000),
       db
         .from("newsroom_social_accounts")
         .select(
@@ -2247,27 +2487,46 @@ export const getSourceMonitor = createServerFn({ method: "GET" })
 
     // Why discovery may look "stalled": the engine only scans sources in
     // full_news mode, and only when it is enabled and not emergency-stopped.
-    const settings = await db
+    const settingsRes = await db
       .from("newsroom_settings")
       .select("enabled, emergency_stop, config")
       .eq("id", "default")
       .maybeSingle();
-    const cfgRaw = (settings.data?.config ?? {}) as Record<string, unknown>;
-    const mode = (cfgRaw.autonomous_mode as string) ?? "followups_only";
+    const activeSettings = settingsRes.error
+      ? settingsRes.data
+      : ((await ensureDiscoveryActivatedOnce(
+          db,
+          settingsRes.data as any,
+          settingsRes.error,
+        )) as any);
+    const cfgRaw = (activeSettings?.config ?? {}) as Record<string, unknown>;
+    const mode = (cfgRaw.autonomous_mode as string) ?? "full_news";
     const lastRun = runs[0];
     const lastSkip =
       typeof (lastRun?.stats?.discovery as any)?.skipped === "string"
         ? ((lastRun!.stats.discovery as any).skipped as string)
         : null;
 
+    const sortedSources = [...sources].sort((a, b) => {
+      const enDiff = Number(b.enabled !== false) - Number(a.enabled !== false);
+      if (enDiff !== 0) return enDiff;
+      const offDiff = Number(Boolean(b.official)) - Number(Boolean(a.official));
+      if (offDiff !== 0) return offDiff;
+      const tierDiff = (Number(a.tier) || 2) - (Number(b.tier) || 2);
+      if (tierDiff !== 0) return tierDiff;
+      return String(a.name ?? a.domain ?? "").localeCompare(String(b.name ?? b.domain ?? ""));
+    });
+
     const staleAfter = Date.now() - 6 * 3600_000;
     return {
       engine: {
-        enabled: Boolean(settings.data?.enabled),
-        emergency_stop: Boolean(settings.data?.emergency_stop),
+        enabled: Boolean(activeSettings?.enabled),
+        emergency_stop: Boolean(activeSettings?.emergency_stop),
         mode,
         discovery_active:
-          Boolean(settings.data?.enabled) && !settings.data?.emergency_stop && mode === "full_news",
+          Boolean(activeSettings?.enabled) &&
+          !activeSettings?.emergency_stop &&
+          mode === "full_news",
         last_skip_reason: lastSkip,
         last_run_at: lastRun?.started_at ?? null,
       },
@@ -2276,15 +2535,17 @@ export const getSourceMonitor = createServerFn({ method: "GET" })
 
       pool: {
         sources_total: sources.length,
-        sources_enabled: sources.filter((s) => s.enabled).length,
-        never_scanned: sources.filter((s) => s.enabled && !s.last_fetched_at).length,
+        sources_enabled: sources.filter((s) => s.enabled !== false).length,
+        never_scanned: sources.filter((s) => s.enabled !== false && !s.last_fetched_at).length,
         stale: sources.filter(
-          (s) => s.enabled && s.last_fetched_at && Date.parse(s.last_fetched_at) < staleAfter,
+          (s) =>
+            s.enabled !== false && s.last_fetched_at && Date.parse(s.last_fetched_at) < staleAfter,
         ).length,
-        failing: sources.filter((s) => s.enabled && s.last_status === "error").length,
+        failing: sources.filter((s) => s.enabled !== false && s.last_status === "error").length,
         social_total: social.length,
-        social_enabled: social.filter((a) => a.enabled).length,
-        social_never_checked: social.filter((a) => a.enabled && !a.last_checked_at).length,
+        social_enabled: social.filter((a) => a.enabled !== false).length,
+        social_never_checked: social.filter((a) => a.enabled !== false && !a.last_checked_at)
+          .length,
       },
       recentlyScanned: sources
         .filter((s) => s.last_fetched_at)
@@ -2300,6 +2561,13 @@ export const getSourceMonitor = createServerFn({ method: "GET" })
           error: s.last_error,
           at: s.last_fetched_at,
         })),
+      allSources: sortedSources.map((s) => ({
+        ...normalizeSourceRow(s),
+        status: s.last_status ?? (s.last_fetched_at ? "ok" : "pending"),
+        items: s.items_found ?? 0,
+        leads: leadsByDomain.get(s.domain) ?? 0,
+        at: s.last_fetched_at ?? null,
+      })),
       failing: sources
         .filter((s) => s.enabled && s.last_status === "error")
         .slice(0, 20)

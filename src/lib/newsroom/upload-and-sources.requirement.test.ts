@@ -245,4 +245,39 @@ describe("Credible official, political & news source seed registries", () => {
       vi.restoreAllMocks();
     }
   });
+
+  it("turns source discovery on by default and honors limits up to 1000 for source listings", async () => {
+    const { DEFAULT_CONFIG, mergeConfig } = await import("@/lib/newsroom/config");
+    expect(DEFAULT_CONFIG.autonomous_mode).toBe("full_news");
+    expect(mergeConfig({}).autonomous_mode).toBe("full_news");
+
+    const originalFetch = globalThis.fetch;
+    const bodies: Array<Record<string, unknown>> = [];
+
+    try {
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes(":runQuery") && init?.body) {
+          bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        }
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as typeof fetch;
+
+      const db = createFirestoreDbClient({
+        idToken: "id-tok-xyz",
+        userId: "user-1",
+        email: "mwenendo360@gmail.com",
+      });
+
+      await db.from("newsroom_sources").select("id, name, domain").order("tier").limit(1000);
+      const queryPayload = bodies[0]?.structuredQuery as Record<string, unknown> | undefined;
+      expect(queryPayload?.limit).toBe(1000);
+    } finally {
+      globalThis.fetch = originalFetch;
+      vi.restoreAllMocks();
+    }
+  });
 });

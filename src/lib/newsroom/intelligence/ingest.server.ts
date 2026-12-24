@@ -5,7 +5,7 @@
 // timed and its outcome written back to the feed's health record so the
 // Source Monitor can show exactly what each channel is doing.
 
-import { firestoreAdmin } from "@/lib/firebase/db.server";
+import { firestoreAdmin, isFirestoreQuotaCooldownActive } from "@/lib/firebase/db.server";
 import { parseRss, type FeedItem } from "../ai.server";
 import { SEED_SOURCES, type SeedSource } from "./registry.seed";
 
@@ -329,59 +329,136 @@ export function fallbackSeedFeeds(): { feeds: FeedRow[]; sources: Map<string, So
   return { feeds, sources };
 }
 
-export async function loadFeeds(): Promise<{ feeds: FeedRow[]; sources: Map<string, SourceRow> }> {
-  try {
-    const [feedRes, srcRes] = await Promise.all([
-      firestoreAdmin
-        .from("newsroom_source_feeds")
-        .select(
-          "id, source_id, label, url, kind, enabled, topics, regions, update_frequency_minutes, last_fetched_at, consecutive_failures",
-        )
-        .eq("enabled", true)
-        .order("last_fetched_at", { ascending: true, nullsFirst: true })
-        .limit(500),
-      firestoreAdmin
-        .from("newsroom_sources")
-        .select(
-          "id, name, domain, country, regions, topics, category, reliability, priority, official, tier, enabled, language",
-        )
-        .eq("enabled", true)
-        .limit(2000),
-    ]);
-    if (!feedRes.error && !srcRes.error && (feedRes.data?.length ?? 0) > 0) {
-      const sources = new Map<string, SourceRow>();
-      for (const s of (srcRes.data ?? []) as unknown as SourceRow[])
-        sources.set(s.id, { ...s, region: s.regions?.[0] ?? null });
-      const feeds = ((feedRes.data ?? []) as unknown as FeedRow[]).filter(
-        (f) => !f.source_id || sources.has(f.source_id),
-      );
-      if (feeds.length > 0) {
-        return { feeds, sources };
-      }
-    }
-  } catch {
-    // Return fallback seed registry below
-  }
-  return fallbackSeedFeeds();
+const FEEDS_CACHE_TTL_MS = 30 * 60_000;
+const FEED_HEALTH_WRITE_INTERVAL_MS = 30 * 60_000;
+const SOURCE_HEALTH_WRITE_INTERVAL_MS = 60 * 60_000;
+const MISSING_SEED_CHECK_TTL_MS = 6 * 60 * 60_000;
+
+let cachedFeeds: {
+  at: number;
+  data: { feeds: FeedRow[]; sources: Map<string, SourceRow> };
+} | null = null;
+let inflightFeeds: Promise<{ feeds: FeedRow[]; sources: Map<string, SourceRow> }> | null = null;
+let lastMissingSeedCheckAt = 0;
+
+const lastFeedHealthWriteAt = new Map<string, number>();
+const lastFeedStatus = new Map<string, FetchOutcome["status"]>();
+const lastSourceHealthWriteAt = new Map<string, number>();
+
+/** Drop cached feeds/sources so admin toggles take effect immediately. */
+export function invalidateFeedsCache(): void {
+  cachedFeeds = null;
 }
 
-/** Persist per-feed and per-source health after a sweep. */
+export async function loadFeeds(
+  force = false,
+): Promise<{ feeds: FeedRow[]; sources: Map<string, SourceRow> }> {
+  if (!force && cachedFeeds && Date.now() - cachedFeeds.at < FEEDS_CACHE_TTL_MS) {
+    return cachedFeeds.data;
+  }
+  if (isFirestoreQuotaCooldownActive()) {
+    return cachedFeeds?.data ?? fallbackSeedFeeds();
+  }
+  if (!inflightFeeds) {
+    inflightFeeds = (async () => {
+      try {
+        const [feedRes, srcRes] = await Promise.all([
+          firestoreAdmin
+            .from("newsroom_source_feeds")
+            .select(
+              "id, source_id, label, url, kind, enabled, topics, regions, update_frequency_minutes, last_fetched_at, consecutive_failures",
+            )
+            .eq("enabled", true)
+            .order("last_fetched_at", { ascending: true, nullsFirst: true })
+            .limit(500),
+          firestoreAdmin
+            .from("newsroom_sources")
+            .select(
+              "id, name, domain, country, regions, topics, category, reliability, priority, official, tier, enabled, language",
+            )
+            .eq("enabled", true)
+            .limit(2000),
+        ]);
+        if (!feedRes.error && !srcRes.error && (feedRes.data?.length ?? 0) > 0) {
+          const sources = new Map<string, SourceRow>();
+          for (const s of (srcRes.data ?? []) as unknown as SourceRow[])
+            sources.set(s.id, { ...s, region: s.regions?.[0] ?? null });
+          const feeds = ((feedRes.data ?? []) as unknown as FeedRow[]).filter(
+            (f) => !f.source_id || sources.has(f.source_id),
+          );
+          if (feeds.length > 0) {
+            const snapshot = { feeds, sources };
+            cachedFeeds = { at: Date.now(), data: snapshot };
+            return snapshot;
+          }
+        }
+      } catch {
+        // Fall through to cached or fallback seed registry below
+      }
+      return cachedFeeds?.data ?? fallbackSeedFeeds();
+    })().finally(() => {
+      inflightFeeds = null;
+    });
+  }
+  return inflightFeeds;
+}
+
+/** Persist per-feed and per-source health after a sweep (throttled for healthy unchanged feeds). */
 export async function recordHealth(
   outcomes: FetchOutcome[],
   duplicateRates: Map<string, number>,
 ): Promise<void> {
+  if (isFirestoreQuotaCooldownActive() || !outcomes.length) return;
   try {
-    const now = new Date().toISOString();
-    const bySource = new Map<string, { attempts: number; failures: number; ms: number }>();
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const bySource = new Map<
+      string,
+      { attempts: number; failures: number; ms: number; hasFailure: boolean }
+    >();
+
+    // Update cached last_fetched_at in-memory so scheduling stays accurate even when DB writes are throttled.
+    const cachedFeedById = new Map((cachedFeeds?.data.feeds ?? []).map((f) => [f.id, f]));
 
     await Promise.all(
       outcomes.map(async (o) => {
         const failed = o.status === "error";
+        const prevFeed = cachedFeedById.get(o.feedId);
+        if (prevFeed) {
+          prevFeed.last_fetched_at = now;
+          if (!failed) prevFeed.consecutive_failures = 0;
+        }
+
+        if (o.sourceId) {
+          const agg = bySource.get(o.sourceId) ?? {
+            attempts: 0,
+            failures: 0,
+            ms: 0,
+            hasFailure: false,
+          };
+          agg.attempts += 1;
+          agg.failures += failed ? 1 : 0;
+          agg.ms += o.responseMs;
+          agg.hasFailure = agg.hasFailure || failed;
+          bySource.set(o.sourceId, agg);
+        }
+
+        const prevStatus = lastFeedStatus.get(o.feedId);
+        const lastWrite = lastFeedHealthWriteAt.get(o.feedId) ?? 0;
+        const unchangedHealthy =
+          !failed && prevStatus === o.status && nowMs - lastWrite < FEED_HEALTH_WRITE_INTERVAL_MS;
+        if (unchangedHealthy) return;
+        if (isFirestoreQuotaCooldownActive()) return;
+
+        lastFeedStatus.set(o.feedId, o.status);
+        lastFeedHealthWriteAt.set(o.feedId, nowMs);
+
         const { data: cur } = await firestoreAdmin
           .from("newsroom_source_feeds")
           .select("items_total, consecutive_failures, parse_errors, auth_failures")
           .eq("id", o.feedId)
           .maybeSingle();
+        if (isFirestoreQuotaCooldownActive()) return;
         await firestoreAdmin
           .from("newsroom_source_feeds")
           .update({
@@ -399,24 +476,25 @@ export async function recordHealth(
             consecutive_failures: failed ? (cur?.consecutive_failures ?? 0) + 1 : 0,
           })
           .eq("id", o.feedId);
-
-        if (o.sourceId) {
-          const agg = bySource.get(o.sourceId) ?? { attempts: 0, failures: 0, ms: 0 };
-          agg.attempts += 1;
-          agg.failures += failed ? 1 : 0;
-          agg.ms += o.responseMs;
-          bySource.set(o.sourceId, agg);
-        }
       }),
     );
 
+    if (isFirestoreQuotaCooldownActive()) return;
+
     await Promise.all(
       Array.from(bySource.entries()).map(async ([sourceId, agg]) => {
+        const lastWrite = lastSourceHealthWriteAt.get(sourceId) ?? 0;
+        if (!agg.hasFailure && nowMs - lastWrite < SOURCE_HEALTH_WRITE_INTERVAL_MS) return;
+        if (isFirestoreQuotaCooldownActive()) return;
+
+        lastSourceHealthWriteAt.set(sourceId, nowMs);
+
         const { data: cur } = await firestoreAdmin
           .from("newsroom_sources")
           .select("fetch_attempts, fetch_failures, priority")
           .eq("id", sourceId)
           .maybeSingle();
+        if (isFirestoreQuotaCooldownActive()) return;
         const attempts = (cur?.fetch_attempts ?? 0) + agg.attempts;
         const failures = (cur?.fetch_failures ?? 0) + agg.failures;
         const errorRate = attempts ? Number((failures / attempts).toFixed(3)) : 0;
@@ -461,7 +539,7 @@ export function healthBand(f: {
 
 // ── Registry bootstrap ─────────────────────────────────────────────────────
 
-export const REGISTRY_SEED_VERSION = "2026-12-v2";
+export const REGISTRY_SEED_VERSION = "2026-12-v3";
 
 function sourceDocId(domain: string): string {
   return `src_${domain
@@ -502,8 +580,15 @@ async function runConcurrent<T>(
  * switched off. One read per tick.
  */
 export async function ensureMissingSeedSources(): Promise<number> {
+  if (isFirestoreQuotaCooldownActive()) return 0;
+  if (Date.now() - lastMissingSeedCheckAt < MISSING_SEED_CHECK_TTL_MS) return 0;
   try {
-    const { data } = await firestoreAdmin.from("newsroom_sources").select("domain").limit(2000);
+    const { data, error } = await firestoreAdmin
+      .from("newsroom_sources")
+      .select("domain")
+      .limit(2000);
+    if (error) return 0;
+    lastMissingSeedCheckAt = Date.now();
     const known = new Set(((data ?? []) as Array<{ domain: string | null }>).map((r) => r.domain));
     const missing = SEED_SOURCES.filter((s) => !known.has(s.domain));
     if (!missing.length) return 0;
@@ -513,15 +598,30 @@ export async function ensureMissingSeedSources(): Promise<number> {
   }
 }
 
+function isQuotaErr(err: { message?: string; code?: string } | null | undefined): boolean {
+  if (!err) return false;
+  return (
+    err.code === "429" || /429|RESOURCE_EXHAUSTED|Quota exceeded/i.test(String(err.message ?? ""))
+  );
+}
+
 /** Idempotently install the seed registry. Existing rows are enriched, never overwritten on enabled state. */
 export async function ensureRegistrySeeded(
   list: SeedSource[] = SEED_SOURCES,
 ): Promise<{ sources: number; feeds: number }> {
   try {
-    const [{ data: existingSources }, { data: existingFeeds }] = await Promise.all([
-      firestoreAdmin.from("newsroom_sources").select("id, domain").limit(2000),
-      firestoreAdmin.from("newsroom_source_feeds").select("id, url").limit(2000),
-    ]);
+    const [{ data: existingSources, error: srcErr }, { data: existingFeeds, error: feedErr }] =
+      await Promise.all([
+        firestoreAdmin.from("newsroom_sources").select("id, domain").limit(2000),
+        firestoreAdmin.from("newsroom_source_feeds").select("id, url").limit(2000),
+      ]);
+
+    // Never treat a failed read (e.g. 429 quota exhaustion) as an empty registry.
+    if (srcErr || feedErr) {
+      const msg = srcErr?.message ?? feedErr?.message ?? "unknown read error";
+      console.warn("[intel] ensureRegistrySeeded skipped due to read error:", msg);
+      return { sources: 0, feeds: 0 };
+    }
 
     const sourceIdByDomain = new Map<string, string>();
     for (const row of (existingSources ?? []) as Array<{ id?: string; domain?: string | null }>) {
@@ -534,8 +634,10 @@ export async function ensureRegistrySeeded(
     let sources = 0;
     let feeds = 0;
     let loggedError = false;
+    let quotaHit = false;
 
     await runConcurrent(list, 8, async (seed) => {
+      if (quotaHit) return;
       const existingId = sourceIdByDomain.get(seed.domain);
       const docId = existingId ?? sourceDocId(seed.domain);
       const payload = {
@@ -559,9 +661,13 @@ export async function ensureRegistrySeeded(
           .from("newsroom_sources")
           .update(payload)
           .eq("id", existingId);
-        if (error && !loggedError) {
-          loggedError = true;
-          console.error("[intel] source update failed:", seed.domain, error.message);
+        if (error) {
+          if (isQuotaErr(error)) quotaHit = true;
+          if (!loggedError) {
+            loggedError = true;
+            console.error("[intel] source update failed:", seed.domain, error.message);
+          }
+          if (quotaHit) return;
         }
       } else {
         const { error } = await firestoreAdmin
@@ -570,13 +676,18 @@ export async function ensureRegistrySeeded(
         if (!error) {
           sources += 1;
           sourceIdByDomain.set(seed.domain, docId);
-        } else if (!loggedError) {
-          loggedError = true;
-          console.error("[intel] source upsert failed:", seed.domain, error.message);
+        } else {
+          if (isQuotaErr(error)) quotaHit = true;
+          if (!loggedError) {
+            loggedError = true;
+            console.error("[intel] source upsert failed:", seed.domain, error.message);
+          }
+          if (quotaHit) return;
         }
       }
 
       for (let i = 0; i < seed.feeds.length; i += 1) {
+        if (quotaHit) return;
         const f = seed.feeds[i]!;
         if (knownFeedUrls.has(f.url)) continue;
         knownFeedUrls.add(f.url);
@@ -596,13 +707,18 @@ export async function ensureRegistrySeeded(
         );
         if (!fErr) {
           feeds += 1;
-        } else if (!loggedError) {
-          loggedError = true;
-          console.error("[intel] feed upsert failed:", f.url, fErr.message);
+        } else {
+          if (isQuotaErr(fErr)) quotaHit = true;
+          if (!loggedError) {
+            loggedError = true;
+            console.error("[intel] feed upsert failed:", f.url, fErr.message);
+          }
+          if (quotaHit) return;
         }
       }
     });
 
+    if (sources > 0 || feeds > 0) invalidateFeedsCache();
     return { sources, feeds };
   } catch (e) {
     console.error("[intel] ensureRegistrySeeded failed:", e instanceof Error ? e.message : e);

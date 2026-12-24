@@ -141,8 +141,16 @@ const QUOTA_COOLDOWN_MS = 90_000;
 const PUBLIC_TTL_MS = 120_000;
 const PUBLIC_ARTICLES_TTL_MS = 60_000;
 const DEFAULT_TTL_MS = 15_000;
+const SOURCE_REGISTRY_TTL_MS = 30 * 60_000;
+const SOURCE_REGISTRY_STALE_MAX_AGE_MS = 24 * 60 * 60_000;
 const STALE_BACKUP_MAX_AGE_MS = 30 * 60_000;
 const MAX_CACHE_ENTRIES = 250;
+
+const SOURCE_REGISTRY_COLLECTIONS = new Set([
+  "newsroom_sources",
+  "newsroom_source_feeds",
+  "newsroom_social_accounts",
+]);
 
 const SEMI_STATIC_COLLECTIONS = new Set([
   "billionaire_index",
@@ -159,6 +167,9 @@ const SEMI_STATIC_COLLECTIONS = new Set([
   "newsroom_data_cards",
   "user_roles",
   "credit_packages",
+  "newsroom_sources",
+  "newsroom_source_feeds",
+  "newsroom_social_accounts",
 ]);
 
 type DbError = { message: string; code?: string };
@@ -206,11 +217,14 @@ function scopeForToken(idToken?: string | null, ownerId?: string | null): string
 }
 
 function ttlForCollection(collection: string, hasAuth: boolean): number {
+  if (SOURCE_REGISTRY_COLLECTIONS.has(collection)) {
+    return SOURCE_REGISTRY_TTL_MS;
+  }
   if (collection === "articles") {
     return hasAuth ? DEFAULT_TTL_MS : PUBLIC_ARTICLES_TTL_MS;
   }
   if (SEMI_STATIC_COLLECTIONS.has(collection)) {
-    return hasAuth ? 30_000 : PUBLIC_TTL_MS;
+    return hasAuth ? 120_000 : PUBLIC_TTL_MS;
   }
   return DEFAULT_TTL_MS;
 }
@@ -248,7 +262,10 @@ export function invalidateArticlesCache(): void {
 function getStaleBackupDocs(key: string): FirestoreDocument[] | null {
   const entry = STALE_BACKUP_CACHE.get(key);
   if (!entry) return null;
-  if (Date.now() - entry.fetchedAt > STALE_BACKUP_MAX_AGE_MS) {
+  const maxAge = SOURCE_REGISTRY_COLLECTIONS.has(entry.collection)
+    ? SOURCE_REGISTRY_STALE_MAX_AGE_MS
+    : STALE_BACKUP_MAX_AGE_MS;
+  if (Date.now() - entry.fetchedAt > maxAge) {
     STALE_BACKUP_CACHE.delete(key);
     return null;
   }
@@ -268,7 +285,7 @@ async function fetchCollectionDocs(
   where?: Record<string, unknown>,
   opts?: { cacheScope?: string; skipCache?: boolean },
 ): Promise<{ docs: FirestoreDocument[]; error: DbError | null }> {
-  const limit = Math.min(500, Math.max(1, pageSize));
+  const limit = Math.min(1000, Math.max(1, pageSize));
   const scope = opts?.cacheScope ?? scopeForToken(idToken);
   const cacheKey = `${collection}|${scope}|${limit}|${where ? JSON.stringify(where) : "all"}`;
   const now = Date.now();
@@ -477,7 +494,13 @@ async function upsertDocRest(
   docId: string,
   fields: Record<string, unknown>,
   idToken?: string | null,
-): Promise<{ doc: FirestoreDocument | null; error: { message: string } | null }> {
+): Promise<{ doc: FirestoreDocument | null; error: DbError | null }> {
+  if (isFirestoreQuotaCooldownActive()) {
+    return {
+      doc: null,
+      error: { message: "Firestore quota cooldown active (429)", code: "429" },
+    };
+  }
   const fsFields: Record<string, FirestoreValue> = {};
   for (const [k, v] of Object.entries(fields)) {
     if (v !== undefined && k !== "id") {
@@ -495,6 +518,16 @@ async function upsertDocRest(
   );
   if (!res.ok) {
     const txt = await res.text().catch(() => "");
+    if (isQuotaExhaustedResponse(res.status, txt)) {
+      triggerQuotaCooldown();
+      return {
+        doc: null,
+        error: {
+          message: `Firestore write failed (429): ${txt.slice(0, 200)}`,
+          code: "429",
+        },
+      };
+    }
     return {
       doc: null,
       error: { message: `Firestore write failed (${res.status}): ${txt.slice(0, 200)}` },
@@ -508,7 +541,13 @@ async function patchDocRest(
   docId: string,
   fields: Record<string, unknown>,
   idToken?: string | null,
-): Promise<{ doc: FirestoreDocument | null; error: { message: string } | null }> {
+): Promise<{ doc: FirestoreDocument | null; error: DbError | null }> {
+  if (isFirestoreQuotaCooldownActive()) {
+    return {
+      doc: null,
+      error: { message: "Firestore quota cooldown active (429)", code: "429" },
+    };
+  }
   const fsFields: Record<string, FirestoreValue> = {};
   const maskParams = new URLSearchParams();
   for (const [k, v] of Object.entries(fields)) {
@@ -528,9 +567,22 @@ async function patchDocRest(
   );
   if (!res.ok) {
     const txt = await res.text().catch(() => "");
+    if (isQuotaExhaustedResponse(res.status, txt)) {
+      triggerQuotaCooldown();
+      return {
+        doc: null,
+        error: {
+          message: `Firestore update failed (429): ${txt.slice(0, 200)}`,
+          code: "429",
+        },
+      };
+    }
     return {
       doc: null,
-      error: { message: `Firestore update failed (${res.status}): ${txt.slice(0, 200)}` },
+      error: {
+        message: `Firestore update failed (${res.status}): ${txt.slice(0, 200)}`,
+        ...(res.status === 404 ? { code: "NOT_FOUND" } : {}),
+      },
     };
   }
   return { doc: (await res.json()) as FirestoreDocument, error: null };
@@ -540,7 +592,12 @@ async function deleteDocRest(
   collection: string,
   docId: string,
   idToken?: string | null,
-): Promise<{ error: { message: string } | null }> {
+): Promise<{ error: DbError | null }> {
+  if (isFirestoreQuotaCooldownActive()) {
+    return {
+      error: { message: "Firestore quota cooldown active (429)", code: "429" },
+    };
+  }
   const res = await fetch(
     `${FIRESTORE_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`,
     {
@@ -552,6 +609,15 @@ async function deleteDocRest(
   if (res.status === 404) return { error: null };
   if (!res.ok) {
     const txt = await res.text().catch(() => "");
+    if (isQuotaExhaustedResponse(res.status, txt)) {
+      triggerQuotaCooldown();
+      return {
+        error: {
+          message: `Firestore delete failed (429): ${txt.slice(0, 200)}`,
+          code: "429",
+        },
+      };
+    }
     return { error: { message: `Firestore delete failed (${res.status}): ${txt.slice(0, 200)}` } };
   }
   return { error: null };
@@ -736,6 +802,7 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
   private countExact = false;
   private headOnly = false;
   private filters: FilterFn[] = [];
+  private eqIdFilter: string | null = null;
   private orders: Array<{ field: string; ascending: boolean; nullsFirst?: boolean }> = [];
   private limitVal: number | null = null;
   private rangeVal: [number, number] | null = null;
@@ -783,6 +850,9 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
   }
 
   eq(field: string, value: unknown) {
+    if (field === "id" && typeof value === "string" && value.trim()) {
+      this.eqIdFilter = this.eqIdFilter === null ? value : this.eqIdFilter === value ? value : "";
+    }
     this.filters.push((row) => resolveFieldValue(row, field) === value);
     return this;
   }
@@ -914,11 +984,13 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
       !this.countExact;
     const requestedPageSize = canPushLimit
       ? this.limitVal !== null
-        ? Math.min(500, Math.max(1, this.limitVal))
+        ? Math.min(1000, Math.max(1, this.limitVal))
         : this.singleMode !== "none"
           ? 1
-          : 300
-      : 300;
+          : 500
+      : this.limitVal !== null
+        ? Math.min(1000, Math.max(300, this.limitVal))
+        : 500;
 
     if (this.table === "news_posts" && !this.idToken) {
       docs = await queryPublishedArticles(canPushLimit ? requestedPageSize : 500);
@@ -1286,14 +1358,42 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
     }
 
     if (this.mode === "update") {
-      const { rows, error } = await this.loadRows({ skipCache: true });
-      if (error) return { data: null, error };
-      const targets = rows.filter((r) => this.filters.every((fn) => fn(r)));
       const patch = {
         ...(this.payload as Record<string, unknown>),
         updated_at: new Date().toISOString(),
       };
       if (this.table === "news_posts") patch["updated_at_ts"] = patch["updated_at"];
+
+      if (this.filters.length === 1 && this.eqIdFilter && this.table !== "news_posts") {
+        const { doc, error: pErr } = await patchDocRest(
+          this.collection,
+          this.eqIdFilter,
+          patch,
+          this.idToken,
+        );
+        if (pErr) {
+          if (pErr.code === "NOT_FOUND") {
+            return this.singleMode === "single"
+              ? { data: null, error: pErr }
+              : this.singleMode === "maybeSingle"
+                ? { data: null, error: null }
+                : { data: [], error: null };
+          }
+          return { data: null, error: pErr };
+        }
+        invalidateCollectionCache(this.collection);
+        const updatedRow = doc?.name
+          ? docToRow(doc, this.table)
+          : { id: this.eqIdFilter, ...patch };
+        if (this.singleMode === "single" || this.singleMode === "maybeSingle") {
+          return { data: updatedRow, error: null };
+        }
+        return { data: [updatedRow], error: null };
+      }
+
+      const { rows, error } = await this.loadRows({ skipCache: true });
+      if (error) return { data: null, error };
+      const targets = rows.filter((r) => this.filters.every((fn) => fn(r)));
       const updated: Record<string, unknown>[] = [];
       for (const target of targets) {
         const { doc, error: pErr } = await patchDocRest(
@@ -1313,6 +1413,13 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
     }
 
     if (this.mode === "delete") {
+      if (this.filters.length === 1 && this.eqIdFilter) {
+        const { error: dErr } = await deleteDocRest(this.collection, this.eqIdFilter, this.idToken);
+        if (dErr) return { data: null, error: dErr };
+        invalidateCollectionCache(this.collection);
+        return { data: [{ id: this.eqIdFilter }], error: null };
+      }
+
       const { rows, error } = await this.loadRows({ skipCache: true });
       if (error) return { data: null, error };
       const targets = rows.filter((r) => this.filters.every((fn) => fn(r)));

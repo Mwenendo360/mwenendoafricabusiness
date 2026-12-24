@@ -8,7 +8,7 @@
 // It is deliberately NOT a post-rewriter: a social post only ever becomes a
 // *lead*. Research, corroboration, fact-check and scoring still run as usual.
 
-import { firestoreAdmin } from "@/lib/firebase/db.server";
+import { firestoreAdmin, isFirestoreQuotaCooldownActive } from "@/lib/firebase/db.server";
 import {
   aiJsonOptional,
   backgroundTriageAi,
@@ -94,10 +94,17 @@ export async function ensureSocialAccountsSeeded(
   list: SeedSocialAccount[] = SEED_SOCIAL_ACCOUNTS,
 ): Promise<{ socialAccounts: number }> {
   try {
-    const { data: existing } = await firestoreAdmin
+    const { data: existing, error: readErr } = await firestoreAdmin
       .from("newsroom_social_accounts")
       .select("id, platform, handle")
       .limit(2000);
+    if (readErr) {
+      console.warn(
+        "[social] ensureSocialAccountsSeeded skipped due to read error:",
+        readErr.message,
+      );
+      return { socialAccounts: 0 };
+    }
     const known = new Set(
       ((existing ?? []) as Array<{ platform?: string | null; handle?: string | null }>).map(
         (r) =>
@@ -114,9 +121,11 @@ export async function ensureSocialAccountsSeeded(
     let inserted = 0;
     let cursor = 0;
     let loggedError = false;
+    let quotaHit = false;
     await Promise.all(
       Array.from({ length: Math.min(8, missing.length) }, async () => {
         for (;;) {
+          if (quotaHit) return;
           const i = cursor++;
           if (i >= missing.length) return;
           const a = missing[i]!;
@@ -142,9 +151,18 @@ export async function ensureSocialAccountsSeeded(
           );
           if (!error) {
             inserted += 1;
-          } else if (!loggedError) {
-            loggedError = true;
-            console.error("[social] account upsert failed:", a.handle, error.message);
+          } else {
+            if (
+              error.code === "429" ||
+              /429|RESOURCE_EXHAUSTED|Quota exceeded/i.test(String(error.message ?? ""))
+            ) {
+              quotaHit = true;
+            }
+            if (!loggedError) {
+              loggedError = true;
+              console.error("[social] account upsert failed:", a.handle, error.message);
+            }
+            if (quotaHit) return;
           }
         }
       }),
@@ -159,8 +177,18 @@ export async function ensureSocialAccountsSeeded(
   }
 }
 
+const MISSING_SOCIAL_CHECK_TTL_MS = 6 * 60 * 60_000;
+const SOCIAL_CHECK_WRITE_INTERVAL_MS = 60 * 60_000;
+let lastMissingSocialCheckAt = 0;
+const lastSocialCheckWriteAt = new Map<string, number>();
+const lastSocialStatus = new Map<string, string>();
+
 export async function ensureMissingSocialAccounts(): Promise<number> {
-  return (await ensureSocialAccountsSeeded()).socialAccounts;
+  if (isFirestoreQuotaCooldownActive()) return 0;
+  if (Date.now() - lastMissingSocialCheckAt < MISSING_SOCIAL_CHECK_TTL_MS) return 0;
+  const count = (await ensureSocialAccountsSeeded()).socialAccounts;
+  if (!isFirestoreQuotaCooldownActive()) lastMissingSocialCheckAt = Date.now();
+  return count;
 }
 
 type Candidate = {
@@ -242,19 +270,35 @@ export async function discoverSocialLeads(cfg: NewsroomConfig, maxAccounts?: num
     ),
   );
 
-  const checkedAt = new Date().toISOString();
-  await Promise.all(
-    accounts.map((a) =>
-      firestoreAdmin
-        .from("newsroom_social_accounts")
-        .update({
-          last_checked_at: checkedAt,
-          last_status: (perAccount.get(a.id) ?? 0) > 0 ? "ok" : "empty",
-          items_found: perAccount.get(a.id) ?? 0,
-        } as never)
-        .eq("id", a.id),
-    ),
-  );
+  if (!isFirestoreQuotaCooldownActive()) {
+    const checkedMs = Date.now();
+    const checkedAt = new Date(checkedMs).toISOString();
+    const accountsToUpdate = accounts.filter((a) => {
+      const found = perAccount.get(a.id) ?? 0;
+      const status = found > 0 ? "ok" : "empty";
+      if (found > 0) return true;
+      const prevStatus = lastSocialStatus.get(a.id);
+      const lastWrite = lastSocialCheckWriteAt.get(a.id) ?? 0;
+      return prevStatus !== status || checkedMs - lastWrite >= SOCIAL_CHECK_WRITE_INTERVAL_MS;
+    });
+    await Promise.all(
+      accountsToUpdate.map((a) => {
+        if (isFirestoreQuotaCooldownActive()) return Promise.resolve();
+        const found = perAccount.get(a.id) ?? 0;
+        const status = found > 0 ? "ok" : "empty";
+        lastSocialStatus.set(a.id, status);
+        lastSocialCheckWriteAt.set(a.id, checkedMs);
+        return firestoreAdmin
+          .from("newsroom_social_accounts")
+          .update({
+            last_checked_at: checkedAt,
+            last_status: status,
+            items_found: found,
+          } as never)
+          .eq("id", a.id);
+      }),
+    );
+  }
 
   if (!candidates.length)
     return { accounts: accounts.length, candidates: 0, shortlisted: 0, duplicates: 0 };

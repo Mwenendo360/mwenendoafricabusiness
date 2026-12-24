@@ -1,11 +1,6 @@
 // Secondary outlets the desk has ruled out as feed sources. Browser-safe.
 // Items from these domains never enter discovery or intelligence intake.
-export const BANNED_FEED_DOMAINS = [
-  "the-star.co.ke",
-  "tuko.co.ke",
-  "kenyans.co.ke",
-  "standardmedia.co.ke",
-] as const;
+export const BANNED_FEED_DOMAINS = ["kenyans.co.ke"] as const;
 
 export function isBannedFeedUrl(url: string | null | undefined): boolean {
   if (!url) return false;

@@ -48,10 +48,21 @@ function platformHost(platform: string): string {
   }
 }
 
-export async function loadSourceRegistry(): Promise<{
+type SourceRegistrySnapshot = {
   publishers: RegistryPublisher[];
   social: RegistrySocial[];
-}> {
+};
+
+const SOURCE_REGISTRY_TTL_MS = 30 * 60_000;
+let cachedRegistry: { at: number; data: SourceRegistrySnapshot } | null = null;
+let inflightRegistry: Promise<SourceRegistrySnapshot> | null = null;
+
+/** Drop the cached source registry so admin edits take effect immediately. */
+export function invalidateSourceRegistry(): void {
+  cachedRegistry = null;
+}
+
+async function fetchSourceRegistry(): Promise<SourceRegistrySnapshot> {
   const [pubRes, socRes] = await Promise.all([
     firestoreAdmin
       .from("newsroom_sources")
@@ -66,6 +77,10 @@ export async function loadSourceRegistry(): Promise<{
       .order("tier", { ascending: true })
       .limit(200),
   ]);
+
+  if ((pubRes.error || socRes.error) && cachedRegistry) {
+    return cachedRegistry.data;
+  }
 
   const publishers: RegistryPublisher[] = [];
   const seen = new Set<string>();
@@ -103,5 +118,21 @@ export async function loadSourceRegistry(): Promise<{
     });
   }
 
-  return { publishers, social };
+  const snapshot = { publishers, social };
+  if (!pubRes.error && !socRes.error) {
+    cachedRegistry = { at: Date.now(), data: snapshot };
+  }
+  return snapshot;
+}
+
+export async function loadSourceRegistry(force = false): Promise<SourceRegistrySnapshot> {
+  if (!force && cachedRegistry && Date.now() - cachedRegistry.at < SOURCE_REGISTRY_TTL_MS) {
+    return cachedRegistry.data;
+  }
+  if (!inflightRegistry) {
+    inflightRegistry = fetchSourceRegistry().finally(() => {
+      inflightRegistry = null;
+    });
+  }
+  return inflightRegistry;
 }

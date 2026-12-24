@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Loader2, Plus, Radar, RefreshCw, Trash2 } from "lucide-react";
+import { Loader2, Plus, Radar, RefreshCw, Search, Trash2 } from "lucide-react";
 import {
   getNewsroomOverview,
   upsertSocialAccount,
@@ -77,8 +77,24 @@ export function SocialAccountsPanel() {
       return res;
     },
   });
-  const accounts = ((q.data as { socialAccounts?: SocialRow[] } | undefined)?.socialAccounts ??
-    []) as SocialRow[];
+  const accounts = useMemo(
+    () =>
+      ((q.data as { socialAccounts?: SocialRow[] } | undefined)?.socialAccounts ??
+        []) as SocialRow[],
+    [q.data],
+  );
+  const [accountQuery, setAccountQuery] = useState("");
+  const filteredAccounts = useMemo(() => {
+    const query = accountQuery.trim().toLowerCase();
+    if (!query) return accounts;
+    return accounts.filter((a) => {
+      const topics = Array.isArray(a.topics) ? a.topics.join(" ") : "";
+      const regions = Array.isArray(a.regions) ? a.regions.join(" ") : "";
+      return `${a.display_name ?? ""} ${a.handle ?? ""} ${a.platform ?? ""} ${a.account_type ?? ""} ${topics} ${regions}`
+        .toLowerCase()
+        .includes(query);
+    });
+  }, [accounts, accountQuery]);
 
   // Refresh both the account list and every downstream discovery surface
   // (Social pulse, headline fetcher, source monitor) so the Desk stays in sync.
@@ -135,12 +151,12 @@ export function SocialAccountsPanel() {
     handle: a.handle,
     display_name: a.display_name,
     account_type: a.account_type,
-    tier: a.tier,
-    priority: a.priority,
-    verified: a.verified,
-    topics: a.topics,
-    regions: a.regions,
-    enabled: a.enabled,
+    tier: Number(a.tier) || 2,
+    priority: Number(a.priority) || 3,
+    verified: Boolean(a.verified),
+    topics: Array.isArray(a.topics) ? a.topics : [],
+    regions: Array.isArray(a.regions) ? a.regions : [],
+    enabled: a.enabled !== false,
     ...patch,
   });
 
@@ -286,61 +302,83 @@ export function SocialAccountsPanel() {
       </div>
 
       <div className="max-h-[60vh] overflow-y-auto rounded-2xl border border-border bg-card shadow-soft">
-        {accounts.map((a) => (
-          <div
-            key={a.id}
-            className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-3 last:border-0"
-          >
-            <div className="min-w-0">
-              <p className="text-sm font-medium">
-                {a.display_name}{" "}
-                <span className="text-xs text-muted-foreground">
-                  · @{a.handle} · {a.platform === "x" ? "X" : a.platform}
-                </span>
-              </p>
-              <p className="text-[11px] text-muted-foreground">
-                {ACCOUNT_TYPES.find((t) => t.value === a.account_type)?.label ?? a.account_type} ·{" "}
-                {tierLabel(a.tier)} · priority {a.priority}
-                {a.verified ? " · verified" : " · unverified"}
-                {a.topics.length ? ` · ${a.topics.join(", ")}` : ""}
-                {a.last_checked_at
-                  ? ` · checked ${formatNairobiTime(a.last_checked_at)}`
-                  : " · not checked yet"}
-                {a.last_error ? ` · error: ${a.last_error}` : ""}
-              </p>
+        <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/95 p-3 backdrop-blur-sm">
+          <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            All monitored social accounts ({filteredAccounts.length} of {accounts.length})
+          </span>
+          <label className="relative flex items-center">
+            <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground" />
+            <input
+              value={accountQuery}
+              onChange={(e) => setAccountQuery(e.target.value)}
+              placeholder="Search handles, leaders, agencies..."
+              className="input-base h-8 w-56 pl-8 text-xs"
+            />
+          </label>
+        </div>
+        {filteredAccounts.map((a) => {
+          const topics = Array.isArray(a.topics) ? a.topics : [];
+          const isEnabled = a.enabled !== false;
+          const tier = Number(a.tier) || 2;
+          const priority = Number(a.priority) || 3;
+          return (
+            <div
+              key={a.id}
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-3 last:border-0"
+            >
+              <div className="min-w-0">
+                <p className="text-sm font-medium">
+                  {a.display_name}{" "}
+                  <span className="text-xs text-muted-foreground">
+                    · @{a.handle} · {a.platform === "x" ? "X" : a.platform}
+                  </span>
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  {ACCOUNT_TYPES.find((t) => t.value === a.account_type)?.label ?? a.account_type} ·{" "}
+                  {tierLabel(tier)} · priority {priority}
+                  {a.verified ? " · verified" : " · unverified"}
+                  {topics.length ? ` · ${topics.join(", ")}` : ""}
+                  {a.last_checked_at
+                    ? ` · checked ${formatNairobiTime(a.last_checked_at)}`
+                    : " · not checked yet"}
+                  {a.last_error ? ` · error: ${a.last_error}` : ""}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <select
+                  value={priority}
+                  onChange={(e) => saveM.mutate(rowInput(a, { priority: Number(e.target.value) }))}
+                  className="select-base h-8 text-[11px]"
+                >
+                  {[5, 4, 3, 2, 1].map((p) => (
+                    <option key={p} value={p}>
+                      P{p}
+                    </option>
+                  ))}
+                </select>
+                <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={isEnabled}
+                    onChange={() => saveM.mutate(rowInput(a, { enabled: !isEnabled }))}
+                  />
+                  Active
+                </label>
+                <button
+                  onClick={() => delM.mutate(a.id)}
+                  className="rounded-lg border border-destructive/40 p-1.5 text-destructive hover:bg-destructive/10"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              <select
-                value={a.priority}
-                onChange={(e) => saveM.mutate(rowInput(a, { priority: Number(e.target.value) }))}
-                className="select-base h-8 text-[11px]"
-              >
-                {[5, 4, 3, 2, 1].map((p) => (
-                  <option key={p} value={p}>
-                    P{p}
-                  </option>
-                ))}
-              </select>
-              <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                <input
-                  type="checkbox"
-                  checked={a.enabled}
-                  onChange={() => saveM.mutate(rowInput(a, { enabled: !a.enabled }))}
-                />
-                Active
-              </label>
-              <button
-                onClick={() => delM.mutate(a.id)}
-                className="rounded-lg border border-destructive/40 p-1.5 text-destructive hover:bg-destructive/10"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        ))}
-        {!accounts.length && (
+          );
+        })}
+        {!filteredAccounts.length && (
           <p className="p-6 text-center text-xs text-muted-foreground">
-            No monitored accounts yet, add one above.
+            {accounts.length === 0
+              ? "No monitored accounts yet — click Sync official & leader roster or add one above."
+              : "No social accounts match your search."}
           </p>
         )}
       </div>

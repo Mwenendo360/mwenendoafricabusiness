@@ -374,9 +374,9 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
       }
       return res;
     },
-    refetchInterval: 30_000,
+    refetchInterval: 120_000,
     refetchIntervalInBackground: false,
-    staleTime: 20_000,
+    staleTime: 60_000,
   });
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ["newsroom-overview"] });
@@ -892,6 +892,23 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                     }
                     onSync={() => syncSourcesM.mutate()}
                     syncing={syncSourcesM.isPending}
+                    discoveryPaused={
+                      !data.settings.enabled ||
+                      data.settings.emergency_stop ||
+                      (cfg.autonomous_mode ?? "full_news") !== "full_news" ||
+                      cfg.operating_mode === "manual"
+                    }
+                    onEnableDiscovery={() =>
+                      saveM.mutate({
+                        enabled: true,
+                        emergency_stop: false,
+                        config: {
+                          autonomous_mode: "full_news",
+                          operating_mode: "autonomous",
+                        },
+                      })
+                    }
+                    enablingDiscovery={saveM.isPending}
                   />
                 )}
                 {deskTab === "channels" && <NewsroomRadar part="channels" />}
@@ -1387,7 +1404,7 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                       />
                       <Row label="Autonomous engine">
                         <select
-                          value={cfg.autonomous_mode ?? "followups_only"}
+                          value={cfg.autonomous_mode ?? "full_news"}
                           onChange={(e) =>
                             patchConfig({
                               autonomous_mode: e.target.value as NewsroomConfig["autonomous_mode"],
@@ -1940,6 +1957,9 @@ function SourcesTab({
   onControls,
   onSync,
   syncing,
+  discoveryPaused,
+  onEnableDiscovery,
+  enablingDiscovery,
 }: {
   onControls: (v: { id: string; priority?: number; reliability?: number }) => void;
   sources: SourceRow[];
@@ -1957,6 +1977,9 @@ function SourcesTab({
   onDelete: (id: string) => void;
   onSync: () => void;
   syncing: boolean;
+  discoveryPaused: boolean;
+  onEnableDiscovery: () => void;
+  enablingDiscovery: boolean;
 }) {
   const [form, setForm] = useState({
     name: "",
@@ -1966,6 +1989,28 @@ function SourcesTab({
     topics: "",
     regions: "",
   });
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<"all" | "official" | "active" | "paused">("all");
+
+  const safeSources = Array.isArray(sources) ? sources : [];
+  const activeCount = safeSources.filter((s) => s.enabled !== false).length;
+  const officialCount = safeSources.filter((s) => Boolean(s.official)).length;
+  const pausedCount = safeSources.filter((s) => s.enabled === false).length;
+
+  const filteredSources = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return safeSources.filter((s) => {
+      if (filter === "official" && !s.official) return false;
+      if (filter === "active" && s.enabled === false) return false;
+      if (filter === "paused" && s.enabled !== false) return false;
+      if (!q) return true;
+      const topics = Array.isArray(s.topics) ? s.topics.join(" ") : "";
+      const regions = Array.isArray(s.regions) ? s.regions.join(" ") : "";
+      return `${s.name ?? ""} ${s.domain ?? ""} ${s.url ?? ""} ${topics} ${regions}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [safeSources, filter, query]);
 
   return (
     <div className="space-y-3">
@@ -1974,21 +2019,44 @@ function SourcesTab({
           <div className="flex items-center gap-2">
             <Rss className="h-4 w-4 text-primary" />
             <p className="text-sm font-semibold">Add an approved source</p>
-            <span className="text-xs text-muted-foreground">({sources.length} active)</span>
+            <span className="text-xs text-muted-foreground">
+              ({activeCount} active · {safeSources.length} total)
+            </span>
           </div>
-          <button
-            type="button"
-            onClick={onSync}
-            disabled={syncing}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-muted/60 disabled:opacity-50"
-          >
-            {syncing ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          <div className="flex flex-wrap items-center gap-2">
+            {discoveryPaused ? (
+              <button
+                type="button"
+                onClick={onEnableDiscovery}
+                disabled={enablingDiscovery}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold hover:bg-amber-500/20 disabled:opacity-50"
+              >
+                {enablingDiscovery ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Radar className="h-3.5 w-3.5 text-amber-600" />
+                )}
+                Turn source discovery on
+              </button>
             ) : (
-              <RefreshCw className="h-3.5 w-3.5" />
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                <Check className="h-3 w-3" /> Source discovery active
+              </span>
             )}
-            Sync official &amp; news sources
-          </button>
+            <button
+              type="button"
+              onClick={onSync}
+              disabled={syncing}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-muted/60 disabled:opacity-50"
+            >
+              {syncing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              Sync official &amp; news sources
+            </button>
+          </div>
         </div>
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
           <input
@@ -2062,78 +2130,123 @@ function SourcesTab({
       </div>
 
       <div className="rounded-2xl border border-border bg-card shadow-soft">
-        {sources.map((s) => (
-          <div
-            key={s.id}
-            className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-3 last:border-0"
-          >
-            <div className="min-w-0">
-              <p className="text-sm font-medium">
-                {s.name} <span className="text-xs text-muted-foreground">· {s.domain}</span>
-                {s.official ? (
-                  <span className="ml-1.5 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-semibold">
-                    official
-                  </span>
-                ) : null}
-              </p>
-              <p className="text-[11px] text-muted-foreground">
-                {tierLabel(s.tier)} · {s.topics.join(", ") || "all topics"} ·{" "}
-                {s.regions.join(", ") || "all regions"}
-                {s.last_error ? ` · error: ${s.last_error}` : ""}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              {(["priority", "reliability"] as const).map((k) => (
-                <label
-                  key={k}
-                  className="flex items-center gap-1.5 text-[11px] capitalize text-muted-foreground"
-                >
-                  {k}
-                  <input
-                    type="number"
-                    min={1}
-                    max={5}
-                    defaultValue={s[k] ?? 3}
-                    className="input-base h-7 w-14 px-2 py-0 text-xs"
-                    onBlur={(e) => {
-                      const n = Math.round(Number(e.target.value));
-                      if (n >= 1 && n <= 5 && n !== (s[k] ?? 3)) onControls({ id: s.id, [k]: n });
-                    }}
-                  />
-                </label>
-              ))}
-              <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                <input
-                  type="checkbox"
-                  checked={s.enabled}
-                  onChange={() =>
-                    onSave({
-                      id: s.id,
-                      name: s.name,
-                      domain: s.domain,
-                      url: s.url,
-                      kind: s.kind,
-                      tier: s.tier,
-                      topics: s.topics,
-                      regions: s.regions,
-                      enabled: !s.enabled,
-                    })
-                  }
-                />
-                Enabled
-              </label>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              All approved sources ({filteredSources.length} of {safeSources.length})
+            </span>
+            {(
+              [
+                ["all", `All (${safeSources.length})`],
+                ["official", `Official (${officialCount})`],
+                ["active", `Active (${activeCount})`],
+                ["paused", `Paused (${pausedCount})`],
+              ] as const
+            ).map(([k, label]) => (
               <button
-                onClick={() => onDelete(s.id)}
-                className="rounded-lg border border-destructive/40 p-1.5 text-destructive hover:bg-destructive/10"
+                key={k}
+                type="button"
+                onClick={() => setFilter(k)}
+                className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+                  filter === k
+                    ? "bg-foreground text-background"
+                    : "border border-border bg-background text-muted-foreground hover:bg-muted"
+                }`}
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                {label}
               </button>
-            </div>
+            ))}
           </div>
-        ))}
-        {!sources.length && (
+          <label className="relative flex items-center">
+            <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search sources, domains, countries..."
+              className="input-base h-8 w-56 pl-8 text-xs"
+            />
+          </label>
+        </div>
+        {filteredSources.map((s) => {
+          const topics = Array.isArray(s.topics) ? s.topics : [];
+          const regions = Array.isArray(s.regions) ? s.regions : [];
+          const isEnabled = s.enabled !== false;
+          const tier = Number(s.tier) || 2;
+          return (
+            <div
+              key={s.id}
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-3 last:border-0"
+            >
+              <div className="min-w-0">
+                <p className="text-sm font-medium">
+                  {s.name} <span className="text-xs text-muted-foreground">· {s.domain}</span>
+                  {s.official ? (
+                    <span className="ml-1.5 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-semibold">
+                      official
+                    </span>
+                  ) : null}
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  {tierLabel(tier)} · {topics.join(", ") || "all topics"} ·{" "}
+                  {regions.join(", ") || "all regions"}
+                  {s.last_error ? ` · error: ${s.last_error}` : ""}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                {(["priority", "reliability"] as const).map((k) => (
+                  <label
+                    key={k}
+                    className="flex items-center gap-1.5 text-[11px] capitalize text-muted-foreground"
+                  >
+                    {k}
+                    <input
+                      type="number"
+                      min={1}
+                      max={5}
+                      defaultValue={s[k] ?? 3}
+                      className="input-base h-7 w-14 px-2 py-0 text-xs"
+                      onBlur={(e) => {
+                        const n = Math.round(Number(e.target.value));
+                        if (n >= 1 && n <= 5 && n !== (s[k] ?? 3)) onControls({ id: s.id, [k]: n });
+                      }}
+                    />
+                  </label>
+                ))}
+                <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={isEnabled}
+                    onChange={() =>
+                      onSave({
+                        id: s.id,
+                        name: s.name,
+                        domain: s.domain,
+                        url: s.url,
+                        kind: s.kind || "rss",
+                        tier,
+                        topics,
+                        regions,
+                        enabled: !isEnabled,
+                      })
+                    }
+                  />
+                  Enabled
+                </label>
+                <button
+                  onClick={() => onDelete(s.id)}
+                  className="rounded-lg border border-destructive/40 p-1.5 text-destructive hover:bg-destructive/10"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+        {!filteredSources.length && (
           <p className="p-6 text-center text-xs text-muted-foreground">
-            No approved sources yet — add one above.
+            {safeSources.length === 0
+              ? "No approved sources yet — click Sync official & news sources or add one above."
+              : "No sources match your current filter."}
           </p>
         )}
       </div>

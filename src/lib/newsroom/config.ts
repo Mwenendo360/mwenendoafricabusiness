@@ -570,7 +570,7 @@ export const DEFAULT_CONFIG: NewsroomConfig = {
 
   intelligence: DEFAULT_INTELLIGENCE,
   discovery: DEFAULT_DISCOVERY,
-  autonomous_mode: "followups_only",
+  autonomous_mode: "full_news",
   evergreen_formats: EVERGREEN_FORMATS.map((f) => f.value),
   evergreen_per_day: 3,
   evergreen_min_score: 75,

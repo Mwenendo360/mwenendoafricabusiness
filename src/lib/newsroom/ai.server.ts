@@ -1,7 +1,7 @@
 // Autonomous Newsroom — shared server utilities (AI gateway, web search,
 // scraping, feed reading). Server-only.
 
-import { firestoreAdmin } from "@/lib/firebase/db.server";
+import { firestoreAdmin, isFirestoreQuotaCooldownActive } from "@/lib/firebase/db.server";
 import {
   GEMINI_MODELS,
   GeminiApiError,
@@ -112,7 +112,12 @@ export function backgroundTriageAi(): boolean {
 
 type Spend = { at: number; usd: number; calls: number };
 let spendToday: Spend = { at: 0, usd: 0, calls: 0 };
-const SPEND_TTL_MS = 60_000;
+const SPEND_TTL_MS = 5 * 60_000;
+const USAGE_META_FLUSH_MS = 5 * 60_000;
+const pendingMetaUsage = new Map<
+  string,
+  { name: string; tier: string; model: string; cacheHits: number; skipped: number; at: number }
+>();
 
 function utcDay(): string {
   return new Date().toISOString().slice(0, 10);
@@ -120,6 +125,7 @@ function utcDay(): string {
 
 async function loadSpend(): Promise<Spend> {
   if (Date.now() - spendToday.at < SPEND_TTL_MS) return spendToday;
+  if (isFirestoreQuotaCooldownActive()) return spendToday;
   try {
     const { data } = await firestoreAdmin
       .from("newsroom_ai_usage")
@@ -162,6 +168,48 @@ async function recordUsage(row: {
     usd: spendToday.usd + (row.usd ?? 0),
     calls: spendToday.calls + (row.calls ?? 0),
   };
+  if (isFirestoreQuotaCooldownActive()) return;
+
+  const isRealCall = Boolean(
+    (row.calls ?? 0) > 0 ||
+    (row.promptTokens ?? 0) > 0 ||
+    (row.completionTokens ?? 0) > 0 ||
+    (row.usd ?? 0) > 0,
+  );
+  const metaKey = `${row.name}|${row.tier}|${row.model}`;
+  let addCacheHits = row.cacheHits ?? 0;
+  let addSkipped = row.skipped ?? 0;
+
+  if (!isRealCall) {
+    // Batch pure cache-hit and skip counters in memory to avoid per-hit Firestore reads/writes.
+    const existing = pendingMetaUsage.get(metaKey);
+    const nowMs = Date.now();
+    if (!existing) {
+      pendingMetaUsage.set(metaKey, {
+        name: row.name,
+        tier: row.tier,
+        model: row.model,
+        cacheHits: addCacheHits,
+        skipped: addSkipped,
+        at: nowMs,
+      });
+      return;
+    }
+    existing.cacheHits += addCacheHits;
+    existing.skipped += addSkipped;
+    if (nowMs - existing.at < USAGE_META_FLUSH_MS) return;
+    addCacheHits = existing.cacheHits;
+    addSkipped = existing.skipped;
+    pendingMetaUsage.delete(metaKey);
+  } else {
+    const existing = pendingMetaUsage.get(metaKey);
+    if (existing) {
+      addCacheHits += existing.cacheHits;
+      addSkipped += existing.skipped;
+      pendingMetaUsage.delete(metaKey);
+    }
+  }
+
   try {
     const day = utcDay();
     const { data } = await firestoreAdmin
@@ -187,8 +235,8 @@ async function recordUsage(row: {
       tier: row.tier,
       model: row.model,
       calls: (prev?.calls ?? 0) + (row.calls ?? 0),
-      cache_hits: (prev?.cache_hits ?? 0) + (row.cacheHits ?? 0),
-      skipped: (prev?.skipped ?? 0) + (row.skipped ?? 0),
+      cache_hits: (prev?.cache_hits ?? 0) + addCacheHits,
+      skipped: (prev?.skipped ?? 0) + addSkipped,
       prompt_tokens: (prev?.prompt_tokens ?? 0) + (row.promptTokens ?? 0),
       completion_tokens: (prev?.completion_tokens ?? 0) + (row.completionTokens ?? 0),
       est_usd: Number(prev?.est_usd ?? 0) + (row.usd ?? 0),
@@ -225,8 +273,8 @@ export async function meterAiCall(row: {
 
 // ── Response cache (in-memory + shared, so restarts keep the savings) ──────
 
-const CACHE_TTL_MS = 30 * 60 * 1000;
-const CACHE_MAX = 200;
+const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+const CACHE_MAX = 500;
 const cache = new Map<string, { at: number; value: unknown }>();
 
 function cacheKeyOf(parts: string): string {
@@ -254,7 +302,7 @@ function cacheSet(key: string, value: unknown) {
 }
 
 async function sharedCacheGet<T>(key: string): Promise<T | undefined> {
-  if (!costCfg.cache_enabled) return undefined;
+  if (!costCfg.cache_enabled || isFirestoreQuotaCooldownActive()) return undefined;
   try {
     const { data } = await firestoreAdmin
       .from("newsroom_ai_cache")
@@ -271,7 +319,7 @@ async function sharedCacheGet<T>(key: string): Promise<T | undefined> {
 }
 
 async function sharedCacheSet(key: string, name: string, value: unknown, ttlMinutes: number) {
-  if (!costCfg.cache_enabled) return;
+  if (!costCfg.cache_enabled || isFirestoreQuotaCooldownActive()) return;
   try {
     await firestoreAdmin.from("newsroom_ai_cache").upsert(
       {

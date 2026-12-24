@@ -4,6 +4,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireFirebaseAuth } from "@/lib/firebase/auth-middleware";
 import { isFallbackDb } from "@/lib/firebase/env.server";
+import { isFirestoreQuotaCooldownActive } from "@/lib/firebase/db.server";
 import { assertAdmin, assertAdministrator } from "./admin.server";
 import { healthBand } from "./intelligence/ingest.server";
 import {
@@ -77,14 +78,14 @@ export const getNewsroomRadar = createServerFn({ method: "GET" })
           "id, source_id, label, url, kind, enabled, last_fetched_at, last_success_at, last_status, last_http_status, last_error, response_ms, items_last, items_total, duplicate_rate, parse_errors, auth_failures, consecutive_failures, update_frequency_minutes",
         )
         .order("label")
-        .limit(300),
+        .limit(1000),
       db
         .from("newsroom_sources")
         .select(
           "id, name, domain, country, category, reliability, priority, official, tier, enabled, error_rate, avg_response_ms, last_fetched_at",
         )
         .order("priority", { ascending: false })
-        .limit(300),
+        .limit(1000),
       db
         .from("newsroom_runs")
         .select("id, status, stats, started_at, finished_at")
@@ -155,30 +156,69 @@ export const seedRadarRegistry = createServerFn({ method: "POST" })
   .handler(async ({ context }) => {
     const db = await assertAdmin(context.userId, context.claims, context.db);
     if (isFallbackDb(db)) return { sources: 0, feeds: 0, socialAccounts: 0 };
+    if (isFirestoreQuotaCooldownActive()) {
+      throw new Error(
+        "Firestore daily quota exceeded (429). Quota resets at midnight Pacific — upgrade your Firebase plan to sync sources now.",
+      );
+    }
     const [{ ensureRegistrySeeded, REGISTRY_SEED_VERSION }, { ensureSocialAccountsSeeded }] =
       await Promise.all([import("./intelligence/ingest.server"), import("./social.server")]);
     const [srcRes, socRes] = await Promise.all([
       ensureRegistrySeeded(),
       ensureSocialAccountsSeeded(),
     ]);
+    if (isFirestoreQuotaCooldownActive()) {
+      throw new Error(
+        "Firestore daily quota exceeded (429) while syncing sources. Quota resets at midnight Pacific — upgrade your Firebase plan to sync sources now.",
+      );
+    }
     const { data: curSettings } = await db
       .from("newsroom_settings")
-      .select("config")
+      .select("enabled, emergency_stop, config")
       .eq("id", "default")
       .maybeSingle();
-    const { error: settingsErr } = await db.from("newsroom_settings").upsert(
-      {
-        id: "default",
-        config: {
-          ...((curSettings?.config as Record<string, unknown> | undefined) ?? {}),
-          sources_registry_version: REGISTRY_SEED_VERSION,
-        },
-      } as never,
-      { onConflict: "id" },
-    );
+    const curCfg = (curSettings?.config as Record<string, unknown> | undefined) ?? {};
+    const patch: Record<string, unknown> = {
+      id: "default",
+      config: {
+        ...curCfg,
+        sources_registry_version: REGISTRY_SEED_VERSION,
+        ...(curCfg.discovery_enabled_v1
+          ? {}
+          : {
+              discovery_enabled_v1: true,
+              autonomous_mode: "full_news",
+              operating_mode:
+                curCfg.operating_mode === "manual" || !curCfg.operating_mode
+                  ? "autonomous"
+                  : curCfg.operating_mode,
+            }),
+      },
+    };
+    if (!curCfg.discovery_enabled_v1) {
+      patch.enabled = true;
+      patch.emergency_stop = false;
+    }
+    const { error: settingsErr } = await db
+      .from("newsroom_settings")
+      .upsert(patch as never, { onConflict: "id" });
     if (settingsErr) {
+      if (settingsErr.code === "429" || isFirestoreQuotaCooldownActive()) {
+        throw new Error(
+          "Firestore daily quota exceeded (429) while saving sync state. Quota resets at midnight Pacific — upgrade your Firebase plan to sync sources now.",
+        );
+      }
       console.warn("[radar] Failed to record sources_registry_version:", settingsErr.message);
     }
+    const [{ invalidateSourcePolicy }, { invalidateSourceRegistry }, { invalidateFeedsCache }] =
+      await Promise.all([
+        import("./source-policy.server"),
+        import("./source-registry.server"),
+        import("./intelligence/ingest.server"),
+      ]);
+    invalidateSourcePolicy();
+    invalidateSourceRegistry();
+    invalidateFeedsCache();
     return {
       sources: srcRes.sources,
       feeds: srcRes.feeds,
@@ -243,11 +283,21 @@ export const setSourceControls = createServerFn({ method: "POST" })
     if (isFallbackDb(db)) return { ok: true };
     const { id, ...patch } = data;
     const clean = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
-    if (Object.keys(clean).length)
+    if (Object.keys(clean).length) {
       await db
         .from("newsroom_sources")
         .update(clean as never)
         .eq("id", id);
+      const [{ invalidateSourcePolicy }, { invalidateSourceRegistry }, { invalidateFeedsCache }] =
+        await Promise.all([
+          import("./source-policy.server"),
+          import("./source-registry.server"),
+          import("./intelligence/ingest.server"),
+        ]);
+      invalidateSourcePolicy();
+      invalidateSourceRegistry();
+      invalidateFeedsCache();
+    }
     return { ok: true };
   });
 
@@ -263,6 +313,7 @@ export const setFeedEnabled = createServerFn({ method: "POST" })
       .from("newsroom_source_feeds")
       .update({ enabled: data.enabled, consecutive_failures: 0 })
       .eq("id", data.id);
+    (await import("./intelligence/ingest.server")).invalidateFeedsCache();
     return { ok: true };
   });
 

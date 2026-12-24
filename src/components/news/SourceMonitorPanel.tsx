@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
   Activity,
@@ -11,6 +11,8 @@ import {
   Radar,
   RefreshCw,
   Rss,
+  Search,
+  ShieldCheck,
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -19,6 +21,7 @@ import {
   getSourceMonitor,
   saveNewsroomSettings,
 } from "@/lib/newsroom/commandcentre.functions";
+import { runRadarSweep } from "@/lib/newsroom/radar.functions";
 import { formatNairobiDateTime, formatNairobiTime } from "@/lib/newsroom/time";
 
 function Stat({
@@ -80,24 +83,57 @@ const SKIP_LABELS: Record<string, string> = {
 };
 
 export function SourceMonitorPanel() {
+  const qc = useQueryClient();
   const fn = useServerFn(getSourceMonitor);
   const saveFn = useServerFn(saveNewsroomSettings);
+  const sweepFn = useServerFn(runRadarSweep);
   const q = useQuery({
     queryKey: ["newsroom-source-monitor"],
     queryFn: () => fn(),
-    refetchInterval: 60_000,
-    staleTime: 45_000,
+    refetchInterval: 180_000,
+    staleTime: 120_000,
   });
+
+  const invalidateAll = () => {
+    void qc.invalidateQueries({ queryKey: ["newsroom-source-monitor"] });
+    void qc.invalidateQueries({ queryKey: ["newsroom-overview"] });
+    void qc.invalidateQueries({ queryKey: ["newsroom-radar"] });
+  };
+
   const enableDiscovery = useMutation({
-    mutationFn: () =>
-      saveFn({
-        data: { enabled: true, emergency_stop: false, config: { autonomous_mode: "full_news" } },
-      }),
-    onSuccess: () => q.refetch(),
+    mutationFn: async () => {
+      await saveFn({
+        data: {
+          enabled: true,
+          emergency_stop: false,
+          config: { autonomous_mode: "full_news", operating_mode: "autonomous" },
+        },
+      });
+      await sweepFn({ data: { force: true } }).catch(() => null);
+    },
+    onSuccess: () => {
+      toast.success("Source discovery turned on");
+      invalidateAll();
+    },
+    onError: (e: any) => toast.error(e?.message ?? "Failed to turn on source discovery"),
   });
+
+  const sweepNow = useMutation({
+    mutationFn: () => sweepFn({ data: { force: true } }),
+    onSuccess: (res: any) => {
+      const scanned = res?.stats?.feeds_fetched ?? 0;
+      const items = res?.stats?.items_seen ?? 0;
+      toast.success(`Source scan complete (${scanned} channels, ${items} items checked)`);
+      invalidateAll();
+    },
+    onError: (e: any) => toast.error(e?.message ?? "Source scan failed"),
+  });
+
   const commissionFn = useServerFn(commissionCluster);
   const [commissioning, setCommissioning] = useState<Record<string, boolean>>({});
   const [commissioned, setCommissioned] = useState<Record<string, string>>({});
+  const [sourceQuery, setSourceQuery] = useState("");
+  const [officialOnly, setOfficialOnly] = useState(false);
 
   // Fire-and-forget per cluster so several stories can be commissioned at once.
   const commission = (clusterKey: string) => {
@@ -121,6 +157,28 @@ export function SourceMonitorPanel() {
   };
 
   const d = q.data as any;
+  const allSources = useMemo<any[]>(() => {
+    if (!d) return [];
+    return Array.isArray(d.allSources)
+      ? d.allSources
+      : Array.isArray(d.recentlyScanned)
+        ? d.recentlyScanned
+        : [];
+  }, [d]);
+
+  const filteredSources = useMemo(() => {
+    const query = sourceQuery.trim().toLowerCase();
+    return allSources.filter((s: any) => {
+      if (officialOnly && !s.official) return false;
+      if (!query) return true;
+      const regions = Array.isArray(s.regions) ? s.regions.join(" ") : "";
+      const topics = Array.isArray(s.topics) ? s.topics.join(" ") : "";
+      return `${s.name ?? ""} ${s.domain ?? ""} ${s.category ?? ""} ${regions} ${topics}`
+        .toLowerCase()
+        .includes(query);
+    });
+  }, [allSources, officialOnly, sourceQuery]);
+
   if (!d) {
     return (
       <div className="flex items-center gap-2 rounded-2xl border border-border bg-card p-6 text-sm text-muted-foreground">
@@ -153,12 +211,22 @@ export function SourceMonitorPanel() {
             last 24 hours · {t.cycles} discovery cycles · last tick {time(engine.last_run_at)}
           </span>
         </h3>
-        <button
-          onClick={() => q.refetch()}
-          className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[11px] font-semibold hover:bg-muted"
-        >
-          <RefreshCw className={`h-3 w-3 ${q.isFetching ? "animate-spin" : ""}`} /> Refresh
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => sweepNow.mutate()}
+            disabled={sweepNow.isPending}
+            className="inline-flex items-center gap-1 rounded-lg bg-foreground px-2.5 py-1.5 text-[11px] font-semibold text-background hover:opacity-90 disabled:opacity-60"
+          >
+            <Radar className={`h-3 w-3 ${sweepNow.isPending ? "animate-spin" : ""}`} />{" "}
+            {sweepNow.isPending ? "Scanning…" : "Scan sources now"}
+          </button>
+          <button
+            onClick={() => q.refetch()}
+            className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[11px] font-semibold hover:bg-muted"
+          >
+            <RefreshCw className={`h-3 w-3 ${q.isFetching ? "animate-spin" : ""}`} /> Refresh
+          </button>
+        </div>
       </div>
 
       {skipReason && (
@@ -275,6 +343,86 @@ export function SourceMonitorPanel() {
           </div>
         </div>
       )}
+
+      <div className="rounded-2xl border border-border bg-card p-4 shadow-soft">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide">
+            <Rss className="h-3.5 w-3.5" /> All approved sources ({allSources.length})
+            {filteredSources.length !== allSources.length && (
+              <span className="text-[10px] font-medium normal-case text-muted-foreground">
+                showing {filteredSources.length}
+              </span>
+            )}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="relative flex items-center">
+              <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground" />
+              <input
+                value={sourceQuery}
+                onChange={(e) => setSourceQuery(e.target.value)}
+                placeholder="Search sources, domains, countries..."
+                className="w-56 rounded-lg border border-border bg-surface py-1.5 pl-8 pr-2.5 text-xs outline-none focus:border-foreground"
+              />
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[11px] font-medium">
+              <input
+                type="checkbox"
+                checked={officialOnly}
+                onChange={(e) => setOfficialOnly(e.target.checked)}
+                className="h-3.5 w-3.5"
+              />
+              Official only
+            </label>
+          </div>
+        </div>
+        <div className="mt-3 max-h-96 space-y-1.5 overflow-y-auto pr-1">
+          {filteredSources.map((s: any) => {
+            const regions = Array.isArray(s.regions) ? s.regions.join(", ") : "";
+            return (
+              <div
+                key={s.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <StatusDot status={s.enabled === false ? "empty" : (s.status ?? "pending")} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-xs font-semibold">{s.name}</span>
+                      {s.official && (
+                        <span className="inline-flex items-center gap-0.5 rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          <ShieldCheck className="h-2.5 w-2.5" /> Official
+                        </span>
+                      )}
+                      {s.enabled === false && (
+                        <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                          Paused
+                        </span>
+                      )}
+                    </div>
+                    <p className="truncate text-[10px] text-muted-foreground">
+                      {s.domain} · tier {s.tier ?? 2}
+                      {s.category ? ` · ${s.category}` : ""}
+                      {regions ? ` · ${regions}` : ""}
+                      {" · "}
+                      {s.at ? `scanned ${time(s.at)}` : "queued for discovery"}
+                    </p>
+                  </div>
+                </div>
+                <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">
+                  {s.items ?? 0} items · {s.leads ?? 0} leads
+                </span>
+              </div>
+            );
+          })}
+          {!filteredSources.length && (
+            <p className="py-4 text-center text-xs text-muted-foreground">
+              {allSources.length === 0
+                ? "No sources synced yet. Install or sync the newsroom registry to populate sources."
+                : "No sources match your current filter."}
+            </p>
+          )}
+        </div>
+      </div>
 
       <div className="grid gap-3 lg:grid-cols-2">
         <div className="rounded-2xl border border-border bg-card p-4 shadow-soft">
