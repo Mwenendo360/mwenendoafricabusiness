@@ -190,4 +190,59 @@ describe("Credible official, political & news source seed registries", () => {
     expect(handles.has("UDAKenya")).toBe(true);
     expect(handles.has("TheODMparty")).toBe(true);
   });
+
+  it("supports .catch() and .finally() on FirestoreTableQuery upserts and fast-paths onConflict: 'id' without scanning the collection", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: Array<{ url: string; method: string }> = [];
+
+    try {
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = (init?.method ?? "GET").toUpperCase();
+        calls.push({ url, method });
+        if (url.includes("firestore.googleapis.com") && method === "PATCH") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as {
+            fields?: Record<string, unknown>;
+          };
+          const key = url.split("/documents/")[1]?.split("?")[0] ?? "";
+          return new Response(
+            JSON.stringify({ name: `projects/x/documents/${key}`, fields: body.fields }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            },
+          );
+        }
+        return new Response("Unexpected call", { status: 500 });
+      }) as typeof fetch;
+
+      const db = createFirestoreDbClient({
+        idToken: "id-tok-xyz",
+        userId: "user-1",
+        email: "mwenendo360@gmail.com",
+      });
+
+      let finallyRan = false;
+      const result = await db
+        .from("newsroom_settings")
+        .upsert(
+          { id: "default", config: { sources_registry_version: "2026-12-v2" } },
+          { onConflict: "id" },
+        )
+        .catch(() => ({ data: null, error: { message: "caught" } }))
+        .finally(() => {
+          finallyRan = true;
+        });
+
+      expect(finallyRan).toBe(true);
+      expect(result.error).toBeNull();
+      expect(calls.some((c) => c.url.includes(":runQuery"))).toBe(false);
+      expect(calls.length).toBe(1);
+      expect(calls[0]?.method).toBe("PATCH");
+      expect(calls[0]?.url).toContain("updateMask.fieldPaths=config");
+    } finally {
+      globalThis.fetch = originalFetch;
+      vi.restoreAllMocks();
+    }
+  });
 });

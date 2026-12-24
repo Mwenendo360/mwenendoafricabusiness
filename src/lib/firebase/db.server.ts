@@ -1228,11 +1228,25 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
               .map((s) => s.trim())
               .filter(Boolean)
           : [];
+      const isDirectIdUpsert =
+        this.mode === "upsert" &&
+        conflictKeys.length === 1 &&
+        conflictKeys[0] === "id" &&
+        !this.upsertOpts.ignoreDuplicates &&
+        this.table !== "news_posts";
       const existingRows =
-        conflictKeys.length > 0 ? (await this.loadRows({ skipCache: true })).rows : [];
+        conflictKeys.length > 0 && !isDirectIdUpsert
+          ? (await this.loadRows({ skipCache: true })).rows
+          : [];
       const written: Record<string, unknown>[] = [];
       for (const item of list) {
         const { docId, fields } = this.prepareWriteRow(item);
+        if (isDirectIdUpsert) {
+          const { doc, error } = await patchDocRest(this.collection, docId, fields, this.idToken);
+          if (error) return { data: null, error };
+          written.push(doc ? docToRow(doc, this.table) : { id: docId, ...fields });
+          continue;
+        }
         if (conflictKeys.length > 0 && conflictKeys.every((k) => fields[k] !== undefined)) {
           const existing = existingRows.find((r) => conflictKeys.every((k) => r[k] === fields[k]));
           if (existing) {
@@ -1322,6 +1336,16 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
     onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
   ): Promise<TResult1 | TResult2> {
     return this.execute().then(onfulfilled, onrejected);
+  }
+
+  catch<TResult = never>(
+    onrejected?: ((reason: unknown) => TResult | PromiseLike<TResult>) | null,
+  ): Promise<QueryResult | TResult> {
+    return this.execute().catch(onrejected);
+  }
+
+  finally(onfinally?: (() => void) | null): Promise<QueryResult> {
+    return this.execute().finally(onfinally);
   }
 }
 

@@ -166,19 +166,19 @@ export const seedRadarRegistry = createServerFn({ method: "POST" })
       .select("config")
       .eq("id", "default")
       .maybeSingle();
-    await db
-      .from("newsroom_settings")
-      .upsert(
-        {
-          id: "default",
-          config: {
-            ...((curSettings?.config as Record<string, unknown> | undefined) ?? {}),
-            sources_registry_version: REGISTRY_SEED_VERSION,
-          },
-        } as never,
-        { onConflict: "id" },
-      )
-      .catch(() => undefined);
+    const { error: settingsErr } = await db.from("newsroom_settings").upsert(
+      {
+        id: "default",
+        config: {
+          ...((curSettings?.config as Record<string, unknown> | undefined) ?? {}),
+          sources_registry_version: REGISTRY_SEED_VERSION,
+        },
+      } as never,
+      { onConflict: "id" },
+    );
+    if (settingsErr) {
+      console.warn("[radar] Failed to record sources_registry_version:", settingsErr.message);
+    }
     return {
       sources: srcRes.sources,
       feeds: srcRes.feeds,

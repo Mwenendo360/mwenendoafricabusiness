@@ -533,6 +533,7 @@ export async function ensureRegistrySeeded(
 
     let sources = 0;
     let feeds = 0;
+    let loggedError = false;
 
     await runConcurrent(list, 8, async (seed) => {
       const existingId = sourceIdByDomain.get(seed.domain);
@@ -554,7 +555,14 @@ export async function ensureRegistrySeeded(
       };
 
       if (existingId) {
-        await firestoreAdmin.from("newsroom_sources").update(payload).eq("id", existingId);
+        const { error } = await firestoreAdmin
+          .from("newsroom_sources")
+          .update(payload)
+          .eq("id", existingId);
+        if (error && !loggedError) {
+          loggedError = true;
+          console.error("[intel] source update failed:", seed.domain, error.message);
+        }
       } else {
         const { error } = await firestoreAdmin
           .from("newsroom_sources")
@@ -562,6 +570,9 @@ export async function ensureRegistrySeeded(
         if (!error) {
           sources += 1;
           sourceIdByDomain.set(seed.domain, docId);
+        } else if (!loggedError) {
+          loggedError = true;
+          console.error("[intel] source upsert failed:", seed.domain, error.message);
         }
       }
 
@@ -583,12 +594,18 @@ export async function ensureRegistrySeeded(
           },
           { onConflict: "id" },
         );
-        if (!fErr) feeds += 1;
+        if (!fErr) {
+          feeds += 1;
+        } else if (!loggedError) {
+          loggedError = true;
+          console.error("[intel] feed upsert failed:", f.url, fErr.message);
+        }
       }
     });
 
     return { sources, feeds };
-  } catch {
+  } catch (e) {
+    console.error("[intel] ensureRegistrySeeded failed:", e instanceof Error ? e.message : e);
     return { sources: 0, feeds: 0 };
   }
 }

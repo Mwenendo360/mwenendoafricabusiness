@@ -554,18 +554,37 @@ export const getNewsroomOverview = createServerFn({ method: "GET" })
       const [{ REGISTRY_SEED_VERSION, ensureRegistrySeeded }, { ensureSocialAccountsSeeded }] =
         await Promise.all([import("./intelligence/ingest.server"), import("./social.server")]);
       const curConfig = (settingsRes.data?.config as Record<string, unknown> | undefined) ?? {};
-      if (curConfig.sources_registry_version !== REGISTRY_SEED_VERSION) {
-        await Promise.all([ensureRegistrySeeded(), ensureSocialAccountsSeeded()]);
-        await db
-          .from("newsroom_settings")
-          .upsert(
+      const existingSourceCount = Array.isArray(sourcesRes.data) ? sourcesRes.data.length : 0;
+      const existingSocialCount = Array.isArray(socialRes.data) ? socialRes.data.length : 0;
+      if (
+        curConfig.sources_registry_version !== REGISTRY_SEED_VERSION ||
+        existingSourceCount === 0 ||
+        existingSocialCount === 0
+      ) {
+        const [srcSeed, socSeed] = await Promise.all([
+          ensureRegistrySeeded(),
+          ensureSocialAccountsSeeded(),
+        ]);
+        const seededAny =
+          srcSeed.sources > 0 ||
+          socSeed.socialAccounts > 0 ||
+          existingSourceCount > 0 ||
+          existingSocialCount > 0;
+        if (seededAny) {
+          const { error: settingsErr } = await db.from("newsroom_settings").upsert(
             {
               id: "default",
               config: { ...curConfig, sources_registry_version: REGISTRY_SEED_VERSION },
             } as never,
             { onConflict: "id" },
-          )
-          .catch(() => undefined);
+          );
+          if (settingsErr) {
+            console.warn(
+              "[newsroom] Failed to record sources_registry_version:",
+              settingsErr.message,
+            );
+          }
+        }
         [sourcesRes, socialRes] = await Promise.all([
           db
             .from("newsroom_sources")
@@ -583,8 +602,8 @@ export const getNewsroomOverview = createServerFn({ method: "GET" })
             .order("display_name"),
         ]);
       }
-    } catch {
-      // Non-fatal: overview still renders with existing rows
+    } catch (e) {
+      console.warn("[newsroom] Registry bootstrap failed:", e instanceof Error ? e.message : e);
     }
 
     // The pipeline module is heavy and server-only; never let a failure there
@@ -2026,26 +2045,30 @@ export const syncNewsroomSourcesRegistry = createServerFn({ method: "POST" })
       ensureSocialAccountsSeeded(),
       db.from("newsroom_settings").select("config").eq("id", "default").maybeSingle(),
     ]);
-    await db
-      .from("newsroom_settings")
-      .upsert(
-        {
-          id: "default",
-          config: {
-            ...((curSettings.data?.config as Record<string, unknown> | undefined) ?? {}),
-            sources_registry_version: REGISTRY_SEED_VERSION,
-          },
-        } as never,
-        { onConflict: "id" },
-      )
-      .catch(() => undefined);
+    const { error: settingsErr } = await db.from("newsroom_settings").upsert(
+      {
+        id: "default",
+        config: {
+          ...((curSettings.data?.config as Record<string, unknown> | undefined) ?? {}),
+          sources_registry_version: REGISTRY_SEED_VERSION,
+        },
+      } as never,
+      { onConflict: "id" },
+    );
+    if (settingsErr) {
+      console.warn("[newsroom] Failed to record sources_registry_version:", settingsErr.message);
+    }
+    const [srcCountRes, socCountRes] = await Promise.all([
+      db.from("newsroom_sources").select("id", { count: "exact", head: true }),
+      db.from("newsroom_social_accounts").select("id", { count: "exact", head: true }),
+    ]);
     (await import("./source-policy.server")).invalidateSourcePolicy();
     return {
       sources: srcRes.sources,
       feeds: srcRes.feeds,
       socialAccounts: socRes.socialAccounts,
-      totalSources: SEED_SOURCES.length,
-      totalSocialAccounts: SEED_SOCIAL_ACCOUNTS.length,
+      totalSources: srcCountRes.count ?? srcRes.sources,
+      totalSocialAccounts: socCountRes.count ?? socRes.socialAccounts,
     };
   });
 

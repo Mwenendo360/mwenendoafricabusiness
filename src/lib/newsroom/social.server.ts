@@ -113,6 +113,7 @@ export async function ensureSocialAccountsSeeded(
 
     let inserted = 0;
     let cursor = 0;
+    let loggedError = false;
     await Promise.all(
       Array.from({ length: Math.min(8, missing.length) }, async () => {
         for (;;) {
@@ -139,12 +140,21 @@ export async function ensureSocialAccountsSeeded(
             },
             { onConflict: "id" },
           );
-          if (!error) inserted += 1;
+          if (!error) {
+            inserted += 1;
+          } else if (!loggedError) {
+            loggedError = true;
+            console.error("[social] account upsert failed:", a.handle, error.message);
+          }
         }
       }),
     );
     return { socialAccounts: inserted };
-  } catch {
+  } catch (e) {
+    console.error(
+      "[social] ensureSocialAccountsSeeded failed:",
+      e instanceof Error ? e.message : e,
+    );
     return { socialAccounts: 0 };
   }
 }
