@@ -104,9 +104,22 @@ export const getNewsroomRadar = createServerFn({ method: "GET" })
     const { getCoverageModel } = await import("./coverage-model.server");
     const coverage = await getCoverageModel().catch(() => null);
 
+    const finiteNum = (v: unknown, fallback = 0) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : fallback;
+    };
+    const events = (eventsRes.data ?? []).map((e: any) => ({
+      ...e,
+      score: finiteNum(e?.score, 0),
+      opportunity_score:
+        e?.opportunity_score == null ? null : finiteNum(e.opportunity_score, finiteNum(e?.score, 0)),
+      velocity: finiteNum(e?.velocity, 0),
+      confidence: finiteNum(e?.confidence, 0),
+    }));
+
     return {
       coverage,
-      events: eventsRes.data ?? [],
+      events,
       feeds,
       sources: sourcesRes.data ?? [],
       runs: runsRes.data ?? [],

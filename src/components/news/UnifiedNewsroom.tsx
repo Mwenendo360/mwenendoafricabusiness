@@ -491,12 +491,40 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
   const writeAiFn = useServerFn(writeLeadWithAiNow);
   const writeAiM = useMutation({
     mutationFn: async (id: string) => writeAiFn({ data: { id } }),
-    onSuccess: () => {
-      invalidate();
-      toast.success("The in-app AI writer is drafting this story now.");
+    onSuccess: (r) => {
+      if (r.outcome === "published") {
+        toast.success(
+          r.slug
+            ? `Drafted and published story (/news/${r.slug}).`
+            : "Drafted and published story.",
+        );
+      } else if (r.outcome === "held_for_approval") {
+        toast.success("Story drafted and held for editorial approval.");
+      } else if (r.outcome === "queued") {
+        toast.info(
+          r.reason
+            ? `Story drafted and queued: ${r.reason}`
+            : "Story drafted and queued for publication.",
+        );
+      } else if (r.outcome === "needs_review") {
+        toast.warning(
+          r.reason ? `Held for review: ${r.reason}` : "Story drafted but held for review.",
+        );
+      } else if (r.outcome === "requeued") {
+        toast.warning(
+          r.reason ? `Re-queued: ${r.reason}` : "Story could not finish yet and was re-queued.",
+        );
+      } else if (r.outcome === "rejected_aggregator_only") {
+        toast.warning("Rejected: source links are aggregators only.");
+      } else {
+        toast.success("The in-app AI writer finished processing this story.");
+      }
     },
     onError: (e: unknown) =>
       toast.error(e instanceof Error ? e.message : "Could not write this story."),
+    onSettled: () => {
+      invalidate();
+    },
   });
   const clearWriteFn = useServerFn(clearWriteStage);
   const clearWriteM = useMutation({
@@ -757,7 +785,9 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                     title={s.title}
                     className="flex items-baseline gap-1.5 px-2.5 py-2"
                   >
-                    <dd className="font-bold tabular-nums">{s.value}</dd>
+                    <dd className="font-bold tabular-nums">
+                      {typeof s.value === "number" && !Number.isFinite(s.value) ? 0 : s.value}
+                    </dd>
                     <dt className="whitespace-nowrap text-[11px] text-muted-foreground">
                       {s.label}
                     </dt>
@@ -964,6 +994,32 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                     {stage.blurb}
                   </p>
                   <div className="max-h-[520px] space-y-2 overflow-y-auto pr-1">
+                    {stage.id === "write_verify" &&
+                      (cfg.writer_mode ?? "agent") !== "internal" &&
+                      (byStage[stage.id]?.length ?? 0) > 0 && (
+                        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-800 dark:text-amber-300">
+                          <p className="font-semibold">Auto-writing is paused (agent mode)</p>
+                          <p className="mt-0.5 leading-snug opacity-90">
+                            Writer is set to the external Mwenendo Media agent, so verified stories
+                            wait here instead of drafting and publishing automatically.
+                          </p>
+                          <button
+                            onClick={async () => {
+                              try {
+                                await saveM.mutateAsync({ config: { writer_mode: "internal" } });
+                                await runFullTick(true);
+                              } catch {
+                                /* error toast handled by saveM / runFullTick */
+                              }
+                            }}
+                            disabled={saveM.isPending || runningTickNow}
+                            className="mt-1.5 inline-flex items-center gap-1 rounded-md border border-amber-600/40 bg-card px-2 py-1 text-[10px] font-semibold text-foreground hover:bg-muted disabled:opacity-50"
+                          >
+                            <PenSquare className="h-3 w-3" />
+                            Switch to in-app AI writer
+                          </button>
+                        </div>
+                      )}
                     {(byStage[stage.id] ?? []).map((l) => {
                       const paused = pauseReason(l as never);
                       return (
@@ -980,7 +1036,9 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                             <StatusPill status={l.status} />
                             <span>{STATUS_STEP_LABEL[l.status] ?? l.status}</span>
                             <span>· {l.topic}</span>
-                            {l.confidence != null && <span>· {l.confidence}% conf</span>}
+                            {l.confidence != null && Number.isFinite(Number(l.confidence)) && (
+                              <span>· {l.confidence}% conf</span>
+                            )}
                             <span>· T{l.source_tier}</span>
                           </div>
                           {isWriteVerify(l.status) && (
@@ -1233,7 +1291,9 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                           <StatusPill status={l.status} />
                           <span>{l.topic}</span>
-                          {l.confidence != null && <span>· confidence {l.confidence}%</span>}
+                          {l.confidence != null && Number.isFinite(Number(l.confidence)) && (
+                            <span>· confidence {l.confidence}%</span>
+                          )}
                           {l.published_at && <span>· {formatNairobiDateTime(l.published_at)}</span>}
                         </div>
                       </div>

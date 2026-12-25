@@ -55,6 +55,7 @@ const STAGE_RANK: Record<string, number> = {
   needs_review: 4,
   failed: 4,
   scored: 5,
+  written: 5,
   publishing: 6,
   published: 7,
   monitoring: 7,

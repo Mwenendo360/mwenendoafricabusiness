@@ -196,7 +196,7 @@ export async function admitForPublication(
   // Live spacing gate. Whatever the queue was scheduled for, no two articles
   // may reach the website inside the configured gap: this is what makes bulk
   // publishing impossible even when several entries fall due at once.
-  if (!breakingNow) {
+  if (!breakingNow && !entry.override_by) {
     const gap = gapMs(cfg);
     const last = await lastPublishedAt();
     const sinceLast = last ? Date.now() - last : Number.POSITIVE_INFINITY;

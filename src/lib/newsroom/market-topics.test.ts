@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AFRICAN_GDP, marketValue } from "./market-race";
-import { marketCues } from "./market-sound";
+import { marketCues, marketEntrantCues, marketSoundSummary } from "./market-sound";
+import { marketProjectSchema } from "./market-social";
 import { MARKET_TOPICS, worldBankDataset } from "./market-topics";
 
 const topic = MARKET_TOPICS.find((t) => t.id === "population")!;
@@ -81,5 +82,44 @@ describe("Chart sound cues", () => {
   });
   it("Ignores changes below the ranking shown", () => {
     expect(marketCues(data, [2000, 2001], 1, 10).map((c) => c.kind)).toEqual(["finish"]);
+  });
+  it("Detects new entrants breaking into the top ranking and summarises all cues", () => {
+    const withEntrant = {
+      ...AFRICAN_GDP,
+      rows: [
+        row(2000, "Kenya", 10),
+        row(2000, "Ghana", 8),
+        row(2000, "Togo", 1),
+        row(2001, "Kenya", 10),
+        row(2001, "Togo", 9),
+        row(2001, "Ghana", 8),
+      ],
+    };
+    const cues = marketCues(withEntrant, [2000, 2001], 2, 10);
+    const entrants = marketEntrantCues(withEntrant, [2000, 2001], 2, 10);
+    expect(entrants).toEqual([{ at: 6.5, kind: "enter", count: 1 }]);
+    expect(marketSoundSummary(cues, entrants)).toEqual({
+      years: 0,
+      overtakes: 1,
+      leads: 0,
+      entrants: 1,
+    });
+  });
+  it("Accepts projects both with and without sound style and volume settings", () => {
+    const base = {
+      dataset: AFRICAN_GDP,
+      shape: "wide" as const,
+      seconds: 30,
+      top: 10 as const,
+      fps: 30 as const,
+      start: 2000,
+      end: 2025,
+      sound: true,
+    };
+    expect(marketProjectSchema.safeParse(base).success).toBe(true);
+    const styled = marketProjectSchema.parse({ ...base, soundStyle: "pulse", soundVolume: 0.6 });
+    expect(styled.soundStyle).toBe("pulse");
+    expect(styled.soundVolume).toBe(0.6);
+    expect(marketProjectSchema.safeParse({ ...base, soundVolume: 1.5 }).success).toBe(false);
   });
 });

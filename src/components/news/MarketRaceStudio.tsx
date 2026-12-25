@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Save,
   Send,
+  Volume1,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -57,7 +58,18 @@ import {
 } from "@/lib/newsroom/market-race.functions";
 import { MARKET_TOPICS } from "@/lib/newsroom/market-topics";
 import { MARKET_IDEAS, MARKET_IDEA_GROUPS, marketIdea } from "@/lib/newsroom/market-ideas";
-import { marketCues, renderMarketSound } from "@/lib/newsroom/market-sound";
+import {
+  DEFAULT_MARKET_SOUND_STYLE,
+  DEFAULT_MARKET_SOUND_VOLUME,
+  MARKET_SOUND_STYLES,
+  marketCues,
+  marketEntrantCues,
+  marketSoundSummary,
+  playMarketUiSound,
+  renderMarketSound,
+  type MarketSoundStyle,
+  type MarketUiSoundKind,
+} from "@/lib/newsroom/market-sound";
 import { AirTimeControl } from "./AirTimeControl";
 import { MarketResearch } from "./MarketResearch";
 import type { ResearchRecord } from "@/lib/newsroom/market-research";
@@ -125,6 +137,12 @@ export function MarketRaceEditor({
   const [fontReady, setFontReady] = useState(false);
   const [art, setArt] = useState<MarketArt | null>(null);
   const [sound, setSound] = useState(first?.sound ?? true);
+  const [soundStyle, setSoundStyle] = useState<MarketSoundStyle>(
+    first?.soundStyle ?? DEFAULT_MARKET_SOUND_STYLE,
+  );
+  const [soundVolume, setSoundVolume] = useState<number>(
+    first?.soundVolume ?? DEFAULT_MARKET_SOUND_VOLUME,
+  );
   const [topic, setTopic] = useState(initial?.ideaId ?? "gdp");
   const [ideaId, setIdeaId] = useState<string | null>(initial?.ideaId ?? null);
   const [saving, setSaving] = useState(false);
@@ -134,6 +152,28 @@ export function MarketRaceEditor({
   const [fetching, setFetching] = useState(false);
   const fetchFn = useServerFn(fetchMarketTopic);
   const speaker = useRef<AudioContext | null>(null);
+  const previewGain = useRef<GainNode | null>(null);
+  const lastScrubPeriod = useRef<number | undefined>(undefined);
+  const lastUiTickAt = useRef(0);
+  const unlockAudio = () => {
+    if (typeof AudioContext === "undefined") return null;
+    try {
+      const ctx = (speaker.current ??= new AudioContext());
+      if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
+      return ctx;
+    } catch {
+      return null;
+    }
+  };
+  const triggerUiSound = (
+    kind: MarketUiSoundKind,
+    opts?: { style?: MarketSoundStyle; volume?: number; force?: boolean },
+  ) => {
+    if (!sound && !opts?.force) return;
+    const ctx = unlockAudio();
+    if (!ctx) return;
+    playMarketUiSound(ctx, kind, opts?.style ?? soundStyle, opts?.volume ?? soundVolume);
+  };
   // Where this chart stands on the social pages. Any change to the chart sends it back to be cleared again.
   const [stage, setStage] = useState<"draft" | "cleared" | "published">(initial?.stage ?? "draft");
   const [sending, setSending] = useState<null | "clear" | "publish">(null);
@@ -212,7 +252,7 @@ export function MarketRaceEditor({
   }, [data, selected, progress, top, shape, fontReady, art]);
   useEffect(() => {
     // Only a real change counts: the first pass, and a repeated one, compare equal.
-    const now = [data, shape, seconds, top, fps, start, end, sound];
+    const now = [data, shape, seconds, top, fps, start, end, sound, soundStyle, soundVolume];
     const was = firstRun.current;
     firstRun.current = now;
     if (!was || was.every((v, i) => v === now[i])) return;
@@ -223,7 +263,7 @@ export function MarketRaceEditor({
     });
     setPages([]);
     setAirAt(null);
-  }, [data, shape, seconds, top, fps, start, end, sound]);
+  }, [data, shape, seconds, top, fps, start, end, sound, soundStyle, soundVolume]);
   useEffect(() => {
     if (!playing) return;
     const began = performance.now();
@@ -243,23 +283,54 @@ export function MarketRaceEditor({
     () => (validRange ? marketCues(data, selected, top, seconds) : []),
     [data, selected, top, seconds, validRange],
   );
+  const entrants = useMemo(
+    () => (validRange ? marketEntrantCues(data, selected, top, seconds) : []),
+    [data, selected, top, seconds, validRange],
+  );
+  const soundStats = useMemo(() => marketSoundSummary(cues, entrants), [cues, entrants]);
+  const activeCue = useMemo(() => {
+    if (!playing || !sound) return null;
+    const t = progress * seconds;
+    if (t < 0.75) return "Opening sting";
+    for (const c of cues) {
+      if (c.kind === "finish" && t >= c.at && t <= c.at + 1.4) return "Finale chord";
+      if (c.kind === "lead" && Math.abs(t - c.at) <= 0.45) return "New leader chime";
+      if (c.kind === "overtake" && Math.abs(t - c.at) <= 0.35) return "Overtake sweep";
+      if (c.kind === "year" && Math.abs(t - c.at) <= 0.2) return "Year tick";
+    }
+    for (const e of entrants) {
+      if (Math.abs(t - e.at) <= 0.35) return "New entrant ping";
+    }
+    return null;
+  }, [playing, sound, progress, seconds, cues, entrants]);
+  useEffect(() => {
+    if (previewGain.current && speaker.current) {
+      previewGain.current.gain.setTargetAtTime(soundVolume, speaker.current.currentTime, 0.02);
+    }
+  }, [soundVolume]);
   useEffect(() => {
     if (!playing || !sound || !cues.length) return;
     let live = true;
     let node: AudioBufferSourceNode | null = null;
+    let gain: GainNode | null = null;
     const began = performance.now();
     const from = progress * seconds;
-    void renderMarketSound(cues, seconds)
+    // Preview renders normalized at volume 1; live GainNode scales instantaneously as the editor moves the slider.
+    void renderMarketSound(cues, seconds, { style: soundStyle, volume: 1, entrants })
       .then((buffer) => {
         if (!live) return;
-        const ctx = (speaker.current ??= new AudioContext());
-        void ctx.resume();
+        const ctx = unlockAudio();
+        if (!ctx) return;
         // The sound joins at the moment the picture has reached, however long it took to prepare.
         const at = from + (performance.now() - began) / 1000;
         if (at >= buffer.duration) return;
+        gain = ctx.createGain();
+        gain.gain.value = soundVolume;
+        gain.connect(ctx.destination);
+        previewGain.current = gain;
         node = ctx.createBufferSource();
         node.buffer = buffer;
-        node.connect(ctx.destination);
+        node.connect(gain);
         node.start(0, at);
       })
       .catch(() => {
@@ -267,14 +338,20 @@ export function MarketRaceEditor({
       });
     return () => {
       live = false;
+      previewGain.current = null;
       try {
         node?.stop();
       } catch {
         /* not started */
       }
+      try {
+        gain?.disconnect();
+      } catch {
+        /* already disconnected */
+      }
     };
-    // Sound follows play and pause; the position is read once, when playback starts.
-  }, [playing, sound, cues, seconds]);
+    // Sound follows play, pause and style; the position is read once when playback starts and volume uses GainNode.
+  }, [playing, sound, soundStyle, cues, entrants, seconds]);
   useEffect(
     () => () => {
       void speaker.current?.close().catch(() => undefined);
@@ -303,6 +380,7 @@ export function MarketRaceEditor({
       const next = marketDatasetSchema.parse(r.dataset);
       openDataset(next);
       setIdeaId(topic);
+      triggerUiSound("loaded");
       toast.success(
         `${next.rows.length.toLocaleString("en-GB")} figures loaded for ${marketYears(next)[0]} to ${marketYears(next).at(-1)}.`,
       );
@@ -323,6 +401,7 @@ export function MarketRaceEditor({
       setPlaying(false);
       openDataset(next);
       setIdeaId(idea?.id ?? null);
+      triggerUiSound("loaded");
       toast.success(
         `${next.rows.length.toLocaleString("en-GB")} figures loaded from ${about.record.source} for ${marketYears(next)[0]} to ${marketYears(next).at(-1)}.${about.negatives ? ` ${about.negatives} below zero were left out.` : ""} Check the title before clearing.`,
       );
@@ -374,6 +453,8 @@ export function MarketRaceEditor({
       start,
       end,
       sound,
+      soundStyle,
+      soundVolume,
     });
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message ?? "Check the project settings.");
@@ -383,6 +464,7 @@ export function MarketRaceEditor({
       new Blob([JSON.stringify(parsed.data, null, 2)], { type: "application/json" }),
       "mwenendo-market-project.json",
     );
+    triggerUiSound("saved");
   };
   /** Keeps the chart under Waiting clearance on the Animated Market Data card, to finish and clear later. */
   const saveToQueue = async () => {
@@ -395,6 +477,8 @@ export function MarketRaceEditor({
       start,
       end,
       sound,
+      soundStyle,
+      soundVolume,
     });
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message ?? "Check the project settings.");
@@ -405,6 +489,7 @@ export function MarketRaceEditor({
     setError("");
     try {
       await saveFn({ data: { id: chartId.current, project: parsed.data, idea_id: ideaId } });
+      triggerUiSound("saved");
       toast.success("Chart saved under Waiting clearance.");
       onChanged?.();
     } catch (e) {
@@ -432,10 +517,13 @@ export function MarketRaceEditor({
         setStart(p.start);
         setEnd(p.end);
         setSound(p.sound);
+        setSoundStyle(p.soundStyle ?? DEFAULT_MARKET_SOUND_STYLE);
+        setSoundVolume(p.soundVolume ?? DEFAULT_MARKET_SOUND_VOLUME);
         setProgress(0);
         setPlaying(false);
         setError("");
         setImportError("");
+        if (p.sound) triggerUiSound("loaded", { force: true, style: p.soundStyle ?? DEFAULT_MARKET_SOUND_STYLE, volume: p.soundVolume ?? DEFAULT_MARKET_SOUND_VOLUME });
       } else {
         const read = readMarketFigures(text);
         const note =
@@ -468,6 +556,7 @@ export function MarketRaceEditor({
         openDataset(next);
         setIdeaId(chosen?.id ?? null);
         setSourceOpen(true);
+        triggerUiSound("loaded");
         const span = marketYears(next);
         toast.success(
           `${next.rows.length.toLocaleString("en-GB")} figures loaded for ${span[0]} to ${span.at(-1)}. ${chosen ? "Check the title, the measure and the source address." : "Set the title, what is measured and the source."}`,
@@ -499,6 +588,8 @@ export function MarketRaceEditor({
       start,
       end,
       sound,
+      soundStyle,
+      soundVolume,
     });
     if (!parsed.success)
       throw new Error(parsed.error.issues[0]?.message ?? "Check the project settings.");
@@ -510,7 +601,10 @@ export function MarketRaceEditor({
     const paint = marketPaint(preview);
     const pictures = art ?? undefined;
     const { encodeReel } = await import("@/lib/newsroom/reel-encode");
-    const voice = sound && cues.length ? await renderMarketSound(cues, seconds) : null;
+    const voice =
+      sound && cues.length
+        ? await renderMarketSound(cues, seconds, { style: soundStyle, volume: soundVolume, entrants })
+        : null;
     const result = await encodeReel({
       canvas: output,
       durationMs: seconds * 1000,
@@ -550,6 +644,7 @@ export function MarketRaceEditor({
     try {
       const result = await makeVideo();
       download(result.blob, `mwenendo-market-${start}-${end}.${result.ext}`);
+      triggerUiSound("exported");
       toast.success(`${result.ext.toUpperCase()} downloaded.`);
     } catch (e) {
       if (mounted.current) setError(e instanceof Error ? e.message : "Could not export the video.");
@@ -606,6 +701,8 @@ export function MarketRaceEditor({
         start,
         end,
         sound,
+        soundStyle,
+        soundVolume,
       });
       await clearFn({
         data: {
@@ -620,6 +717,7 @@ export function MarketRaceEditor({
       if (mounted.current) {
         setStage("cleared");
         setAirAt(null);
+        triggerUiSound("cleared");
         toast.success("Chart cleared. Press Publish now to send it out.");
       }
     } catch (e) {
@@ -669,7 +767,10 @@ export function MarketRaceEditor({
         toast.warning(
           `Not sent to ${missed.map((p) => p.label).join(", ")}: ${missed[0]?.error ?? "the page did not accept it"}`,
         );
-      else toast.success(`Chart sent to ${r.pages.map((p) => p.label).join(", ")}.`);
+      else {
+        triggerUiSound("published");
+        toast.success(`Chart sent to ${r.pages.map((p) => p.label).join(", ")}.`);
+      }
     } catch (e) {
       if (mounted.current)
         setError(e instanceof Error ? e.message : "The chart could not be published.");
@@ -833,6 +934,8 @@ export function MarketRaceEditor({
               aria-label={playing ? "Pause animation" : "Play animation"}
               disabled={!fontReady || !validRange || exporting}
               onClick={() => {
+                // Unlock AudioContext inside the user gesture so browser autoplay policies never mute playback.
+                if (sound) unlockAudio();
                 if (progress >= 1) setProgress(0);
                 setPlaying((p) => !p);
               }}
@@ -860,8 +963,25 @@ export function MarketRaceEditor({
               value={Math.round(progress * 1000)}
               disabled={exporting}
               onChange={(e) => {
+                const nextProgress = Number(e.target.value) / 1000;
                 setPlaying(false);
-                setProgress(Number(e.target.value) / 1000);
+                setProgress(nextProgress);
+                const nextPeriod =
+                  selected[
+                    Math.min(selected.length - 1, Math.floor(nextProgress * Math.max(0, selected.length - 1)))
+                  ];
+                const nowMs = performance.now();
+                if (
+                  sound &&
+                  nextPeriod !== undefined &&
+                  lastScrubPeriod.current !== undefined &&
+                  nextPeriod !== lastScrubPeriod.current &&
+                  nowMs - lastUiTickAt.current > 65
+                ) {
+                  lastUiTickAt.current = nowMs;
+                  triggerUiSound("yearTick");
+                }
+                lastScrubPeriod.current = nextPeriod;
               }}
               className="min-w-0 flex-1 accent-brand"
             />
@@ -872,9 +992,25 @@ export function MarketRaceEditor({
               aria-label={sound ? "Turn sound off" : "Turn sound on"}
               aria-pressed={sound}
               disabled={exporting}
-              onClick={() => setSound((on) => !on)}
+              onClick={() => {
+                setSound((on) => {
+                  const next = !on;
+                  if (next) triggerUiSound("toggle", { force: true });
+                  return next;
+                });
+              }}
             >
-              {sound ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+              {sound ? (
+                soundVolume <= 0.01 ? (
+                  <VolumeX className="h-4 w-4" />
+                ) : soundVolume < 0.5 ? (
+                  <Volume1 className="h-4 w-4" />
+                ) : (
+                  <Volume2 className="h-4 w-4" />
+                )
+              ) : (
+                <VolumeX className="h-4 w-4" />
+              )}
             </Button>
             <output
               className="w-14 text-right text-sm font-semibold tabular-nums"
@@ -883,12 +1019,81 @@ export function MarketRaceEditor({
               {period}
             </output>
           </div>
-          <p className="text-xs text-muted-foreground">
-            {latestRows} available economies in {period} ·{" "}
-            {data.rows.length.toLocaleString("en-GB")} source observations ·{" "}
-            {sound
-              ? "Sound on: a tick each year, a sweep when the ranking changes"
-              : "Silent video"}
+          <div
+            className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-muted/25 px-3 py-2"
+            aria-label="Sound effects"
+          >
+            <div className="flex min-w-[180px] flex-1 items-center gap-2">
+              <Label htmlFor="market-sound-style" className="shrink-0 text-[11px] font-semibold">
+                Sound style
+              </Label>
+              <Select
+                value={soundStyle}
+                onValueChange={(v) => {
+                  const next = v as MarketSoundStyle;
+                  setSoundStyle(next);
+                  if (sound) triggerUiSound("preview", { style: next });
+                }}
+                disabled={!sound || exporting}
+              >
+                <SelectTrigger id="market-sound-style" aria-label="Sound style" className="h-8 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {MARKET_SOUND_STYLES.map((opt) => (
+                    <SelectItem key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-center gap-2">
+              <Label htmlFor="market-sound-volume" className="text-[11px] font-semibold">
+                Volume
+              </Label>
+              <input
+                id="market-sound-volume"
+                type="range"
+                aria-label="Sound volume"
+                min={0}
+                max={100}
+                value={Math.round(soundVolume * 100)}
+                disabled={!sound || exporting}
+                onChange={(e) => setSoundVolume(Number(e.target.value) / 100)}
+                className="w-20 accent-brand"
+              />
+              <span className="w-8 text-right text-[11px] tabular-nums text-muted-foreground">
+                {Math.round(soundVolume * 100)}%
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 text-xs"
+              disabled={!sound || exporting}
+              onClick={() => triggerUiSound("preview")}
+            >
+              <Volume2 className="mr-1.5 h-3.5 w-3.5" /> Test sound
+            </Button>
+          </div>
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            <span>
+              {latestRows} available economies in {period} ·{" "}
+              {data.rows.length.toLocaleString("en-GB")} source observations ·{" "}
+              {sound
+                ? `${soundStats.years} year ticks · ${soundStats.overtakes} sweeps · ${soundStats.leads} lead chimes${soundStats.entrants ? ` · ${soundStats.entrants} new entrants` : ""}`
+                : "Silent video"}
+            </span>
+            {activeCue && (
+              <span
+                className="inline-flex items-center rounded bg-brand/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-brand"
+                aria-live="polite"
+              >
+                {activeCue}
+              </span>
+            )}
           </p>
           <a
             className="block text-xs text-brand underline break-words"

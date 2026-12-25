@@ -8,13 +8,22 @@ vi.mock("@google/genai", () => ({
   },
 }));
 
-import { classifyGeminiError, geminiJsonWithUsage, geminiText } from "./server";
+import {
+  classifyGeminiError,
+  clearModelRateLimitsForTest,
+  GEMINI_MODELS,
+  geminiGenerateImage,
+  geminiJsonWithUsage,
+  geminiText,
+  isModelRateLimited,
+} from "./server";
 
 describe("gemini server helpers", () => {
   const prevKey = process.env["GEMINI_API_KEY"];
 
   beforeEach(() => {
     vi.clearAllMocks();
+    clearModelRateLimitsForTest();
     process.env["GEMINI_API_KEY"] = "test-key";
   });
 
@@ -99,5 +108,95 @@ describe("gemini server helpers", () => {
     });
 
     expect(res.data.ok).toBe(true);
+  });
+
+  it("falls back immediately to lite on 429 and caches cooldown for subsequent calls", async () => {
+    createMock
+      .mockRejectedValueOnce(
+        Object.assign(new Error("429 Rate limit exceeded (limit: 20 requests per day)"), {
+          status: 429,
+        }),
+      )
+      .mockResolvedValueOnce({
+        status: "completed",
+        output_text: '{"headline":"Fallback Draft"}',
+        usage: { total_input_tokens: 15, total_output_tokens: 10 },
+      })
+      .mockResolvedValueOnce({
+        status: "completed",
+        output_text: '{"headline":"Direct Lite Call"}',
+        usage: { total_input_tokens: 12, total_output_tokens: 8 },
+      });
+
+    const first = await geminiJsonWithUsage<{ headline: string }>({
+      model: GEMINI_MODELS.text,
+      system: "Return JSON.",
+      user: "Draft 1.",
+    });
+
+    expect(first.model).toBe(GEMINI_MODELS.lite);
+    expect(first.data.headline).toBe("Fallback Draft");
+    expect(isModelRateLimited(GEMINI_MODELS.text)).toBe(true);
+    expect(createMock.mock.calls[0]?.[1]).toEqual({ maxRetries: 0 });
+
+    const second = await geminiJsonWithUsage<{ headline: string }>({
+      model: GEMINI_MODELS.text,
+      system: "Return JSON.",
+      user: "Draft 2.",
+    });
+
+    expect(second.model).toBe(GEMINI_MODELS.lite);
+    expect(second.data.headline).toBe("Direct Lite Call");
+    expect(createMock).toHaveBeenCalledTimes(3);
+    expect((createMock.mock.calls[2]?.[0] as Record<string, unknown>)["model"]).toBe(
+      GEMINI_MODELS.lite,
+    );
+  });
+
+  it("disables hidden retries and cools down geminiGenerateImage on 429", async () => {
+    createMock.mockRejectedValueOnce(
+      Object.assign(new Error("429 RESOURCE_EXHAUSTED: check your billing tier"), { status: 429 }),
+    );
+
+    await expect(
+      geminiGenerateImage({ prompt: "Editorial illustration", aspectRatio: "3:2" }),
+    ).rejects.toMatchObject({ status: 429 });
+
+    expect(createMock).toHaveBeenCalledTimes(1);
+    expect(createMock.mock.calls[0]?.[1]).toEqual({ maxRetries: 0 });
+    expect(isModelRateLimited(GEMINI_MODELS.image)).toBe(true);
+
+    // Follow-up call must short-circuit during cooldown without hitting the API.
+    await expect(
+      geminiGenerateImage({ prompt: "Second illustration", aspectRatio: "3:2" }),
+    ).rejects.toMatchObject({ status: 429 });
+    expect(createMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back immediately on 503 high demand and sets temporary cooldown", async () => {
+    createMock
+      .mockRejectedValueOnce(
+        Object.assign(
+          new Error(
+            "503 gemini-4-hydrogen is currently experiencing high demand, spikes in demand are usually temporary. Please try again later.",
+          ),
+          { status: 503 },
+        ),
+      )
+      .mockResolvedValueOnce({
+        status: "completed",
+        output_text: '{"headline":"Resilient Draft"}',
+        usage: { total_input_tokens: 15, total_output_tokens: 10 },
+      });
+
+    const res = await geminiJsonWithUsage<{ headline: string }>({
+      model: "gemini-4-hydrogen",
+      system: "Return JSON.",
+      user: "Draft under surge.",
+    });
+
+    expect(res.model).toBe(GEMINI_MODELS.text);
+    expect(res.data.headline).toBe("Resilient Draft");
+    expect(isModelRateLimited("gemini-4-hydrogen")).toBe(true);
   });
 });

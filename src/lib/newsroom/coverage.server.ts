@@ -340,6 +340,7 @@ export async function exportClusterAsLead(
         ? opts.note.trim().slice(0, 500)
         : "Report the original news story straight: rewrite and synthesise the retrieved coverage into an original Mwenendo version, preserving the core angle, key facts, context and news value, with inline attribution and hyperlinks to each outlet. No new angle or analysis at this stage.",
       status: "shortlisted",
+      attempts: 0,
       priority: cluster.credible_sources >= 3 ? 5 : 4,
       confidence: Math.min(95, 50 + cluster.credible_sources * 8 + cluster.primary_sources * 10),
       needs_review: holdSeconds !== 0,
@@ -397,7 +398,7 @@ export async function exportClusterAsLead(
         },
       ] as never,
     } as never)
-    .select("id")
+    .select("*")
     .maybeSingle();
 
   if (error || !lead) throw new Error(error?.message ?? "Could not create lead");
@@ -438,6 +439,7 @@ export async function exportClusterAsLead(
 
   return {
     lead_id: leadId,
+    lead: lead as Record<string, unknown>,
     duplicate: false,
     sources: cluster.sources.length,
     independent_sources: independence.count,

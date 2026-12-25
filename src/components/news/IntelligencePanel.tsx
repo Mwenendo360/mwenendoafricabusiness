@@ -56,8 +56,14 @@ const DATE_FMT = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
 });
 
+function finiteOr(v: unknown, fallback = 0): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 /** "12m ago" / "3h ago" for developing-story freshness. */
 function ageLabel(ms: number) {
+  if (!Number.isFinite(ms)) return "recent";
   const mins = Math.max(0, Math.round((Date.now() - ms) / 60_000));
   if (mins < 1) return "just now";
   if (mins < 60) return `${mins}m ago`;
@@ -390,8 +396,8 @@ export function IntelligenceSignalsPanel({
   const openSignals = signals.filter((s) => s.status === "detected" && !s.lead_id);
   const sortedSignals = [...openSignals].sort(
     (a, b) =>
-      Number((b as any).confidence ?? b.newsworthiness ?? 0) -
-      Number((a as any).confidence ?? a.newsworthiness ?? 0),
+      finiteOr((b as any).confidence ?? b.newsworthiness, 0) -
+      finiteOr((a as any).confidence ?? a.newsworthiness, 0),
   );
   const openFollowups = followups.filter((f) => f.status !== "dismissed");
 
@@ -444,10 +450,12 @@ export function IntelligenceSignalsPanel({
           <div className="max-h-[32rem] space-y-2 overflow-y-auto pr-1">
             {sortedSignals.length ? (
               sortedSignals.map((s) => {
-                const confidence = Number((s as any).confidence ?? s.newsworthiness ?? 0);
-                const sourceCount = Number(
+                const confidence = finiteOr((s as any).confidence ?? s.newsworthiness, 0);
+                const sourceCount = finiteOr(
                   (s as any).source_count ?? (Array.isArray(s.sources) ? s.sources.length || 1 : 1),
+                  1,
                 );
+                const momentum = finiteOr(s.momentum, 0);
                 const aggregators: string[] = Array.isArray((s as any).aggregators)
                   ? (s as any).aggregators
                   : [];
@@ -472,7 +480,7 @@ export function IntelligenceSignalsPanel({
                       <Badge variant={confidence >= 70 ? "default" : "secondary"}>
                         Confidence {confidence}%
                       </Badge>
-                      <Badge variant="secondary">Momentum {s.momentum}</Badge>
+                      <Badge variant="secondary">Momentum {momentum}</Badge>
                       <Badge variant="secondary">
                         {sourceCount} source{sourceCount === 1 ? "" : "s"}
                       </Badge>

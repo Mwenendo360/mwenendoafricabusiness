@@ -117,7 +117,9 @@ function signalKeyFor(url: string, fingerprint: string, domain: string): string 
 
 function hoursSince(iso: string | null | undefined): number {
   if (!iso) return 0;
-  return Math.max(0, (Date.now() - Date.parse(iso)) / 3_600_000);
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return 0;
+  return Math.max(0, (Date.now() - parsed) / 3_600_000);
 }
 
 /** One discovery cycle: ingest → normalise → dedupe → cluster → score → store. */
@@ -357,7 +359,10 @@ export async function runIntelligenceCycle(opts?: {
     const rows = (sigs ?? []) as any[];
     const domains = new Set(rows.map((r) => r.source_domain).filter(Boolean));
     const officialCount = rows.filter((r) => r.official).length;
-    const bestReliability = rows.reduce((m, r) => Math.max(m, r.source_reliability ?? 3), 1);
+    const bestReliability = rows.reduce((m, r) => {
+      const rel = Number(r.source_reliability);
+      return Math.max(m, Number.isFinite(rel) && rel > 0 ? rel : 3);
+    }, 1);
     const ageHours = hoursSince(state.row.first_detected_at);
     const velocity = domains.size / Math.max(1, ageHours);
     const entities = state.row.entities ?? {

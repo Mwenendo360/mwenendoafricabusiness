@@ -5,7 +5,7 @@
 // into a compact briefing that is injected into the triage and writing prompts.
 // The engine therefore keeps adapting to how this newsroom actually behaves.
 
-import { firestoreAdmin } from "@/lib/firebase/db.server";
+import { firestoreAdmin, isFirestoreQuotaCooldownActive } from "@/lib/firebase/db.server";
 import { buildAudienceBriefing } from "./analytics.server";
 
 export type EditorialMemory = {
@@ -14,24 +14,47 @@ export type EditorialMemory = {
 };
 
 const EMPTY: EditorialMemory = { briefing: "", sourcePerformance: {} };
+const MEMORY_CACHE_TTL_MS = 15 * 60_000;
+const memoryCache = new Map<string, { at: number; value: EditorialMemory }>();
 
 export async function buildEditorialMemory(
   enabled: boolean,
   audienceLearning = true,
 ): Promise<EditorialMemory> {
+  const key = `${enabled ? 1 : 0}:${audienceLearning ? 1 : 0}`;
+  const cached = memoryCache.get(key);
+  if (cached && Date.now() - cached.at < MEMORY_CACHE_TTL_MS) {
+    return cached.value;
+  }
+  if (isFirestoreQuotaCooldownActive()) {
+    return cached?.value ?? EMPTY;
+  }
+
   const audience = await buildAudienceBriefing(enabled && audienceLearning);
-  if (!enabled) return audience ? { ...EMPTY, briefing: audience } : EMPTY;
+  if (!enabled) {
+    const val = audience ? { ...EMPTY, briefing: audience } : EMPTY;
+    memoryCache.set(key, { at: Date.now(), value: val });
+    return val;
+  }
 
   const since = new Date(Date.now() - 14 * 24 * 3600_000).toISOString();
-  const { data: leads } = await firestoreAdmin
+  const { data: leads, error } = await firestoreAdmin
     .from("newsroom_leads")
     .select("title, topic, domain, status, review_reason, confidence, corrections, recalled_at")
     .gte("discovered_at", since)
     .order("discovered_at", { ascending: false })
     .limit(400);
 
+  if (error) {
+    return cached?.value ?? (audience ? { ...EMPTY, briefing: audience } : EMPTY);
+  }
+
   const rows = leads ?? [];
-  if (rows.length === 0) return audience ? { ...EMPTY, briefing: audience } : EMPTY;
+  if (rows.length === 0) {
+    const val = audience ? { ...EMPTY, briefing: audience } : EMPTY;
+    memoryCache.set(key, { at: Date.now(), value: val });
+    return val;
+  }
 
   const perf: EditorialMemory["sourcePerformance"] = {};
   const rejectReasons: string[] = [];
@@ -109,5 +132,7 @@ export async function buildEditorialMemory(
   const briefing = [lines.length > 1 ? lines.join("\n") : "", audience]
     .filter(Boolean)
     .join("\n\n");
-  return { briefing, sourcePerformance: perf };
+  const result = { briefing, sourcePerformance: perf };
+  memoryCache.set(key, { at: Date.now(), value: result });
+  return result;
 }

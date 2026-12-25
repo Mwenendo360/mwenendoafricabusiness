@@ -79,7 +79,9 @@ type AgentTaskItem = {
 };
 
 function taskAge(iso: string) {
-  const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60_000));
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return "0m";
+  const minutes = Math.max(0, Math.floor((Date.now() - parsed) / 60_000));
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
   return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
@@ -106,7 +108,7 @@ function AgentQueue({
           <h5 className="text-xs font-bold">{label}</h5>
         </div>
         <span className="min-w-6 rounded-full bg-muted px-2 py-0.5 text-center text-[10px] font-bold tabular-nums">
-          {count}
+          {Number.isFinite(Number(count)) ? count : 0}
         </span>
       </div>
       {items.length === 0 ? (
@@ -130,7 +132,7 @@ function AgentQueue({
           })}
         </ul>
       )}
-      {count > items.length ? (
+      {Number.isFinite(Number(count)) && count > items.length ? (
         <p className="border-t border-border px-3 py-2 text-[10px] font-medium text-muted-foreground">
           +{count - items.length} more in this queue
         </p>
@@ -513,7 +515,7 @@ export function FeedStatusPanel({ part = "status" }: { part?: "status" | "histor
                   <div
                     className="h-full rounded-full bg-primary"
                     style={{
-                      width: `${Math.min(100, Math.round((d.pace.published_today / Math.max(1, d.pace.target)) * 100))}%`,
+                      width: `${Math.max(0, Math.min(100, Math.round(((Number(d.pace.published_today) || 0) / Math.max(1, Number(d.pace.target) || 1)) * 100)))}%`,
                     }}
                   />
                 </div>

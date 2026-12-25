@@ -90,14 +90,24 @@ export const publishTopStoryDirect = createServerFn({ method: "POST" })
       };
     }
 
-    const { data: row } = await db
+    const { data: fetchedRow, error: fetchRowError } = await db
       .from("newsroom_leads")
       .select("*")
       .eq("id", exported.lead_id)
       .maybeSingle();
-    if (!row) throw new Error("The story could not be prepared for writing.");
+    const row = fetchedRow ?? exported.lead ?? null;
+    if (!row) {
+      throw new Error(
+        fetchRowError?.message
+          ? `The story could not be prepared for writing (${fetchRowError.message}).`
+          : "The story could not be prepared for writing.",
+      );
+    }
 
-    const result = await pipeline.processLead(row as never, settings.config);
+    const result = await pipeline.processLead(row as never, {
+      ...settings.config,
+      writer_mode: "internal",
+    });
 
     const { data: after } = await db
       .from("newsroom_leads")

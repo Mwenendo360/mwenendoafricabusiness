@@ -151,7 +151,7 @@ async function executeNewsroomTick(request: Request): Promise<Response> {
   if (only !== "intelligence") {
     const feedRes = await runStage("feeds", async () => {
       const { runIntelligenceCycle } = await import("@/lib/newsroom/intelligence/engine.server");
-      return runIntelligenceCycle({ force, budgetMs: 11_000 });
+      return runIntelligenceCycle({ force, budgetMs: force ? 10_000 : 7_000 });
     });
     feeds = feedRes.value ?? { error: feedRes.telemetry.error };
   }

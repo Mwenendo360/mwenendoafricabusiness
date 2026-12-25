@@ -1125,6 +1125,29 @@ export async function articleStyleGuide(): Promise<string> {
   ].join("\n");
 }
 
+/**
+ * Compact house style for automated article drafting. Keeps core copy rules
+ * (currency, plain language, punctuation, headline, key highlights, sourcing,
+ * tense, byline) while omitting non-drafting policy/visual/checklist bloat
+ * that inflated system prompts past ~70 KB and caused writing timeouts.
+ */
+export async function compactArticleStyleGuide(): Promise<string> {
+  const currency = await currencyDirective();
+  return [
+    "MWENENDO COMPACT WRITING GUIDE — follow strictly.",
+    PLAIN_LANGUAGE_DIRECTIVE,
+    PUNCTUATION_DIRECTIVE,
+    HEADLINE_DIRECTIVE,
+    KEY_HIGHLIGHTS_DIRECTIVE,
+    TENSE_DIRECTIVE,
+    SOURCING_DIRECTIVE,
+    BYLINE_DIRECTIVE,
+    currency,
+    ORIGINALITY_DIRECTIVE,
+    FRESHNESS_DIRECTIVE,
+  ].join("\n");
+}
+
 /** House style for social leads, image text and distribution copy. */
 export const socialStyleGuide = [
   "MWENENDO EDITORIAL STYLE GUIDE, source of truth for social copy.",

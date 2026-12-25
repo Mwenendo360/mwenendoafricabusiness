@@ -495,4 +495,208 @@ describe("db.server quota efficiency & caching", () => {
     expect(duringCooldown.data).toHaveLength(1);
     expect(callCount).toBe(2);
   });
+
+  it("uses direct single-document GET for select with eq('id', ...) without scanning :runQuery", async () => {
+    const calls: Array<{ url: string; method: string }> = [];
+    const fetchMock = vi.fn(async (url: unknown, init?: RequestInit) => {
+      const href = String(url);
+      const method = init?.method ?? "GET";
+      calls.push({ url: href, method });
+      if (href.includes("/newsroom_leads/lead-beyond-500") && method === "GET") {
+        return new Response(
+          JSON.stringify(
+            makeDoc("newsroom_leads", "lead-beyond-500", {
+              title: "Top Story Ready",
+              status: "shortlisted",
+            }).document,
+          ),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (href.includes("/newsroom_leads/missing-lead") && method === "GET") {
+        return new Response(
+          JSON.stringify({ error: { code: 404, message: "Not found", status: "NOT_FOUND" } }),
+          { status: 404, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const db = createFirestoreDbClient({ idToken: "tok-admin", userId: "admin-1" });
+    const found = await db
+      .from("newsroom_leads")
+      .select("*")
+      .eq("id", "lead-beyond-500")
+      .maybeSingle();
+    expect(found.error).toBeNull();
+    expect(found.data).toMatchObject({
+      id: "lead-beyond-500",
+      title: "Top Story Ready",
+      status: "shortlisted",
+    });
+
+    const absent = await db
+      .from("newsroom_leads")
+      .select("*")
+      .eq("id", "missing-lead")
+      .maybeSingle();
+    expect(absent.error).toBeNull();
+    expect(absent.data).toBeNull();
+
+    expect(calls.some((c) => c.url.includes(":runQuery"))).toBe(false);
+    expect(calls.map((c) => c.method)).toEqual(["GET", "GET"]);
+  });
+
+  it("pushes composite AND filters, falls back gracefully on FAILED_PRECONDITION, and short-circuits empty IN()", async () => {
+    const queries: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        structuredQuery?: Record<string, unknown>;
+      };
+      const sq = body.structuredQuery ?? {};
+      queries.push(sq);
+
+      // Simulate missing composite index on the first query (status + published_at range).
+      if (queries.length === 1) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 400,
+              message: "The query requires an index.",
+              status: "FAILED_PRECONDITION",
+            },
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      // Fallback single-equality query succeeds.
+      return new Response(
+        JSON.stringify([
+          makeDoc("articles", "post-older", {
+            status: "published",
+            published_at: "2026-12-01T00:00:00.000Z",
+          }),
+          makeDoc("articles", "post-recent", {
+            status: "published",
+            published_at: "2026-12-25T00:00:00.000Z",
+          }),
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const db = createFirestoreDbClient({ idToken: "tok-admin", userId: "admin-1" });
+
+    // Empty .in() must return [] immediately without hitting Firestore.
+    const empty = await db.from("newsroom_leads").select("*").in("status", []);
+    expect(empty.error).toBeNull();
+    expect(empty.data).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(0);
+
+    const res = await db
+      .from("news_posts")
+      .select("id, status, published_at")
+      .eq("status", "published")
+      .gte("published_at", "2026-12-24T00:00:00.000Z");
+    expect(res.error).toBeNull();
+    expect(res.data).toEqual([
+      { id: "post-recent", status: "published", published_at: "2026-12-25T00:00:00.000Z" },
+    ]);
+    expect(queries[0]?.["where"]).toMatchObject({
+      compositeFilter: { op: "AND" },
+    });
+    expect(queries[1]?.["where"]).toMatchObject({
+      fieldFilter: { field: { fieldPath: "status" }, op: "EQUAL" },
+    });
+    expect(queries[1]?.["limit"]).toBe(1000);
+  });
+
+  it("paginates unfiltered range queries past 500 documents via __name__ cursor", async () => {
+    const queries: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        structuredQuery?: Record<string, unknown>;
+      };
+      const sq = body.structuredQuery ?? {};
+      queries.push(sq);
+
+      const isPage2 = Boolean(sq["startAt"]);
+      const docs = isPage2
+        ? Array.from({ length: 5 }, (_, i) =>
+            makeDoc("articles", `a-${String(1000 + i).padStart(4, "0")}`, {
+              status: "published",
+              title: `Post ${1000 + i}`,
+            }),
+          )
+        : Array.from({ length: 1000 }, (_, i) =>
+            makeDoc("articles", `a-${String(i).padStart(4, "0")}`, {
+              status: "published",
+              title: `Post ${i}`,
+            }),
+          );
+      return new Response(JSON.stringify(docs), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const db = createFirestoreDbClient({ idToken: "tok-admin", userId: "admin-1" });
+    const paged = await db.from("news_posts").select("id").order("id").range(1000, 1004);
+    expect(paged.error).toBeNull();
+    expect(paged.data).toEqual([
+      { id: "a-1000" },
+      { id: "a-1001" },
+      { id: "a-1002" },
+      { id: "a-1003" },
+      { id: "a-1004" },
+    ]);
+    expect(queries.length).toBe(2);
+    expect(queries[0]?.["orderBy"]).toEqual([
+      { field: { fieldPath: "__name__" }, direction: "ASCENDING" },
+    ]);
+    expect(queries[1]?.["startAt"]).toBeTruthy();
+  });
+
+  it("uses direct single-document PATCH on news_posts without clobbering author_uid or created_at_ts", async () => {
+    let capturedUrl = "";
+    let capturedBody: Record<string, unknown> = {};
+    const fetchMock = vi.fn(async (url: unknown, init?: RequestInit) => {
+      capturedUrl = String(url);
+      capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify(
+          makeDoc("articles", "post-beyond-500", {
+            status: "published",
+            visibility: "public",
+          }).document,
+        ),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const db = createFirestoreDbClient({ idToken: "tok-admin", userId: "admin-1" });
+    const upd = await db
+      .from("news_posts")
+      .update({
+        status: "published",
+        visibility: "public",
+        author_uid: "should-not-overwrite",
+        created_at_ts: "should-not-overwrite",
+      })
+      .eq("id", "post-beyond-500");
+
+    expect(upd.error).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(capturedUrl).toContain("/articles/post-beyond-500?");
+    expect(capturedUrl).not.toContain("author_uid");
+    expect(capturedUrl).not.toContain("created_at_ts");
+    const fields = (capturedBody["fields"] ?? {}) as Record<string, unknown>;
+    expect(fields["author_uid"]).toBeUndefined();
+    expect(fields["created_at_ts"]).toBeUndefined();
+    expect(fields["status"]).toEqual({ stringValue: "published" });
+  });
 });

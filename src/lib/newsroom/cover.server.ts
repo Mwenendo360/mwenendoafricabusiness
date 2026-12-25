@@ -637,6 +637,7 @@ async function generateImageBytes(
 ) {
   if (!paidImageGenerationEnabled()) return null;
   if (!hasGeminiApiKey()) return null;
+  if (lastCoverBlock() !== null) return null;
   // Manual newsroom work never pays for artwork: uploads, crops and the
   // 1600 x 900 preview build are deterministic and stay available.
   {
@@ -659,6 +660,16 @@ async function generateImageBytes(
         message:
           "Image generation is unavailable with the current Gemini API key or billing tier. Check Settings > Secrets.",
       };
+    } else if (err instanceof GeminiApiError && err.status === 429) {
+      lastTerminalImageError = {
+        at: Date.now(),
+        status: 429,
+        message:
+          "Image generation is paused due to Gemini rate limit or quota exhaustion. Using fallback artwork until quota resets.",
+      };
+      console.warn(
+        `[cover] image generation paused (429 quota/rate limit) size=${API_SIZE[size]} — falling back to existing/branded artwork`,
+      );
     } else {
       console.error(
         `[cover] image generation failed size=${API_SIZE[size]} quality=${quality}:`,

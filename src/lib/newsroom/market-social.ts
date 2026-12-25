@@ -40,6 +40,8 @@ export const marketProjectSchema = z
     start: z.number().int(),
     end: z.number().int(),
     sound: z.boolean().default(true),
+    soundStyle: z.enum(["broadcast", "editorial", "pulse", "minimal"]).optional(),
+    soundVolume: z.number().min(0).max(1).optional(),
   })
   .refine(
     (p) =>

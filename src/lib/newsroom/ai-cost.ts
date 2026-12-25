@@ -43,6 +43,7 @@ export const DEFAULT_AI_COST: AiCostConfig = {
 /** Rough USD per 1M tokens, used only for budgeting/reporting estimates. */
 export const MODEL_PRICING: Record<string, { in: number; out: number }> = {
   "gemini-3.5-flash-lite": { in: 0.1, out: 0.4 },
+  "gemini-helium": { in: 0.2, out: 0.8 },
   "gemini-4-hydrogen": { in: 0.35, out: 1.5 },
   "gemini-4-neon": { in: 1.25, out: 5.0 },
   "gemini-3.8-flash-lite-tts": { in: 0.15, out: 0.6 },

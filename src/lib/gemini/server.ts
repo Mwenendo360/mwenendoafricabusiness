@@ -3,7 +3,8 @@ import { GoogleGenAI } from "@google/genai";
 const USER_AGENT_HEADER = { "User-Agent": "aistudio-build" } as const;
 
 export const GEMINI_MODELS = {
-  text: "gemini-4-hydrogen",
+  text: "gemini-helium",
+  hydrogen: "gemini-4-hydrogen",
   pro: "gemini-4-neon",
   lite: "gemini-3.5-flash-lite",
   image: "gemini-3.1-flash-lite-image",
@@ -35,7 +36,10 @@ export function getGeminiClient(): GoogleGenAI {
   if (!_ai) {
     _ai = new GoogleGenAI({
       apiKey,
-      httpOptions: { headers: USER_AGENT_HEADER },
+      httpOptions: {
+        headers: USER_AGENT_HEADER,
+        retryOptions: { attempts: 1 },
+      },
     });
   }
   return _ai;
@@ -137,6 +141,53 @@ function extractInteractionText(interaction: {
   return parts.join("").trim();
 }
 
+const rateLimitedModels = new Map<string, number>();
+
+export function isModelRateLimited(model: string): boolean {
+  const until = rateLimitedModels.get(model);
+  if (!until) return false;
+  if (until <= Date.now()) {
+    rateLimitedModels.delete(model);
+    return false;
+  }
+  return true;
+}
+
+export function isCapacityOrQuotaError(status: number, message = ""): boolean {
+  return (
+    status === 429 ||
+    status === 503 ||
+    status === 502 ||
+    status === 504 ||
+    /RESOURCE_EXHAUSTED|high demand|spikes in demand|overloaded|service unavailable|temporarily unavailable|capacity/i.test(
+      message,
+    )
+  );
+}
+
+export function noteModelRateLimited(model: string, message = ""): void {
+  if (!model || model === GEMINI_MODELS.lite) return;
+  const isDailyOrZeroQuota =
+    /per day|requests per day|limit:\s*0|check your billing/i.test(message);
+  const isTemporaryHighDemand =
+    /high demand|spikes in demand|503|service unavailable|overloaded/i.test(message);
+  const ttlMs = isDailyOrZeroQuota ? 60 * 60_000 : isTemporaryHighDemand ? 3 * 60_000 : 10 * 60_000;
+  rateLimitedModels.set(model, Date.now() + ttlMs);
+}
+
+export function resolveFallbackModel(requested: string): string {
+  if (!requested || requested === GEMINI_MODELS.lite) return requested || GEMINI_MODELS.lite;
+  if (!isModelRateLimited(requested)) return requested;
+  if (requested !== GEMINI_MODELS.text && !isModelRateLimited(GEMINI_MODELS.text)) {
+    return GEMINI_MODELS.text;
+  }
+  return GEMINI_MODELS.lite;
+}
+
+export function clearModelRateLimitsForTest(): void {
+  rateLimitedModels.clear();
+}
+
 export function classifyGeminiError(err: unknown): GeminiApiError {
   if (err instanceof GeminiApiError) return err;
   const record =
@@ -169,6 +220,17 @@ export function classifyGeminiError(err: unknown): GeminiApiError {
     return new GeminiApiError(
       status === 402 ? 402 : 403,
       "Please check your Gemini API key or billing tier in Settings > Secrets.",
+    );
+  }
+  if (
+    status === 503 ||
+    /high demand|spikes in demand|temporarily unavailable|service unavailable|overloaded/i.test(msg)
+  ) {
+    return new GeminiApiError(
+      503,
+      msg.includes("high demand")
+        ? msg
+        : "Gemini is currently experiencing high demand. Please try again in a moment.",
     );
   }
   return new GeminiApiError(status, msg);
@@ -212,30 +274,38 @@ export async function geminiText(opts: {
   maxTokens?: number;
   timeoutMs?: number;
 }): Promise<string> {
-  const model = opts.model ?? GEMINI_MODELS.text;
-  try {
+  const requestedModel = opts.model ?? GEMINI_MODELS.text;
+  let model = resolveFallbackModel(requestedModel);
+  const attemptText = async (targetModel: string): Promise<string> => {
     const ai = getGeminiClient();
-    const generationConfig = buildGenerationConfig(model, opts.maxTokens);
+    const generationConfig = buildGenerationConfig(targetModel, opts.maxTokens);
+    const reqOpts =
+      opts.timeoutMs || targetModel !== GEMINI_MODELS.lite
+        ? {
+            ...(opts.timeoutMs ? { timeout: opts.timeoutMs } : {}),
+            ...(targetModel !== GEMINI_MODELS.lite ? { maxRetries: 0 } : {}),
+          }
+        : undefined;
     let interaction = await ai.interactions.create(
       {
-        model,
+        model: targetModel,
         input: buildTextOrMultimodalInput(opts.user, opts.image),
         system_instruction: opts.system,
         ...(generationConfig ? { generation_config: generationConfig } : {}),
         store: false,
       },
-      opts.timeoutMs ? { timeout: opts.timeoutMs } : undefined,
+      reqOpts,
     );
     let text = extractInteractionText(interaction as never);
     if (!text && interaction.status === "incomplete" && generationConfig) {
       interaction = await ai.interactions.create(
         {
-          model,
+          model: targetModel,
           input: buildTextOrMultimodalInput(opts.user, opts.image),
           system_instruction: opts.system,
           store: false,
         },
-        opts.timeoutMs ? { timeout: opts.timeoutMs } : undefined,
+        reqOpts,
       );
       text = extractInteractionText(interaction as never);
     }
@@ -245,8 +315,22 @@ export async function geminiText(opts: {
       );
     }
     return text;
+  };
+  try {
+    return await attemptText(model);
   } catch (err) {
-    throw classifyGeminiError(err);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const classified = classifyGeminiError(err);
+    if (isCapacityOrQuotaError(classified.status, rawMsg) && model !== GEMINI_MODELS.lite) {
+      noteModelRateLimited(model, rawMsg);
+      model = resolveFallbackModel(model);
+      try {
+        return await attemptText(model);
+      } catch (fallbackErr) {
+        throw classifyGeminiError(fallbackErr);
+      }
+    }
+    throw classified;
   }
 }
 
@@ -293,36 +377,44 @@ export async function geminiJsonWithUsage<T>(opts: {
   maxTokens?: number;
   timeoutMs?: number;
 }): Promise<{ data: T; promptTokens: number; completionTokens: number; model: string }> {
-  const model = opts.model ?? GEMINI_MODELS.text;
-  try {
+  const requestedModel = opts.model ?? GEMINI_MODELS.text;
+  let model = resolveFallbackModel(requestedModel);
+  const runOnce = async (targetModel: string) => {
     const ai = getGeminiClient();
-    const generationConfig = buildGenerationConfig(model, opts.maxTokens);
+    const generationConfig = buildGenerationConfig(targetModel, opts.maxTokens);
+    const reqOpts =
+      opts.timeoutMs || targetModel !== GEMINI_MODELS.lite
+        ? {
+            ...(opts.timeoutMs ? { timeout: opts.timeoutMs } : {}),
+            ...(targetModel !== GEMINI_MODELS.lite ? { maxRetries: 0 } : {}),
+          }
+        : undefined;
     const responseFormat = opts.schema
       ? { type: "text" as const, mime_type: "application/json" as const, schema: opts.schema }
       : { type: "text" as const, mime_type: "application/json" as const };
     let interaction = await ai.interactions.create(
       {
-        model,
+        model: targetModel,
         input: buildTextOrMultimodalInput(opts.user, opts.image),
         system_instruction: opts.system,
         ...(generationConfig ? { generation_config: generationConfig } : {}),
         response_format: responseFormat,
         store: false,
       },
-      opts.timeoutMs ? { timeout: opts.timeoutMs } : undefined,
+      reqOpts,
     );
     let raw = extractInteractionText(interaction as never);
     let parsed = extractFirstJson<T>(raw);
     if (parsed === undefined && interaction.status === "incomplete" && generationConfig) {
       interaction = await ai.interactions.create(
         {
-          model,
+          model: targetModel,
           input: buildTextOrMultimodalInput(opts.user, opts.image),
           system_instruction: opts.system,
           response_format: responseFormat,
           store: false,
         },
-        opts.timeoutMs ? { timeout: opts.timeoutMs } : undefined,
+        reqOpts,
       );
       raw = extractInteractionText(interaction as never);
       parsed = extractFirstJson<T>(raw);
@@ -339,9 +431,23 @@ export async function geminiJsonWithUsage<T>(opts: {
     const completionTokens = Number(
       interaction.usage?.total_output_tokens ?? Math.ceil(raw.length / 4),
     );
-    return { data: parsed, promptTokens, completionTokens, model };
+    return { data: parsed, promptTokens, completionTokens, model: targetModel };
+  };
+  try {
+    return await runOnce(model);
   } catch (err) {
-    throw classifyGeminiError(err);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const classified = classifyGeminiError(err);
+    if (isCapacityOrQuotaError(classified.status, rawMsg) && model !== GEMINI_MODELS.lite) {
+      noteModelRateLimited(model, rawMsg);
+      model = resolveFallbackModel(model);
+      try {
+        return await runOnce(model);
+      } catch (fallbackErr) {
+        throw classifyGeminiError(fallbackErr);
+      }
+    }
+    throw classified;
   }
 }
 
@@ -372,36 +478,44 @@ export async function geminiMultimodalJson<T>(opts: {
   maxTokens?: number;
   timeoutMs?: number;
 }): Promise<T> {
-  const model = opts.model ?? GEMINI_MODELS.pro;
-  try {
+  const requestedModel = opts.model ?? GEMINI_MODELS.pro;
+  let model = resolveFallbackModel(requestedModel);
+  const runOnce = async (targetModel: string): Promise<T> => {
     const ai = getGeminiClient();
-    const generationConfig = buildGenerationConfig(model, opts.maxTokens);
+    const generationConfig = buildGenerationConfig(targetModel, opts.maxTokens);
+    const reqOpts =
+      opts.timeoutMs || targetModel !== GEMINI_MODELS.lite
+        ? {
+            ...(opts.timeoutMs ? { timeout: opts.timeoutMs } : {}),
+            ...(targetModel !== GEMINI_MODELS.lite ? { maxRetries: 0 } : {}),
+          }
+        : undefined;
     const responseFormat = opts.schema
       ? { type: "text" as const, mime_type: "application/json" as const, schema: opts.schema }
       : { type: "text" as const, mime_type: "application/json" as const };
     let interaction = await ai.interactions.create(
       {
-        model,
+        model: targetModel,
         input: opts.parts as never,
         system_instruction: opts.system,
         ...(generationConfig ? { generation_config: generationConfig } : {}),
         response_format: responseFormat,
         store: false,
       },
-      opts.timeoutMs ? { timeout: opts.timeoutMs } : undefined,
+      reqOpts,
     );
     let raw = extractInteractionText(interaction as never);
     let parsed = extractFirstJson<T>(raw);
     if (parsed === undefined && interaction.status === "incomplete" && generationConfig) {
       interaction = await ai.interactions.create(
         {
-          model,
+          model: targetModel,
           input: opts.parts as never,
           system_instruction: opts.system,
           response_format: responseFormat,
           store: false,
         },
-        opts.timeoutMs ? { timeout: opts.timeoutMs } : undefined,
+        reqOpts,
       );
       raw = extractInteractionText(interaction as never);
       parsed = extractFirstJson<T>(raw);
@@ -412,8 +526,22 @@ export async function geminiMultimodalJson<T>(opts: {
       );
     }
     return parsed;
+  };
+  try {
+    return await runOnce(model);
   } catch (err) {
-    throw classifyGeminiError(err);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const classified = classifyGeminiError(err);
+    if (isCapacityOrQuotaError(classified.status, rawMsg) && model !== GEMINI_MODELS.lite) {
+      noteModelRateLimited(model, rawMsg);
+      model = resolveFallbackModel(model);
+      try {
+        return await runOnce(model);
+      } catch (fallbackErr) {
+        throw classifyGeminiError(fallbackErr);
+      }
+    }
+    throw classified;
   }
 }
 
@@ -469,6 +597,13 @@ export async function geminiGenerateImage(opts: {
   referenceImages?: Array<{ base64: string; mimeType: string }>;
   model?: string;
 }): Promise<{ base64: string; mimeType: string } | null> {
+  const targetModel = opts.model ?? GEMINI_MODELS.image;
+  if (isModelRateLimited(targetModel)) {
+    throw new GeminiApiError(
+      429,
+      "Gemini rate limit or quota reached. Please try again in a moment or check your billing tier.",
+    );
+  }
   try {
     const ai = getGeminiClient();
     const input =
@@ -483,15 +618,18 @@ export async function geminiGenerateImage(opts: {
           ]
         : opts.prompt;
 
-    const interaction = await ai.interactions.create({
-      model: opts.model ?? GEMINI_MODELS.image,
-      input,
-      response_format: {
-        type: "image",
-        aspect_ratio: opts.aspectRatio ?? "16:9",
+    const interaction = await ai.interactions.create(
+      {
+        model: targetModel,
+        input,
+        response_format: {
+          type: "image",
+          aspect_ratio: opts.aspectRatio ?? "16:9",
+        },
+        store: false,
       },
-      store: false,
-    });
+      { maxRetries: 0 },
+    );
 
     const img = interaction.output_image;
     if (img?.data) {
@@ -508,7 +646,12 @@ export async function geminiGenerateImage(opts: {
     }
     return null;
   } catch (err) {
-    throw classifyGeminiError(err);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const classified = classifyGeminiError(err);
+    if (classified.status === 429) {
+      noteModelRateLimited(targetModel, rawMsg);
+    }
+    throw classified;
   }
 }
 

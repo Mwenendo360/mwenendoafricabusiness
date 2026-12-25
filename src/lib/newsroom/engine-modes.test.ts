@@ -41,10 +41,12 @@ import {
   runNewsroomNow,
   saveNewsroomSettings,
   updateLeadStatus,
+  writeLeadWithAiNow,
 } from "./commandcentre.functions";
 import { mergeConfig } from "./config";
-import { newsroomTick } from "./pipeline.server";
+import { extractVerifiedEvidence, newsroomTick, selectableLeadStatuses } from "./pipeline.server";
 import { admitForPublication } from "./publication-queue.server";
+import { forwardStatus } from "./workflow";
 
 describe("Newsroom 3-part Automation Engine (Autonomous / Hybrid / Manual)", () => {
   beforeEach(() => {
@@ -148,5 +150,46 @@ describe("Newsroom 3-part Automation Engine (Autonomous / Hybrid / Manual)", () 
     const health = await getFeedHealth({} as never);
     expect(health.health.status).toBe("healthy");
     expect(health.agentTasks.total).toBeGreaterThan(0);
+  });
+
+  it("supports internal AI writer mode, pre-verified writing leads, and writeLeadWithAiNow", async () => {
+    expect(forwardStatus("written", "researching")).toBe("writing");
+    expect(forwardStatus("written", "publishing")).toBe("publishing");
+    expect(selectableLeadStatuses({ writer_mode: "internal" })).toEqual(
+      expect.arrayContaining(["writing", "written"]),
+    );
+    expect(selectableLeadStatuses({ writer_mode: "agent" })).not.toContain("writing");
+    expect(selectableLeadStatuses({ writer_mode: "agent" })).not.toContain("written");
+
+    const extracted = extractVerifiedEvidence({
+      evidence: {
+        "0": {
+          url: "https://centralbank.go.ke/rate-decision",
+          domain: "centralbank.go.ke",
+          title: "CBK holds policy rate",
+          excerpt: "MPC keeps CBR unchanged.",
+        },
+        "1": { url: "not-a-url", title: "Ignore invalid" },
+      },
+    } as never);
+    expect(extracted).toHaveLength(1);
+    expect(extracted[0]?.url).toBe("https://centralbank.go.ke/rate-decision");
+
+    const overview = await getNewsroomOverview({} as never);
+    const targetLead = overview.leads[0];
+    expect(targetLead).toBeDefined();
+
+    await updateLeadStatus({ id: targetLead.id, action: "approve" } as never);
+    await saveNewsroomSettings({ config: { writer_mode: "internal", operating_mode: "autonomous" } } as never);
+
+    const written = (await writeLeadWithAiNow({ id: targetLead.id } as never)) as {
+      outcome?: string;
+    };
+    expect(written.outcome).toBe("published");
+
+    const afterWrite = await getNewsroomOverview({} as never);
+    const updated = afterWrite.leads.find((l) => l.id === targetLead.id);
+    expect(updated?.status).toBe("published");
+    expect(updated?.last_error).toBeNull();
   });
 });

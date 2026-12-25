@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const database = vi.hoisted(() => ({ insert: vi.fn() }));
 vi.mock("@/lib/firebase/db.server", () => ({
+  isFirestoreQuotaCooldownActive: () => false,
   firestoreAdmin: {
     from: (table: string) => {
       const query = {

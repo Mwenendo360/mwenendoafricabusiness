@@ -53,7 +53,7 @@ import {
   recommendDistribution,
 } from "./editorial-brain";
 import { DEFAULT_PLACEMENTS, type ContentTypeValue } from "@/lib/news-placement";
-import { generateNewsroomCover } from "./cover.server";
+import { generateNewsroomCover, lastCoverBlock, withAutonomousImageGeneration } from "./cover.server";
 import { fingerprint, isDuplicate, similarity, tokenise } from "./dedupe";
 import {
   admitForPublication,
@@ -71,7 +71,7 @@ import { entityBriefing, auditDraftTitles } from "./entities.server";
 import { finalConsistencyCheck, consistencyDirective } from "./consistency.server";
 
 import {
-  articleStyleGuide,
+  compactArticleStyleGuide,
   BANNED_OPENER_PREFIX,
   genericSubheadings,
   CONVERSATIONAL_EXPLAINER_DIRECTIVE,
@@ -169,6 +169,53 @@ function withAutoRecoveryCount(value: unknown, count: number): LeadSignal[] {
     ...normaliseLeadSignals(value).filter((signal) => signal["kind"] !== "recovery_meta"),
     { kind: "recovery_meta", auto_recoveries: count },
   ];
+}
+
+export function extractVerifiedEvidence(lead: Partial<Lead>): Array<{
+  title: string;
+  url: string;
+  domain: string;
+  tier: number;
+  excerpt: string;
+  credible?: boolean;
+}> {
+  const raw = Array.isArray(lead.evidence)
+    ? lead.evidence
+    : lead.evidence && typeof lead.evidence === "object"
+      ? Object.entries(lead.evidence as Record<string, unknown>)
+          .filter(([k]) => /^\d+$/.test(k))
+          .sort(([a], [b]) => Number(a) - Number(b))
+          .map(([, v]) => v)
+      : [];
+  const out: Array<{
+    title: string;
+    url: string;
+    domain: string;
+    tier: number;
+    excerpt: string;
+    credible?: boolean;
+  }> = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const url = typeof row.url === "string" ? row.url.trim() : "";
+    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    const title = String(row.title ?? "").trim();
+    const excerpt = String(row.excerpt ?? row.snippet ?? "").trim();
+    if (!title && !excerpt) continue;
+    seen.add(url);
+    out.push({
+      title: title || domainOf(url) || "Source",
+      url,
+      domain: String(row.domain ?? "").trim() || domainOf(url) || "source",
+      tier: Number.isFinite(Number(row.tier)) ? Number(row.tier) : 2,
+      excerpt: (excerpt || title).slice(0, 6000),
+      credible: typeof row.credible === "boolean" ? row.credible : true,
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
 }
 
 // ── Settings & logging ─────────────────────────────────────────────────────
@@ -333,8 +380,8 @@ export function holdSecondsFor(lead: Partial<Lead>, cfg: Partial<NewsroomConfig>
   return Number(cfg.review_hold_seconds ?? 0);
 }
 
-const WRITE_TIMEOUT_MS = 50_000;
-const VERIFY_TIMEOUT_MS = 40_000;
+const WRITE_TIMEOUT_MS = 90_000;
+const VERIFY_TIMEOUT_MS = 45_000;
 /** Wall-clock budget for one cycle. Measured runs die somewhere past ~90s in the
  *  serverless runtime, so the cycle keeps itself well inside that and defers the
  *  rest of the queue to the next tick instead of being killed mid-flight. */
@@ -352,10 +399,13 @@ class StageBudgetError extends Error {}
 
 /** Reject (rather than hang) when an AI stage overruns its budget. */
 function withStageTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
-  return Promise.race([
-    p,
-    new Promise<T>((_, reject) => setTimeout(() => reject(new StageBudgetError(message)), ms)),
-  ]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<T>((_, reject) => {
+    timer = setTimeout(() => reject(new StageBudgetError(message)), ms);
+  });
+  return Promise.race([p, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
 }
 
 /** How many independent sources the research desk will carry into writing. */
@@ -1128,7 +1178,7 @@ ${Array.isArray(sig?.seo?.related_questions) && sig.seo.related_questions.length
  * the expensive writer. Complex, interpretive or high-risk stories keep the
  * standard model.
  */
-const ROUTINE_WRITE_FORMATS = ["news", "brief", "update", "roundup", "report"];
+const ROUTINE_WRITE_FORMATS = ["news", "news-story", "brief", "update", "roundup", "report"];
 
 function writerTierFor(
   lead: Lead,
@@ -1187,13 +1237,14 @@ async function writeArticle(
   /** Verified current titles for everyone named in the sources. */
   entityBrief: string | null = null,
 ) {
-  const memoryBriefing = (
-    await buildEditorialMemory(
+  const [memoryRes, styleGuide] = await Promise.all([
+    buildEditorialMemory(
       cfg.learning_enabled !== false,
       cfg.intelligence?.analytics_learning_enabled !== false,
-    )
-  ).briefing.slice(0, 1200);
-  const styleGuide = await articleStyleGuide();
+    ).catch(() => ({ briefing: "", sourcePerformance: {} })),
+    compactArticleStyleGuide(),
+  ]);
+  const memoryBriefing = memoryRes.briefing.slice(0, 1200);
   const sources = packSources(evidence);
 
   return enforceHouseStyleOnDraft(
@@ -1209,6 +1260,10 @@ async function writeArticle(
         }>({
           name: "emit_article",
           essential: true,
+          // Full article + structured metadata needs headroom beyond the default lite cap.
+          maxTokens: 4_096,
+          timeoutMs: 65_000,
+          maxAttempts: 2,
           // Same lead + same evidence set = same draft. Stops a downstream failure
           // (verification, imaging, publishing) from re-billing the writer on retry.
           dedupeKey: `article:${lead.id}:${sources.length}:${pivot ? "pivot" : "main"}:${verificationBrief ? "v" : "n"}:${entityBrief ? "e" : "n"}`,
@@ -1666,6 +1721,8 @@ async function factCheckArticle(
     // Contested facts and sourcing need real reasoning: never downgraded.
     complex: true,
     essential: true,
+    timeoutMs: 35_000,
+    maxAttempts: 2,
     // Identical draft + identical evidence gives an identical verdict.
     dedupeKey: `factcheck:${article.headline.slice(0, 120)}:${article.body_md.length}:${evidence.length}`,
     cacheTtlMinutes: 180,
@@ -1885,6 +1942,22 @@ export class DuplicateCoverageError extends Error {
   }
 }
 
+/** Raised for deterministic editorial/auth/validation blocks that must not be retried. */
+export class NonRetryablePublishError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NonRetryablePublishError";
+  }
+}
+
+function isDeterministicPublishError(err: unknown): boolean {
+  if (err instanceof DuplicateCoverageError || err instanceof NonRetryablePublishError) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /Publication blocked|No admin publisher account configured|Duplicate coverage|Missing required|cannot publish under/i.test(
+    msg,
+  );
+}
+
 /** Named entities and figures a story turns on, used for overlap scoring. */
 function storySignature(text: string): Set<string> {
   const entities = (text.match(/\b[A-Z][A-Za-z']{2,}(?:\s+[A-Z][A-Za-z']{2,}){0,3}/g) ?? [])
@@ -1980,7 +2053,7 @@ async function publishLead(
   cfg: NewsroomConfig,
 ) {
   const owner = await publisherId(cfg);
-  if (!owner) throw new Error("No admin publisher account configured");
+  if (!owner) throw new NonRetryablePublishError("No admin publisher account configured");
 
   // Strip NUL characters and stray "\u0000" escapes before anything touches the
   // database so stored records and JSON payloads stay clean.
@@ -2168,38 +2241,57 @@ async function publishLead(
     if (missing.length) {
       // Draft → classification required → publish. Never draft → publish.
       await logEvent(lead.id, "review", taxonomyBlockMessage(missing), { missing });
-      throw new Error(taxonomyBlockMessage(missing));
+      throw new NonRetryablePublishError(taxonomyBlockMessage(missing));
     }
   }
 
-  const { data: story, error: storyErr } = await firestoreAdmin
-    .from("news_stories")
-    .insert({
-      user_id: owner,
-      title: article.headline.slice(0, 200),
-      headline: article.headline.slice(0, 200),
-      dek: article.standfirst,
-      body_md: bodyWithSources,
-      infographics: ((article as any).infographics ?? []) as never,
-      format_slug: lead.format_slug,
-      status: "published",
-      language_style: cfg.language_style,
-      planning_json: {
-        autonomous: true,
-        lead_id: lead.id,
-        angle: lead.angle,
-        topic: lead.topic,
-        category,
-        confidence,
-      } as never,
-      sources_json: evidence as never,
-      citations_json: (article.citations ?? []) as never,
-      fact_check_json: factcheck as never,
-      seo_json: { meta_description: article.meta_description } as never,
-    } as never)
-    .select("id")
-    .single();
-  if (storyErr) throw new Error(storyErr.message);
+  const storyFields = {
+    user_id: owner,
+    title: article.headline.slice(0, 200),
+    headline: article.headline.slice(0, 200),
+    dek: article.standfirst,
+    body_md: bodyWithSources,
+    infographics: ((article as any).infographics ?? []) as never,
+    format_slug: lead.format_slug,
+    status: "published",
+    language_style: cfg.language_style,
+    planning_json: {
+      autonomous: true,
+      lead_id: lead.id,
+      angle: lead.angle,
+      topic: lead.topic,
+      category,
+      confidence,
+    } as never,
+    sources_json: evidence as never,
+    citations_json: (article.citations ?? []) as never,
+    fact_check_json: factcheck as never,
+    seo_json: { meta_description: article.meta_description } as never,
+  };
+  let story: { id: string } | null = null;
+  if (lead.story_id) {
+    const { data: updatedStory } = await firestoreAdmin
+      .from("news_stories")
+      .update(storyFields as never)
+      .eq("id", lead.story_id)
+      .select("id")
+      .maybeSingle();
+    if (updatedStory?.id) story = updatedStory as { id: string };
+  }
+  if (!story) {
+    const { data: insertedStory, error: storyErr } = await firestoreAdmin
+      .from("news_stories")
+      .insert(storyFields as never)
+      .select("id")
+      .single();
+    if (storyErr) throw new Error(storyErr.message);
+    story = insertedStory as { id: string };
+    lead.story_id = story.id;
+    await firestoreAdmin
+      .from("newsroom_leads")
+      .update({ story_id: story.id } as never)
+      .eq("id", lead.id);
+  }
 
   // Artwork — MANDATORY. Preference order: a photograph recovered from the
   // original coverage whose ownership is established (credited to the owner),
@@ -2252,34 +2344,37 @@ async function publishLead(
   }
 
   if (!cover) {
-    cover = await generateNewsroomCover({
-      ownerId: owner,
-      storyId: story.id as string,
-      headline: article.headline,
-      standfirst: article.standfirst,
-      topic: category,
-      purpose: "article-preview",
-      articleBody: article.body_md,
-      dataVisual: previewGraphic,
-      humanImageSource,
-      humanImageCredit,
-    });
+    cover = await withAutonomousImageGeneration(() =>
+      generateNewsroomCover({
+        ownerId: owner,
+        storyId: story.id as string,
+        headline: article.headline,
+        standfirst: article.standfirst,
+        topic: category,
+        purpose: "article-preview",
+        articleBody: article.body_md,
+        dataVisual: previewGraphic,
+        humanImageSource,
+        humanImageCredit,
+      }),
+    );
   }
-  const { paidImageGenerationEnabled } = await import("./cover.server");
-  if (!cover && paidImageGenerationEnabled()) {
-    cover = await generateNewsroomCover({
-      ownerId: owner,
-      storyId: story.id as string,
-      headline: article.headline,
-      standfirst: article.standfirst,
-      topic: category,
-      purpose: "article-preview",
-      variant: "retry",
-      articleBody: article.body_md,
-      dataVisual: previewGraphic,
-      humanImageSource,
-      humanImageCredit,
-    });
+  if (!cover && !lastCoverBlock()) {
+    cover = await withAutonomousImageGeneration(() =>
+      generateNewsroomCover({
+        ownerId: owner,
+        storyId: story.id as string,
+        headline: article.headline,
+        standfirst: article.standfirst,
+        topic: category,
+        purpose: "article-preview",
+        variant: "retry",
+        articleBody: article.body_md,
+        dataVisual: previewGraphic,
+        humanImageSource,
+        humanImageCredit,
+      }),
+    );
   }
   // A missing picture must never hold a finished, verified article back.
   // Use the credited source photograph when we have one, otherwise the
@@ -2361,66 +2456,85 @@ async function publishLead(
     slug = `${slugify(article.headline)}-${Math.random().toString(36).slice(2, 7)}`;
   }
 
-  const { data: post, error: postErr } = await firestoreAdmin
-    .from("news_posts")
-    .insert({
-      user_id: owner,
-      title: article.headline.slice(0, 200),
-      slug,
-      excerpt: article.standfirst,
-      body: bodyWithSources,
-      infographics: ((article as any).infographics ?? []) as never,
-      category,
-      franchise:
-        franchiseFor((article as any).franchise)?.slug ??
-        guessFranchise({
-          headline: article.headline,
-          standfirst: article.standfirst,
-          bodyMd: bodyWithSources,
-          category,
-        }),
-      so_what: (() => {
-        const questions = parseSoWhatItems((article as any).so_what);
-        return (questions.length ? { questions } : null) as never;
-      })(),
-      extra_categories: [], // house rule: one article, one category
-      section: taxonomy.section,
-      subsection: taxonomy.subsection,
-      sectors: taxonomy.sectors,
-      geo_scope: filing.geo,
-      geographies: filing.places,
-      classification_confidence: filing.confidence,
-      classification_needs_review: filing.needsReview,
-      classification_meta: {
-        method: filing.method,
-        article_type: filing.articleType,
-        rationale: filing.rationale,
-        scores: filing.scores,
-        classified_at: new Date().toISOString(),
-      },
-      tags: (article.tags ?? []).slice(0, 8),
-      author_name: "Mwenendo",
-      status: "published",
-      published_at: new Date().toISOString(),
-      surfaces: ["news"],
-      content_type: contentType,
-      placements,
-      // news_posts.priority is constrained to 1-5, while newsroom leads can
-      // carry higher queue-jumping values (manual intake uses 9/10).
-      priority: Math.max(1, Math.min(5, Math.round(Number(lead.priority) || 3))),
-      visibility: "public",
-      cover_image_url: cover?.url ?? null,
-      cover_alt: cover?.alt ?? null,
-      image_type: coverType,
-      image_caption: coverCaption,
-      image_credit: cover?.caption ?? null,
-      attribution_class: attribution.classification,
-      attribution_credits: attribution.credits as never,
-      original_label: attribution.label,
-    } as never)
-    .select("id, slug")
-    .single();
-  if (postErr) throw new Error(postErr.message);
+  const postFields = {
+    user_id: owner,
+    title: article.headline.slice(0, 200),
+    slug,
+    excerpt: article.standfirst,
+    body: bodyWithSources,
+    infographics: ((article as any).infographics ?? []) as never,
+    category,
+    franchise:
+      franchiseFor((article as any).franchise)?.slug ??
+      guessFranchise({
+        headline: article.headline,
+        standfirst: article.standfirst,
+        bodyMd: bodyWithSources,
+        category,
+      }),
+    so_what: (() => {
+      const questions = parseSoWhatItems((article as any).so_what);
+      return (questions.length ? { questions } : null) as never;
+    })(),
+    extra_categories: [], // house rule: one article, one category
+    section: taxonomy.section,
+    subsection: taxonomy.subsection,
+    sectors: taxonomy.sectors,
+    geo_scope: filing.geo,
+    geographies: filing.places,
+    classification_confidence: filing.confidence,
+    classification_needs_review: filing.needsReview,
+    classification_meta: {
+      method: filing.method,
+      article_type: filing.articleType,
+      rationale: filing.rationale,
+      scores: filing.scores,
+      classified_at: new Date().toISOString(),
+    },
+    tags: (article.tags ?? []).slice(0, 8),
+    author_name: "Mwenendo",
+    status: "published",
+    published_at: new Date().toISOString(),
+    surfaces: ["news"],
+    content_type: contentType,
+    placements,
+    // news_posts.priority is constrained to 1-5, while newsroom leads can
+    // carry higher queue-jumping values (manual intake uses 9/10).
+    priority: Math.max(1, Math.min(5, Math.round(Number(lead.priority) || 3))),
+    visibility: "public",
+    cover_image_url: cover?.url ?? null,
+    cover_alt: cover?.alt ?? null,
+    image_type: coverType,
+    image_caption: coverCaption,
+    image_credit: cover?.caption ?? null,
+    attribution_class: attribution.classification,
+    attribution_credits: attribution.credits as never,
+    original_label: attribution.label,
+  };
+  let post: { id: string; slug: string } | null = null;
+  if (lead.post_id) {
+    const { data: updatedPost } = await firestoreAdmin
+      .from("news_posts")
+      .update(postFields as never)
+      .eq("id", lead.post_id)
+      .select("id, slug")
+      .maybeSingle();
+    if (updatedPost?.id) post = updatedPost as { id: string; slug: string };
+  }
+  if (!post) {
+    const { data: insertedPost, error: postErr } = await firestoreAdmin
+      .from("news_posts")
+      .insert(postFields as never)
+      .select("id, slug")
+      .single();
+    if (postErr) throw new Error(postErr.message);
+    post = insertedPost as { id: string; slug: string };
+    lead.post_id = post.id;
+    await firestoreAdmin
+      .from("newsroom_leads")
+      .update({ post_id: post.id } as never)
+      .eq("id", lead.id);
+  }
 
   await firestoreAdmin
     .from("news_stories")
@@ -2480,12 +2594,12 @@ async function publishLead(
           .from("newsroom_leads")
           .update(
             (score.band === "reject"
-              ? { status: "dismissed", needs_review: false, review_reason: note }
+              ? { status: "rejected", needs_review: false, review_reason: note }
               : { status: "needs_review", needs_review: true, review_reason: note }) as never,
           )
           .eq("id", lead.id);
       }
-      throw new Error(`Publication blocked — ${gate.reasons.join(" ")}`);
+      throw new NonRetryablePublishError(`Publication blocked — ${gate.reasons.join(" ")}`);
     }
   }
 
@@ -2538,16 +2652,55 @@ async function publishedTodayCount() {
 // ── Lead processing (research → publish) ───────────────────────────────────
 
 export async function processLead(lead: Lead, cfg: NewsroomConfig) {
+  const processStart = Date.now();
+  const savedPayload =
+    lead.publish_payload && typeof lead.publish_payload === "object"
+      ? (lead.publish_payload as Record<string, any>)
+      : null;
+  const savedArticle =
+    savedPayload?.article &&
+    typeof savedPayload.article === "object" &&
+    typeof savedPayload.article.body_md === "string" &&
+    savedPayload.article.body_md.trim().length > 0
+      ? (savedPayload.article as Awaited<ReturnType<typeof writeArticle>>)
+      : null;
+  const savedEvidence =
+    Array.isArray(savedPayload?.evidence) && savedPayload.evidence.length > 0
+      ? (savedPayload.evidence as any[])
+      : [];
+  const hasDraftCheckpoint = Boolean(savedArticle && savedPayload?.stage === "drafted");
+  const hasVerifiedCheckpoint = Boolean(
+    savedArticle && savedPayload?.factcheck && savedPayload?.stage === "verified",
+  );
+
+  const wasAlreadyWriting =
+    lead.status === "writing" || lead.status === "written" || hasDraftCheckpoint || hasVerifiedCheckpoint;
+  const preVerifiedEvidence =
+    savedEvidence.length > 0
+      ? savedEvidence
+      : wasAlreadyWriting
+        ? extractVerifiedEvidence(lead)
+        : [];
+  const hasPreVerifiedEvidence = preVerifiedEvidence.length > 0;
+
+  const nextAttempt = (Number.isFinite(Number(lead.attempts)) ? Number(lead.attempts) : 0) + 1;
+  lead.attempts = nextAttempt;
+
   await firestoreAdmin
     .from("newsroom_leads")
     .update({
       // Forward-only: a lead already inside Write & Verify re-runs there.
       status: forwardStatus(lead.status, "researching"),
-      attempts: lead.attempts + 1,
+      attempts: nextAttempt,
     } as never)
     .eq("id", lead.id);
-  await logEvent(lead.id, "research", `Stage → research (attempt ${lead.attempts + 1})`, {
+  await logEvent(lead.id, "research", `Stage → research (attempt ${nextAttempt})`, {
     from: lead.status,
+    resuming_stage: hasVerifiedCheckpoint
+      ? "verified"
+      : hasDraftCheckpoint
+        ? "drafted"
+        : null,
   });
 
   // Human-directed leads skip the research desk entirely: an editor already
@@ -2601,7 +2754,17 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
   const researchTimeoutMs = isEvergreen
     ? 90_000
     : Math.max(8_000, Math.min(RESEARCH_TIMEOUT_MS, leadSlaMs(cfg) * 0.4));
-  const research = isManual
+  const research = hasPreVerifiedEvidence
+    ? {
+        ok: true as const,
+        thin:
+          !isManual &&
+          !isFeedDirect &&
+          preVerifiedEvidence.length < cfg.require_min_independent_sources,
+        reason: "",
+        evidence: preVerifiedEvidence,
+      }
+    : isManual
     ? {
         ok: true as const,
         thin: false,
@@ -2702,7 +2865,14 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
             }),
           ]);
 
-  if (isManual) {
+  if (hasPreVerifiedEvidence) {
+    await logEvent(
+      lead.id,
+      "research",
+      `Research skipped: lead already verified for writing with ${research.evidence.length} source${research.evidence.length === 1 ? "" : "s"}`,
+      { pre_verified: true, sources: research.evidence.map((e) => e.url) },
+    );
+  } else if (isManual) {
     // Research is NOT repeated for intake work. It only runs as a gap-filler
     // when the editor-supplied material carries no readable text at all, i.e.
     // there is a specific factual gap that writing cannot be built on.
@@ -2730,7 +2900,7 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
     }
   }
 
-  if (isFastTrack) {
+  if (!hasPreVerifiedEvidence && isFastTrack) {
     await logEvent(
       lead.id,
       "research",
@@ -2748,7 +2918,7 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
     );
   }
 
-  if (isFeedDirect) {
+  if (!hasPreVerifiedEvidence && isFeedDirect) {
     await logEvent(
       lead.id,
       "research",
@@ -2763,7 +2933,7 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
     );
   }
 
-  if (!isManual && !isFeedDirect && !isFastTrack)
+  if (!hasPreVerifiedEvidence && !isManual && !isFeedDirect && !isFastTrack)
     await logEvent(
       lead.id,
       "research",
@@ -2847,18 +3017,26 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
   // event, promote the primary/original source, compare the facts and record
   // agreements, conflicts and unverified claims. This never changes the angle:
   // it only strengthens verification and attribution.
-  let verificationBrief: string | null = null;
-  if (isFeedDirect) {
-    // The filing agent already gathered and checked the sources, so the desk
-    // does not repeat the sweep. Fact-checking and prepublish review still run
-    // against the filed evidence.
+  let verificationBrief: string | null =
+    typeof savedPayload?.verificationBrief === "string" ? savedPayload.verificationBrief : null;
+  if (isFeedDirect || hasPreVerifiedEvidence || (isFastTrack && research.evidence.length >= 2)) {
+    // The filing agent, fast-track cluster, or an earlier preparation run already verified these sources.
     await logEvent(
       lead.id,
       "research",
-      isAgentBrief
-        ? "Corroboration sweep skipped: writing from the Agent Brief and its own filed sources."
-        : "Corroboration sweep skipped: writing from the Mwenendo Media Watch filing and its own sources.",
-      { feed_direct: true, agent_brief: isAgentBrief },
+      hasPreVerifiedEvidence
+        ? "Corroboration sweep skipped: reusing pre-verified writing evidence."
+        : isFastTrack
+          ? `Corroboration sweep skipped: ${research.evidence.length} independent credible sources already gathered.`
+          : isAgentBrief
+            ? "Corroboration sweep skipped: writing from the Agent Brief and its own filed sources."
+            : "Corroboration sweep skipped: writing from the Mwenendo Media Watch filing and its own sources.",
+      {
+        feed_direct: isFeedDirect,
+        pre_verified: hasPreVerifiedEvidence,
+        fast_track: isFastTrack,
+        agent_brief: isAgentBrief,
+      },
     );
   } else
     try {
@@ -2944,7 +3122,7 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
   await firestoreAdmin
     .from("newsroom_leads")
     .update({
-      status: "fact_checking",
+      status: forwardStatus(lead.status, "fact_checking"),
       evidence: research.evidence as never,
       risk_flags: clearedFlags as never,
     } as never)
@@ -2954,51 +3132,60 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
   // ── Entity & title verification ──────────────────────────────────────────
   // Establish the CURRENT role of everyone the sources name before a word is
   // written, so no draft inherits a stale office from an older report.
-  let entityBrief: string | null = null;
-  try {
-    const { brief, facts } = await withStageTimeout(
-      entityBriefing(
-        [lead.title, ...research.evidence.map((e) => `${e.title}. ${e.excerpt}`)].join("\n"),
-      ),
-      VERIFY_TIMEOUT_MS,
-      "Entity verification timed out",
-    );
-    entityBrief = brief || null;
-    if (brief) {
+  let entityBrief: string | null =
+    typeof savedPayload?.entityBrief === "string" ? savedPayload.entityBrief : null;
+  if (!hasDraftCheckpoint && !hasVerifiedCheckpoint) {
+    try {
+      const entityTimeout =
+        hasPreVerifiedEvidence || isFastTrack || isFeedDirect
+          ? Math.min(10_000, VERIFY_TIMEOUT_MS)
+          : VERIFY_TIMEOUT_MS;
+      const { brief, facts } = await withStageTimeout(
+        entityBriefing(
+          [lead.title, ...research.evidence.map((e) => `${e.title}. ${e.excerpt}`)].join("\n"),
+        ),
+        entityTimeout,
+        "Entity verification timed out",
+      );
+      entityBrief = brief || null;
+      if (brief) {
+        await logEvent(
+          lead.id,
+          "research",
+          `Verified current titles for the people named in this story${facts.length ? ` (${facts.length} looked up live)` : ""}`,
+          { brief: brief.slice(0, 1200), facts } as never,
+          "info",
+        );
+      }
+    } catch (err) {
       await logEvent(
         lead.id,
         "research",
-        `Verified current titles for the people named in this story${facts.length ? ` (${facts.length} looked up live)` : ""}`,
-        { brief: brief.slice(0, 1200), facts } as never,
-        "info",
+        `Title verification unavailable — the draft will be audited after writing (${err instanceof Error ? err.message : "error"})`,
+        {},
+        "warn",
       );
     }
-  } catch (err) {
-    await logEvent(
-      lead.id,
-      "research",
-      `Title verification unavailable — the draft will be audited after writing (${err instanceof Error ? err.message : "error"})`,
-      {},
-      "warn",
-    );
   }
 
   // Verification is complete. Only now does the lead enter the writing stage,
   // and only now does its writing countdown start.
-  await firestoreAdmin
-    .from("newsroom_leads")
-    .update({
-      status: "writing",
-      write_deadline_at: writeVerifyDeadline(),
-    } as never)
-    .eq("id", lead.id);
-  await logEvent(
-    lead.id,
-    "research",
-    `Verified and cleared for writing with ${research.evidence.length} source${research.evidence.length === 1 ? "" : "s"}`,
-    { sources: research.evidence.length },
-    "info",
-  );
+  if (!wasAlreadyWriting) {
+    await firestoreAdmin
+      .from("newsroom_leads")
+      .update({
+        status: "writing",
+        write_deadline_at: writeVerifyDeadline(),
+      } as never)
+      .eq("id", lead.id);
+    await logEvent(
+      lead.id,
+      "research",
+      `Verified and cleared for writing with ${research.evidence.length} source${research.evidence.length === 1 ? "" : "s"}`,
+      { sources: research.evidence.length },
+      "info",
+    );
+  }
 
   const corroborated = research.evidence.length >= cfg.require_min_independent_sources;
 
@@ -3173,37 +3360,94 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
     return { outcome: "queued_for_agent_writer" as const };
   }
 
-  // Two complete treatments fit inside one newsroom cycle. A third full
-  // write/verify pass repeatedly crossed the cycle deadline and restarted the
-  // lead from research, so unresolved stories now move to editorial review
-  // after the second evidence-backed treatment instead of looping.
-  for (let pass = 0; pass < 2; pass++) {
-    await logEvent(lead.id, "write", pass === 0 ? "Stage → write" : "Stage → rewrite (new angle)", {
-      sources: research.evidence.length,
-      angle: lead.angle,
-      format: lead.format_slug,
-    });
-    article = await withStageTimeout(
-      writeArticle(lead, research.evidence, cfg, pivot, verificationBrief, entityBrief),
-      WRITE_TIMEOUT_MS,
-      "Writing exceeded the per-run writing limit",
-    );
+  if (hasVerifiedCheckpoint && savedArticle) {
+    article = savedArticle;
+    fc = savedPayload!.factcheck as Awaited<ReturnType<typeof factCheckArticle>>;
+    total = Number(savedPayload!.confidence ?? 0);
+    breakdown = savedPayload!.score_breakdown ?? null;
+    riskFlags = Array.isArray(savedPayload!.risk_flags) ? savedPayload!.risk_flags : [];
+    factCheckClean = savedPayload!.factCheckClean !== false;
+    riskBlocks = Boolean(savedPayload!.riskBlocks);
+    blocked = Boolean(savedPayload!.blocked);
+    reason = String(savedPayload!.reason ?? "");
     await logEvent(
       lead.id,
-      "write",
-      `Draft written (${article.body_md.split(/\s+/).length} words)`,
-      { headline: article.headline },
+      "fact_check",
+      "Resumed from verified checkpoint — skipping research, writing, and fact-check",
+      { confidence: total, blocked },
     );
+  } else {
+    // Two complete treatments fit inside one newsroom cycle. A third full
+    // write/verify pass repeatedly crossed the cycle deadline and restarted the
+    // lead from research, so unresolved stories now move to editorial review
+    // after the second evidence-backed treatment instead of looping.
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass === 1 && Date.now() - processStart > 26_000) {
+        await logEvent(
+          lead.id,
+          "write",
+          "Skipping rewrite pass inside current cycle budget to preserve completed draft",
+          {},
+          "warn",
+        );
+        break;
+      }
+      if (pass === 0 && hasDraftCheckpoint && savedArticle) {
+        article = savedArticle;
+        await logEvent(
+          lead.id,
+          "write",
+          "Resumed from drafted checkpoint — proceeding straight to fact-check",
+          { headline: article.headline },
+        );
+      } else {
+        await logEvent(
+          lead.id,
+          "write",
+          pass === 0 ? "Stage → write" : "Stage → rewrite (new angle)",
+          {
+            sources: research.evidence.length,
+            angle: lead.angle,
+            format: lead.format_slug,
+          },
+        );
+        article = await withStageTimeout(
+          writeArticle(lead, research.evidence, cfg, pivot, verificationBrief, entityBrief),
+          WRITE_TIMEOUT_MS,
+          "Writing exceeded the per-run writing limit",
+        );
+        // Checkpoint draft immediately so a timeout in fact-check/consistency
+        // never throws away the completed article on the next tick.
+        const draftedPayload = {
+          stage: "drafted",
+          article,
+          evidence: research.evidence,
+          verificationBrief,
+          entityBrief,
+          drafted_at: new Date().toISOString(),
+        };
+        lead.publish_payload = draftedPayload;
+        await firestoreAdmin
+          .from("newsroom_leads")
+          .update({ publish_payload: draftedPayload as never } as never)
+          .eq("id", lead.id);
+        await logEvent(
+          lead.id,
+          "write",
+          `Draft written (${article.body_md.split(/\s+/).length} words)`,
+          { headline: article.headline },
+        );
+      }
 
-    // The facts were verified before writing began, so this is a final audit of
-    // the draft itself. The lead stays in the writing stage while it runs.
-    await logEvent(lead.id, "fact_check", "Final draft audit", { headline: article.headline });
+      // The facts were verified before writing began, so this is a final audit of
+      // the draft itself. The lead stays in the writing stage while it runs.
+      await logEvent(lead.id, "fact_check", "Final draft audit", { headline: article.headline });
 
-    fc = await withStageTimeout(
-      factCheckArticle(article, research.evidence, cfg),
-      VERIFY_TIMEOUT_MS,
-      "Fact-checking exceeded the per-run verification limit",
-    );
+      fc = await withStageTimeout(
+        factCheckArticle(article, research.evidence, cfg),
+        VERIFY_TIMEOUT_MS,
+        "Fact-checking exceeded the per-run verification limit",
+      );
 
     // Deterministic attribution audit: a claim may only cite a URL that is in
     // the verified evidence set, and the draft may only hyperlink those URLs.
@@ -3430,12 +3674,33 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
           ? "Sources contradict each other"
           : `Confidence ${total} below the ${cfg.auto_publish_min}% publication threshold`;
 
-    if (!blocked || pass === 1) break;
+      if (!blocked || pass === 1) break;
 
-    // This treatment can't run — commission a different, safer piece on the
-    // same subject that the available sourcing does support.
-    const ok = await commissionPivot(reason, "Pivoted to a fresh angle");
-    if (!ok) break;
+      // This treatment can't run — commission a different, safer piece on the
+      // same subject that the available sourcing does support.
+      const ok = await commissionPivot(reason, "Pivoted to a fresh angle");
+      if (!ok) break;
+    }
+
+    const verifiedPayload = {
+      stage: "verified",
+      article,
+      evidence: research.evidence,
+      factcheck: fc,
+      confidence: total,
+      score_breakdown: breakdown,
+      risk_flags: riskFlags,
+      factCheckClean,
+      riskBlocks,
+      blocked,
+      reason,
+      verified_at: new Date().toISOString(),
+    };
+    lead.publish_payload = verifiedPayload;
+    await firestoreAdmin
+      .from("newsroom_leads")
+      .update({ publish_payload: verifiedPayload as never } as never)
+      .eq("id", lead.id);
   }
 
   // Last-resort salvage: no lead is wasted. If the final treatment is clean on
@@ -3723,10 +3988,11 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
       release_after: gate.entry?.release_after ?? null,
     });
     return {
+      outcome: "queued" as const,
       queued: true,
       reason: gate.reason,
       release_after: gate.entry?.release_after ?? null,
-    } as never;
+    };
   }
 
   try {
@@ -3783,8 +4049,8 @@ async function publishResilient(
     try {
       return await publishLead(lead, article, evidence, factcheck, total, cfg);
     } catch (e) {
-      // A duplicate is an editorial decision, not a transient failure.
-      if (e instanceof DuplicateCoverageError) throw e;
+      // Deterministic editorial/auth/validation blocks must not retry or create orphan drafts.
+      if (isDeterministicPublishError(e)) throw e;
       lastErr = e instanceof Error ? e.message : String(e);
       await logEvent(
         lead.id,
@@ -5342,26 +5608,92 @@ export async function getAutomationStatus() {
  *  Time-bounded so a frozen isolate can never latch the newsroom shut. */
 let cycleInFlightUntil = 0;
 
+/** True only when the built-in AI writer is configured to draft and publish autonomously. */
+export function isInternalWriter(cfg: Partial<NewsroomConfig> | null | undefined): boolean {
+  return (
+    String((cfg as { writer_mode?: string } | null | undefined)?.writer_mode ?? "agent") ===
+    "internal"
+  );
+}
+
+/**
+ * Un-strand leads sitting in writing/written when switching to (or running in)
+ * the built-in AI writer mode so exhausted attempt counters or stale agent
+ * deadlines never leave them silently ignored.
+ */
+export async function unstrandWritingLeadsForInternalMode(): Promise<number> {
+  if (!hasFirestoreAdmin()) return 0;
+  const { data } = await firestoreAdmin
+    .from("newsroom_leads")
+    .select("id, attempts, last_error, needs_review, write_deadline_at")
+    .in("status", ["writing", "written"])
+    .limit(200);
+  const rows = (data ?? []) as Array<{
+    id: string;
+    attempts: number | null;
+    last_error: string | null;
+    needs_review: boolean | null;
+    write_deadline_at: string | null;
+  }>;
+  if (!rows.length) return 0;
+  const nowMs = Date.now();
+  const maxInternalMs = WRITE_VERIFY_LIMIT_MINUTES * 60_000;
+  const toReset = rows.filter(
+    (r) =>
+      (r.attempts ?? 0) >= 3 ||
+      Boolean(r.last_error) ||
+      Boolean(r.needs_review) ||
+      !r.write_deadline_at ||
+      Date.parse(r.write_deadline_at) > nowMs + maxInternalMs,
+  );
+  if (!toReset.length) return 0;
+  await firestoreAdmin
+    .from("newsroom_leads")
+    .update({
+      attempts: 0,
+      last_error: null,
+      needs_review: false,
+      review_reason: null,
+      write_deadline_at: writeVerifyDeadline(),
+    } as never)
+    .in(
+      "id",
+      toReset.map((r) => r.id),
+    );
+  return toReset.length;
+}
+
+/** Statuses the tick loop may pick up. Parked `writing` leads stay untouched in agent mode. */
+export function selectableLeadStatuses(cfg: Partial<NewsroomConfig> | null | undefined): string[] {
+  return isInternalWriter(cfg)
+    ? ["discovered", "shortlisted", "writing", "written", "scored"]
+    : ["discovered", "shortlisted", "scored"];
+}
+
 /** Is there work that can move right now? Used to bypass the discovery clock
  *  so in-flight stories publish continuously instead of waiting for a window. */
-async function hasRunnableWork(): Promise<boolean> {
+async function hasRunnableWork(cfg: Partial<NewsroomConfig>): Promise<boolean> {
+  const statuses = isInternalWriter(cfg)
+    ? [
+        "discovered",
+        "shortlisted",
+        "scored",
+        "researching",
+        "writing",
+        "written",
+        "fact_checking",
+        "publishing",
+      ]
+    : ["discovered", "shortlisted", "scored", "researching", "fact_checking", "publishing"];
   const { count } = await firestoreAdmin
     .from("newsroom_leads")
     .select("id", { count: "exact", head: true })
     // "discovered" belongs here: freshly discovered leads are runnable work, and
     // leaving them out meant a cycle that had just found 12 stories still
     // reported "not due" and sat idle until the next discovery window.
-    .in("status", [
-      "discovered",
-      "shortlisted",
-      "scored",
-      "researching",
-      "writing",
-      "fact_checking",
-      "publishing",
-    ])
+    .in("status", statuses)
     .eq("needs_review", false)
-    .lt("attempts", 4);
+    .lt("attempts", 3);
   return (count ?? 0) > 0;
 }
 
@@ -5482,7 +5814,7 @@ export async function newsroomTick(
       .order("started_at", { ascending: false })
       .limit(1);
     const lastAt = (lastRuns ?? [])[0]?.started_at as string | undefined;
-    if (lastAt && Date.now() - Date.parse(lastAt) < intervalMs && !(await hasRunnableWork())) {
+    if (lastAt && Date.now() - Date.parse(lastAt) < intervalMs && !(await hasRunnableWork(cfg))) {
       return {
         skipped: "not_due" as const,
         auto_released: autoReleased,
@@ -5640,7 +5972,16 @@ export async function newsroomTick(
         const sigRow = lastSignal as { last_seen_at?: string; detected_at?: string } | null;
         const lastSignalAt = sigRow?.last_seen_at ?? sigRow?.detected_at;
         const signalsDue = !lastSignalAt || Date.now() - Date.parse(lastSignalAt) >= intervalMs;
-        if (!signalsDue) {
+        const selectableForIntelCheck = selectableLeadStatuses(cfg);
+        const { count: runnableWritingCount } = await firestoreAdmin
+          .from("newsroom_leads")
+          .select("id", { count: "exact", head: true })
+          .in("status", selectableForIntelCheck)
+          .eq("needs_review", false)
+          .lt("attempts", 3);
+        if ((runnableWritingCount ?? 0) > 0) {
+          stats.intelligence = { skipped: "yielded_to_writing_queue" };
+        } else if (!signalsDue) {
           stats.intelligence = { skipped: "not due" };
         } else if (spendable() < 14_000) {
           // Intelligence is detection only, so it yields to the editorial desk
@@ -5692,11 +6033,29 @@ export async function newsroomTick(
         ])
         .lt("updated_at", manualStaleCutoff);
 
+      // If the desk is running in internal writer mode, recover any pre-existing
+      // writing/written leads whose attempts hit >= 3 while parked in agent mode.
+      if (isInternalWriter(cfg)) {
+        const { count: strandedCount } = await firestoreAdmin
+          .from("newsroom_leads")
+          .select("id", { count: "exact", head: true })
+          .in("status", ["writing", "written"])
+          .gte("attempts", 3);
+        if ((strandedCount ?? 0) > 0) {
+          await unstrandWritingLeadsForInternalMode().catch(() => 0);
+        }
+      }
+
+      // In agent writer mode, leads already parked in `writing` are waiting for
+      // the connected agent (or a manual "Write now with AI" click). Re-selecting
+      // them each tick wasted reads/writes and exhausted `attempts` at 3.
+      const selectableStatuses = selectableLeadStatuses(cfg);
+
       const { data: manualPool } = await firestoreAdmin
         .from("newsroom_leads")
         .select("*")
         .in("origin", ["manual", "radar", "opinion-desk"])
-        .in("status", ["discovered", "shortlisted", "writing", "scored"])
+        .in("status", selectableStatuses)
         .eq("needs_review", false)
         .lt("attempts", 3)
         .order("priority", { ascending: false })
@@ -5712,7 +6071,7 @@ export async function newsroomTick(
       const { data: queuePool } = await firestoreAdmin
         .from("newsroom_leads")
         .select("*")
-        .in("status", ["discovered", "shortlisted", "writing", "scored"])
+        .in("status", selectableStatuses)
         .eq("needs_review", false)
         .lt("attempts", 3)
         .order("priority", { ascending: false })
@@ -5746,10 +6105,13 @@ export async function newsroomTick(
       // Leads run CONCURRENTLY. Sequentially, one slow story consumed the whole
       // cycle and every other lead was deferred, so the desk never drained and
       // discovery stayed switched off behind the backlog.
-      // Hold ~14s back so distribution (Publer / WhatsApp) always gets a real
-      // slice after editorial work, on top of the discovery reservation.
-      const leadWindow = Math.min(LEAD_TIMEOUT_MS, Math.max(15_000, spendable() - 14_000));
-      const runnable = spendable() > 12_000 ? ((queue ?? []) as Lead[]) : [];
+      const hasActiveWriting = queue.some((l) => ["writing", "written", "scored"].includes(l.status));
+      const distReserve = hasActiveWriting ? 8_000 : 12_000;
+      const leadWindow = Math.min(LEAD_TIMEOUT_MS, Math.max(25_000, spendable() - distReserve));
+      // When leads are actively drafting/verifying, cap parallelism to 2 so
+      // concurrent write + fact-check calls don't trigger Gemini 429 storms.
+      const maxConcurrent = hasActiveWriting ? Math.min(queue.length, 2) : queue.length;
+      const runnable = spendable() > 10_000 ? ((queue ?? []) as Lead[]).slice(0, maxConcurrent) : [];
       deferred += ((queue ?? []) as Lead[]).length - runnable.length;
 
       await Promise.all(

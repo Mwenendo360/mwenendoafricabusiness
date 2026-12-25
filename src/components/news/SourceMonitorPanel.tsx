@@ -41,10 +41,11 @@ function Stat({
     warn: "border-amber-500/40 bg-amber-500/5",
     bad: "border-destructive/40 bg-destructive/5",
   } as const;
+  const displayValue = typeof value === "number" && !Number.isFinite(value) ? 0 : value;
   return (
     <div className={`rounded-xl border p-3 shadow-soft ${tones[tone]}`}>
       <p className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</p>
-      <p className="mt-0.5 text-lg font-bold tabular-nums">{value}</p>
+      <p className="mt-0.5 text-lg font-bold tabular-nums">{displayValue}</p>
       {hint && <p className="text-[10px] text-muted-foreground">{hint}</p>}
     </div>
   );
@@ -68,7 +69,9 @@ const stamp = (v?: string | null) => (v ? formatNairobiDateTime(v) : "unknown");
 
 const ageLabel = (v?: string | null) => {
   if (!v) return "age unknown";
-  const mins = Math.max(0, Math.round((Date.now() - new Date(v).getTime()) / 60000));
+  const parsed = new Date(v).getTime();
+  if (!Number.isFinite(parsed)) return "age unknown";
+  const mins = Math.max(0, Math.round((Date.now() - parsed) / 60000));
   if (mins < 60) return `${mins}m ago`;
   const hrs = Math.floor(mins / 60);
   return `${hrs}h ${mins % 60}m ago`;
@@ -189,9 +192,12 @@ export function SourceMonitorPanel() {
 
   const t = d.totals;
   const engine = d.engine ?? {};
-  const coverage = d.pool.sources_enabled
-    ? Math.round(((d.pool.sources_enabled - d.pool.never_scanned) / d.pool.sources_enabled) * 100)
-    : 0;
+  const enabledCount = Number(d.pool?.sources_enabled);
+  const neverScannedCount = Number(d.pool?.never_scanned);
+  const coverage =
+    Number.isFinite(enabledCount) && enabledCount > 0 && Number.isFinite(neverScannedCount)
+      ? Math.max(0, Math.min(100, Math.round(((enabledCount - neverScannedCount) / enabledCount) * 100)))
+      : 0;
 
   const skipReason = engine.emergency_stop
     ? "The newsroom engine is emergency-stopped."

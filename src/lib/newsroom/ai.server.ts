@@ -8,6 +8,8 @@ import {
   classifyGeminiError,
   geminiJsonWithUsage,
   hasGeminiApiKey,
+  noteModelRateLimited,
+  resolveFallbackModel,
 } from "@/lib/gemini/server";
 import { AiNotRequested, aiIntentContext } from "./ai-intent.server";
 import { DEFAULT_AI_COST, estimateUsd, tierForComplexity, type AiCostConfig } from "./ai-cost";
@@ -44,7 +46,7 @@ export type AiTier = keyof typeof AI_MODELS;
 
 /** Input budgets per tier — trims prompt bloat before it becomes spend. */
 const MAX_INPUT_CHARS: Record<AiTier, number> = { micro: 5_000, lite: 7_000, standard: 18_000 };
-const DEFAULT_MAX_TOKENS: Record<AiTier, number> = { micro: 700, lite: 1_000, standard: 3_200 };
+const DEFAULT_MAX_TOKENS: Record<AiTier, number> = { micro: 700, lite: 2_500, standard: 3_200 };
 
 /** One step down the cost ladder. */
 const CHEAPER: Record<AiTier, AiTier> = { standard: "lite", lite: "micro", micro: "micro" };
@@ -396,7 +398,8 @@ export async function aiStructured(opts: {
 }): Promise<unknown> {
   const scope = aiIntentContext();
   if (scope?.creditFree) throw new AiNotRequested(opts.name, scope.label);
-  const model = GEMINI_MODELS.text;
+  const model = resolveFallbackModel(GEMINI_MODELS.text);
+  let usedModel = model;
   const key = cacheKeyOf(`${model}|${opts.name}|${opts.system}|${opts.user}`);
   if (costCfg.cache_enabled) {
     const cached = cacheGet<unknown>(key) ?? (await sharedCacheGet<unknown>(key));
@@ -421,6 +424,7 @@ export async function aiStructured(opts: {
       timeoutMs: AI_TIMEOUT_MS,
     });
     result = res.data;
+    usedModel = res.model;
     promptTokens = res.promptTokens;
     completionTokens = res.completionTokens;
     completed = true;
@@ -442,12 +446,12 @@ export async function aiStructured(opts: {
     if (completed) {
       await recordUsage({
         name: opts.name,
-        tier: "standard",
-        model,
+        tier: usedModel === GEMINI_MODELS.lite ? "lite" : "standard",
+        model: usedModel,
         calls: 1,
         promptTokens,
         completionTokens,
-        usd: estimateUsd(model, promptTokens, completionTokens),
+        usd: estimateUsd(usedModel, promptTokens, completionTokens),
       });
     }
   }
@@ -493,16 +497,21 @@ export async function aiJson<T>(opts: {
    * is spent, so the newsroom degrades in cost rather than in output.
    */
   essential?: boolean;
+  /** Per-attempt Gemini request timeout in ms (defaults to AI_TIMEOUT_MS). */
+  timeoutMs?: number;
+  /** Max retry attempts on transient 429/5xx errors (defaults to 3). */
+  maxAttempts?: number;
 }): Promise<T> {
   if (!hasGeminiApiKey()) throw new Error("GEMINI_API_KEY is not configured");
 
   const tier: AiTier = selectTier(opts);
   const rawModel = opts.model ?? AI_MODELS[tier];
-  const model = rawModel.startsWith("google/")
+  const baseModel = rawModel.startsWith("google/")
     ? tier === "micro" || tier === "lite"
       ? GEMINI_MODELS.lite
       : GEMINI_MODELS.text
     : rawModel;
+  const model = resolveFallbackModel(baseModel);
   const limit = MAX_INPUT_CHARS[tier];
   const user = opts.user.length > limit ? `${opts.user.slice(0, limit)}\n…[truncated]` : opts.user;
   const maxTokens = opts.maxTokens ?? DEFAULT_MAX_TOKENS[tier];
@@ -551,28 +560,31 @@ export async function aiJson<T>(opts: {
     throw new AiUnavailable(state.status, state.reason);
   }
 
-  const MAX_ATTEMPTS = 3;
+  const MAX_ATTEMPTS = Math.max(1, opts.maxAttempts ?? 3);
+  const attemptTimeoutMs = opts.timeoutMs ?? AI_TIMEOUT_MS;
   let lastErr: unknown = null;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
+      const targetModel = resolveFallbackModel(model);
       const res = await geminiJsonWithUsage<T>({
-        model,
+        model: targetModel,
         system: opts.system,
         user,
         schema: opts.schema,
         maxTokens,
-        timeoutMs: AI_TIMEOUT_MS,
+        timeoutMs: attemptTimeoutMs,
       });
 
+      const actualModel = res.model || targetModel;
       void recordUsage({
         name: opts.name,
-        tier,
-        model,
+        tier: actualModel === GEMINI_MODELS.lite && tier === "standard" ? "lite" : tier,
+        model: actualModel,
         calls: 1,
         promptTokens: res.promptTokens,
         completionTokens: res.completionTokens,
-        usd: estimateUsd(model, res.promptTokens, res.completionTokens),
+        usd: estimateUsd(actualModel, res.promptTokens, res.completionTokens),
       });
 
       if (key) {
@@ -600,6 +612,7 @@ export async function aiJson<T>(opts: {
       }
 
       if (classified.status === 429 || classified.status >= 500) {
+        noteModelRateLimited(model, classified.message);
         if (attempt === MAX_ATTEMPTS) {
           void recordUsage({ name: opts.name, tier, model, skipped: 1 });
           const detail = classified.message.replace(/\s+/g, " ").trim().slice(0, 180);

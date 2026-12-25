@@ -40,22 +40,28 @@ const FRESHNESS_TONE: Record<string, string> = {
 };
 
 function Stat({ label, value, tone }: { label: string; value: number | string; tone?: string }) {
+  const safeValue = typeof value === "number" && !Number.isFinite(value) ? 0 : value;
   return (
     <div className="rounded-lg border border-border bg-surface p-3">
       <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
         {label}
       </p>
-      <p className={`mt-1 text-lg font-bold tabular-nums ${tone ?? ""}`}>{value}</p>
+      <p className={`mt-1 text-lg font-bold tabular-nums ${tone ?? ""}`}>{safeValue}</p>
     </div>
   );
 }
 
 function ScoreRing({ score }: { score: number }) {
+  const safeScore = Number.isFinite(Number(score)) ? Math.round(Number(score)) : 0;
   const tone =
-    score >= 85 ? "text-emerald-500" : score >= 70 ? "text-amber-500" : "text-muted-foreground";
+    safeScore >= 85
+      ? "text-emerald-500"
+      : safeScore >= 70
+        ? "text-amber-500"
+        : "text-muted-foreground";
   return (
     <div className="flex shrink-0 flex-col items-center">
-      <span className={`text-xl font-bold tabular-nums ${tone}`}>{score}</span>
+      <span className={`text-xl font-bold tabular-nums ${tone}`}>{safeScore}</span>
       <span className="text-[9px] uppercase tracking-wide text-muted-foreground">score</span>
     </div>
   );

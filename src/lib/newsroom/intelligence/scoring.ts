@@ -131,7 +131,11 @@ export type ScoreResult = {
   concentrationPenalty: number;
 };
 
-const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
+const finiteOr = (n: unknown, fallback = 0): number => {
+  const v = Number(n);
+  return Number.isFinite(v) ? v : fallback;
+};
+const clamp01 = (n: number) => Math.max(0, Math.min(1, finiteOr(n, 0)));
 const hit = (text: string, words: string[]) => words.filter((w) => text.includes(w)).length;
 
 const CONSUMER = [
@@ -249,10 +253,14 @@ export function scoreEvent(
   // Intrinsic quality gate. Category demand is multiplied by this, so a shelf
   // that badly needs content can never lift a thin, unsourced or off-beat
   // story: demand amplifies merit, it never substitutes for it.
-  const sourcing = clamp01(
-    (input.bestReliability - 1) / 4 + (input.officialSourceCount > 0 ? 0.25 : 0),
-  );
-  const corroboration = clamp01(input.sourceCount / Math.max(2, thresholds.min_confirmations * 2));
+  const safeReliability = finiteOr(input.bestReliability, 3);
+  const safeSourceCount = finiteOr(input.sourceCount, 0);
+  const safeOfficialCount = finiteOr(input.officialSourceCount, 0);
+  const safeVelocity = finiteOr(input.velocity, 0);
+  const safeAgeHours = finiteOr(input.ageHours, 0);
+  const safePriorCycles = finiteOr(input.priorCycles, 1);
+  const sourcing = clamp01((safeReliability - 1) / 4 + (safeOfficialCount > 0 ? 0.25 : 0));
+  const corroboration = clamp01(safeSourceCount / Math.max(2, thresholds.min_confirmations * 2));
   const quality = clamp01(biz.score) * clamp01(0.35 + 0.4 * sourcing + 0.25 * corroboration);
   const rawDemand = clamp01(input.categoryDemand ?? 0);
 
@@ -282,14 +290,14 @@ export function scoreEvent(
         ? 0.6
         : 0.05,
     market_significance: clamp01(hit(text, MARKET) / 2.5),
-    trend_significance: clamp01(input.velocity / 4 + Math.min(input.priorCycles, 5) / 10),
+    trend_significance: clamp01(safeVelocity / 4 + Math.min(safePriorCycles, 5) / 10),
     source_credibility: sourcing,
     confirmation: corroboration,
     visual_potential: clamp01(hit(text, VISUAL) / 3 + Math.min(input.keyNumbers.length, 3) / 4),
     evergreen_potential: clamp01(
       hit(text, EVERGREEN) / 2 + (input.eventType === "regulation" ? 0.2 : 0),
     ),
-    freshness: clamp01(1 - input.ageHours / 48),
+    freshness: clamp01(1 - safeAgeHours / 48),
     category_demand: biz.score < 0.25 ? 0 : Number((rawDemand * quality).toFixed(2)),
     format_fit: clamp01(input.formatFit ?? 0.6),
   };
@@ -312,25 +320,23 @@ export function scoreEvent(
   }
 
   const confidence = clamp01(
-    0.25 * Math.min(input.sourceCount / Math.max(1, thresholds.min_confirmations), 1) +
-      0.35 * (input.officialSourceCount > 0 ? 1 : 0) +
-      0.4 * ((input.bestReliability - 1) / 4),
+    0.25 * Math.min(safeSourceCount / Math.max(1, thresholds.min_confirmations), 1) +
+      0.35 * (safeOfficialCount > 0 ? 1 : 0) +
+      0.4 * ((safeReliability - 1) / 4),
   );
 
-  const meritScore = Number(Math.max(0, merit).toFixed(1));
+  const meritScore = Number(Math.max(0, finiteOr(merit, 0)).toFixed(1));
 
-  const confirmed =
-    input.sourceCount >= thresholds.min_confirmations || input.officialSourceCount > 0;
+  const confirmed = safeSourceCount >= thresholds.min_confirmations || safeOfficialCount > 0;
   let band: ScoreResult["band"];
   if (
     meritScore >= thresholds.breaking_score &&
-    input.ageHours <= 6 &&
-    input.sourceCount >= thresholds.breaking_min_sources
+    safeAgeHours <= 6 &&
+    safeSourceCount >= thresholds.breaking_min_sources
   )
     band = "breaking";
-  else if (input.velocity >= thresholds.emerging_velocity && input.ageHours <= 24)
-    band = "developing";
-  else if (dims.evergreen_potential >= 0.6 && input.ageHours > 24) band = "evergreen";
+  else if (safeVelocity >= thresholds.emerging_velocity && safeAgeHours <= 24) band = "developing";
+  else if (dims.evergreen_potential >= 0.6 && safeAgeHours > 24) band = "evergreen";
   else if (confirmed) band = "confirmed";
   else band = "emerging";
 

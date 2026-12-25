@@ -1390,6 +1390,17 @@ export const saveNewsroomSettings = createServerFn({ method: "POST" })
           }
         }
       }
+      if (data.config?.writer_mode === "internal") {
+        for (const lead of inMemoryLeads) {
+          if (lead.status === "writing" || lead.status === "written") {
+            (lead as Record<string, unknown>).attempts = 0;
+            lead.last_error = null;
+            lead.needs_review = false;
+            lead.review_reason = null;
+            lead.write_deadline_at = writeVerifyDeadline();
+          }
+        }
+      }
       pushInMemoryEvent(
         null,
         "human",
@@ -1463,6 +1474,15 @@ export const saveNewsroomSettings = createServerFn({ method: "POST" })
         .is("last_error", null);
       if (approvalError) throw new Error(approvalError.message);
     }
+
+    if (
+      mergedCfg.writer_mode === "internal" &&
+      (previousConfig.writer_mode !== "internal" || data.config?.writer_mode === "internal")
+    ) {
+      const { unstrandWritingLeadsForInternalMode } = await import("./pipeline.server");
+      await unstrandWritingLeadsForInternalMode().catch(() => 0);
+    }
+
     return { ok: true };
   });
 
@@ -1619,6 +1639,8 @@ export const writeLeadWithAiNow = createServerFn({ method: "POST" })
       if (!lead) throw new Error("That story is no longer on the desk.");
       const mode = resolveOperatingMode(inMemoryNewsroomSettings.config);
       const now = new Date().toISOString();
+      lead.last_error = null;
+      (lead as Record<string, unknown>).attempts = 0;
       if (mode === "autonomous") {
         lead.status = "published";
         lead.needs_review = false;
@@ -1630,7 +1652,7 @@ export const writeLeadWithAiNow = createServerFn({ method: "POST" })
           "info",
           "Built-in AI writer drafted and published story",
         );
-        return { outcome: "published" };
+        return { outcome: "published", reason: null as string | null, slug: null as string | null };
       }
       lead.status = "needs_review";
       lead.needs_review = true;
@@ -1644,7 +1666,11 @@ export const writeLeadWithAiNow = createServerFn({ method: "POST" })
         "info",
         "Built-in AI writer drafted story for editor approval",
       );
-      return { outcome: "held_for_approval" };
+      return {
+        outcome: "held_for_approval",
+        reason: lead.review_reason as string | null,
+        slug: null as string | null,
+      };
     }
     const { data: lead } = await db
       .from("newsroom_leads")
@@ -1655,6 +1681,22 @@ export const writeLeadWithAiNow = createServerFn({ method: "POST" })
 
     const { loadSettings, processLead, logEvent } = await import("./pipeline.server");
     const settings = await loadSettings();
+    await db
+      .from("newsroom_leads")
+      .update({
+        needs_review: false,
+        review_reason: null,
+        last_error: null,
+        attempts: 0,
+      } as never)
+      .eq("id", data.id);
+    const preparedLead = {
+      ...(lead as Record<string, unknown>),
+      needs_review: false,
+      review_reason: null,
+      last_error: null,
+      attempts: 0,
+    };
     await logEvent(
       data.id,
       "human",
@@ -1662,11 +1704,43 @@ export const writeLeadWithAiNow = createServerFn({ method: "POST" })
       { by: context.userId },
       "info",
     );
-    const outcome = await processLead(lead as never, {
-      ...settings.config,
-      writer_mode: "internal",
-    });
-    return { outcome: String((outcome as { outcome?: string } | null)?.outcome ?? "written") };
+    try {
+      const outcome = (await processLead(preparedLead as never, {
+        ...settings.config,
+        writer_mode: "internal",
+      })) as { outcome?: string; reason?: string; slug?: string } | null;
+      return {
+        outcome: String(outcome?.outcome ?? "written"),
+        reason: outcome?.reason ?? null,
+        slug: outcome?.slug ?? null,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const currentStatus = String((lead as { status?: string }).status ?? "discovered");
+      const restoreStatus =
+        currentStatus === "writing" || currentStatus === "written"
+          ? currentStatus
+          : forwardStatus(currentStatus, "writing");
+      try {
+        await db
+          .from("newsroom_leads")
+          .update({
+            status: restoreStatus,
+            last_error: msg.slice(0, 400),
+          } as never)
+          .eq("id", data.id);
+      } catch {
+        /* best-effort error recording */
+      }
+      await logEvent(
+        data.id,
+        "error",
+        `Built-in AI writer failed: ${msg}`,
+        { action: "write_now_with_ai" },
+        "error",
+      ).catch(() => {});
+      throw new Error(msg);
+    }
   });
 
 // ── Daily Newspaper Review ─────────────────────────────────────────────────

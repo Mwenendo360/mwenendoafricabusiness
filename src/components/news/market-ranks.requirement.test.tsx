@@ -12,7 +12,18 @@ vi.mock("@/lib/newsroom/market-race.functions", () => ({
   setMarketChartAirTime: vi.fn(),
 }));
 vi.mock("@/lib/newsroom/market-sound", () => ({
+  DEFAULT_MARKET_SOUND_STYLE: "broadcast",
+  DEFAULT_MARKET_SOUND_VOLUME: 0.85,
+  MARKET_SOUND_STYLES: [
+    { id: "broadcast", label: "Newsroom Broadcast", description: "" },
+    { id: "editorial", label: "Clean Editorial", description: "" },
+    { id: "pulse", label: "Market Momentum", description: "" },
+    { id: "minimal", label: "Minimal Ticks", description: "" },
+  ],
   marketCues: () => [],
+  marketEntrantCues: () => [],
+  marketSoundSummary: () => ({ years: 0, overtakes: 0, leads: 0, entrants: 0 }),
+  playMarketUiSound: vi.fn(),
   renderMarketSound: vi.fn(),
 }));
 vi.mock("@/lib/newsroom/reel-template", () => ({ loadTvFonts: vi.fn(async () => undefined) }));

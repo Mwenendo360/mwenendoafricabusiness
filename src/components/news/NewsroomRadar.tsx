@@ -75,9 +75,16 @@ const HEALTH_DOT: Record<string, string> = {
   red: "bg-destructive",
 };
 
+function finiteOr(v: unknown, fallback = 0): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 function ago(iso: string | null | undefined): string {
   if (!iso) return "never";
-  const mins = Math.round((Date.now() - Date.parse(iso)) / 60_000);
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return "unknown";
+  const mins = Math.round((Date.now() - parsed) / 60_000);
   if (mins < 1) return "just now";
   if (mins < 60) return `${mins}m ago`;
   const h = Math.round(mins / 60);
@@ -104,10 +111,12 @@ function WeightRow({
         min={0}
         max={40}
         step={1}
-        value={[value]}
+        value={[finiteOr(value, 0)]}
         onValueChange={(v) => onChange(v[0])}
       />
-      <span className="w-8 text-right text-xs font-semibold tabular-nums">{value}</span>
+      <span className="w-8 text-right text-xs font-semibold tabular-nums">
+        {finiteOr(value, 0)}
+      </span>
     </div>
   );
 }
@@ -227,8 +236,9 @@ function ChannelsListCard({
               <p className="truncate font-medium">{f.label || urlStr}</p>
               <p className="truncate text-[11px] text-muted-foreground">
                 {f.kind ?? "rss"} · every {f.update_frequency_minutes ?? 15}m ·{" "}
-                {ago(f.last_fetched_at)} · {f.items_last ?? 0} items ·{" "}
-                {Math.round((f.duplicate_rate ?? 0) * 100)}% dupes · {f.response_ms ?? 0}ms
+                {ago(f.last_fetched_at)} · {finiteOr(f.items_last, 0)} items ·{" "}
+                {Math.round(finiteOr(f.duplicate_rate, 0) * 100)}% dupes ·{" "}
+                {finiteOr(f.response_ms, 0)}ms
                 {f.last_http_status ? ` · HTTP ${f.last_http_status}` : ""}
                 {f.consecutive_failures ? ` · ${f.consecutive_failures} failures` : ""}
                 {f.last_error ? ` · ${f.last_error}` : ""}
@@ -347,7 +357,10 @@ export function NewsroomRadar({ part = "radar" }: { part?: RadarPart }) {
       bucket.items.push(e);
     }
     for (const b of buckets)
-      b.items.sort((a, z) => (z.opportunity_score ?? z.score) - (a.opportunity_score ?? a.score));
+      b.items.sort(
+        (a, z) =>
+          finiteOr(z.opportunity_score ?? z.score, 0) - finiteOr(a.opportunity_score ?? a.score, 0),
+      );
     return buckets.filter((b) => b.items.length > 0);
   }, [events]);
 
@@ -460,7 +473,7 @@ export function NewsroomRadar({ part = "radar" }: { part?: RadarPart }) {
                           </p>
                           <p className="flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
                             <span className="font-semibold text-foreground tabular-nums">
-                              {Math.round(e.score)}
+                              {Math.round(finiteOr(e.score, 0))}
                             </span>
                             {e.category && <span>· {categoryLabel(e.category)}</span>}
                             {e.recommended_format && (
@@ -533,7 +546,7 @@ export function NewsroomRadar({ part = "radar" }: { part?: RadarPart }) {
                 <WeightRow
                   key={k}
                   label={k}
-                  value={Number(v)}
+                  value={finiteOr(v, 0)}
                   onChange={(nv) => setWeights({ ...(w as any), [k]: nv })}
                 />
               ))}
@@ -553,10 +566,10 @@ export function NewsroomRadar({ part = "radar" }: { part?: RadarPart }) {
                   <Input
                     type="number"
                     step="0.5"
-                    value={Number(v)}
+                    value={finiteOr(v, 0)}
                     className="h-7 w-24"
                     onChange={(ev) =>
-                      setThresholds({ ...(t as any), [k]: Number(ev.target.value) })
+                      setThresholds({ ...(t as any), [k]: finiteOr(ev.target.value, 0) })
                     }
                   />
                 </label>
