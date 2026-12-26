@@ -16,6 +16,7 @@ export type PublishGateResult = {
   article_url: string | null;
   image_url: string | null;
   publishability?: PublishabilityReport | null;
+  authenticityFailed?: boolean;
 };
 
 const IMAGE_TIMEOUT_MS = 8_000;
@@ -248,8 +249,10 @@ export async function assertPublishable(args: {
   // whether the article was written with AI assistance or entirely by hand,
   // and it still applies when there are no AI credits at all.
   let scored: PublishabilityReport | null = null;
+  let authenticityFailed = false;
   if (args.article || args.postId) {
     const { reviewEditorialStandards } = await import("./editorial-standards");
+    const { checkContentAuthenticity } = await import("./content-authenticity");
     let art = args.article ?? null;
     if (!art && args.postId) {
       const { firestoreAdmin } = await import("@/lib/firebase/db.server");
@@ -261,6 +264,17 @@ export async function assertPublishable(args: {
       art = (data as typeof art) ?? null;
     }
     if (art) {
+      const auth = checkContentAuthenticity({
+        title: art.title,
+        excerpt: art.excerpt,
+        body: art.body,
+        requireHeadline: true,
+      });
+      if (!auth.ok) {
+        authenticityFailed = true;
+        reasons.push(...auth.reasons);
+      }
+
       // Publishability: does the reader gain anything by reading this here
       // rather than the source material? Deterministic, so it costs nothing.
       const { scorePublishability, resolvePassMark, publishabilityBadge } =
@@ -282,13 +296,19 @@ export async function assertPublishable(args: {
       const passes = scored.score >= passMark;
 
       const report = reviewEditorialStandards({ ...art, imageUrl: args.imageUrl ?? undefined });
-      // The image and taxonomy are already checked above; keep one voice.
+      // The image, taxonomy and content authenticity are already checked above; keep one voice.
       // A story at or above the pass mark has already been scored on its
       // sourcing, so the generic source/link checks become advisory and can
       // never override the score.
       const SCORE_COVERED = new Set(["sources", "links"]);
       for (const c of report.checks) {
-        if (!c.ok && c.level === "blocking" && c.id !== "image" && c.id !== "taxonomy") {
+        if (
+          !c.ok &&
+          c.level === "blocking" &&
+          c.id !== "image" &&
+          c.id !== "taxonomy" &&
+          c.id !== "authenticity"
+        ) {
           if (passes && SCORE_COVERED.has(c.id)) continue;
           reasons.push(c.detail);
         }
@@ -321,6 +341,7 @@ export async function assertPublishable(args: {
     article_url: articleUrl,
     image_url: img.ok ? (args.imageUrl as string) : null,
     publishability: scored,
+    authenticityFailed,
   };
 }
 

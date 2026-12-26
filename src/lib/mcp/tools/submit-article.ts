@@ -220,7 +220,7 @@ export default defineTool({
       .min(600)
       .max(50_000)
       .describe(
-        "Full article in markdown, inverted pyramid, British English, subheadings every 250 to 300 words, attribution woven into the sentence it supports.",
+        "Full article in markdown, minimum 300 words across at least 3 prose paragraphs with verified background and context, inverted pyramid, British English, subheadings every 250 to 300 words, attribution woven into the sentence it supports.",
       ),
     category: z.enum(PILLARS).describe("One of Mwenendo's six pillars."),
     section: z
@@ -323,6 +323,50 @@ export default defineTool({
     }
     const db = dbForUser(ctx);
     const client = clientLabel(ctx);
+
+    // ── 0. Content authenticity: journalism only, never newsroom machinery ─
+    {
+      const { checkContentAuthenticity } = await import("@/lib/newsroom/content-authenticity");
+      const auth = checkContentAuthenticity({
+        title: input.title,
+        excerpt: input.excerpt,
+        body: input.body,
+        requireHeadline: true,
+      });
+      if (!auth.ok) {
+        if (input.task_id) {
+          try {
+            await db
+              .from("newsroom_leads")
+              .update({
+                status: "needs_review",
+                needs_review: true,
+                review_reason: `Rejected submission flagged for editorial review: ${auth.reasons[0]}`,
+              } as never)
+              .eq("id", input.task_id);
+          } catch {
+            /* flagging is best effort; refusal still blocks filing */
+          }
+        }
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Rejected and flagged for editorial review. Submission failed content authenticity check:\n${auth.reasons.map((r) => `- ${r}`).join("\n")}`,
+            },
+          ],
+          structuredContent: {
+            filed: false,
+            published: false,
+            reason: "content_authenticity",
+            flagged_for_review: true,
+            category: auth.category,
+            violations: auth.reasons,
+          },
+          isError: true,
+        };
+      }
+    }
 
     // ── 1. House style, before anything is written to the desk ───────────
     const styleIssues: string[] = [];
@@ -488,7 +532,11 @@ export default defineTool({
       );
       input.body = linked.body;
     }
-    const structure = checkStructure({ excerpt: input.excerpt, body: input.body });
+    const structure = checkStructure({
+      title: input.title,
+      excerpt: input.excerpt,
+      body: input.body,
+    });
     if (structure.blocking.length) {
       return {
         content: [
@@ -599,8 +647,8 @@ export default defineTool({
       cover_alt: (input.cover_alt || input.image_caption || input.title).slice(0, 300),
       ...(input.image_credit
         ? { image_credit: input.image_credit.replace(/^\s*photo(\s*credit)?\s*:\s*/i, "") }
-        : {}),
-      ...(input.image_credit || input.image_caption ? { image_type: "photo" } : {}),
+        : { image_credit: "Mwenendo AI" }),
+      ...(input.image_credit || input.image_caption ? { image_type: "photo" } : { image_type: "ai" }),
       cover_image_url: await (async () => {
         const raw = storedCover ?? coverImage ?? null;
         if (!raw) return null;

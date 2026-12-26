@@ -284,7 +284,7 @@ export const updatePostImageMeta = createServerFn({ method: "POST" })
       fallbackPostMeta.set(data.id, {
         cover_alt: data.cover_alt,
         image_caption: isAi ? null : data.image_caption,
-        image_credit: isAi ? null : data.image_credit,
+        image_credit: isAi ? "Mwenendo AI" : data.image_credit,
         image_type: data.image_type,
       });
       const slug = (post?.slug as string | undefined) ?? null;
@@ -304,7 +304,7 @@ export const updatePostImageMeta = createServerFn({ method: "POST" })
       .update({
         cover_alt: data.cover_alt,
         image_caption: isAi ? null : data.image_caption,
-        image_credit: isAi ? null : data.image_credit,
+        image_credit: isAi ? "Mwenendo AI" : data.image_credit,
         image_type: data.image_type,
       } as never)
       .eq("id", data.id);

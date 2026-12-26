@@ -1282,14 +1282,14 @@ Hard rules:
 - Make the source name a clickable markdown link to its exact supplied URL. Vary natural constructions such as "As reported by [Source]...", "In a report by [Source]...", "[Source] states that...", "Recent reporting by [Source] shows..." and "According to [Source]...". Use "according to" at most twice and do not repeat a source once it is established.
 - Preserve this contextual attribution and its links through summaries, rewrites, translations, updates and repackaging. Never move citations to the end.
 - Synthesise, never paraphrase sentence by sentence: your structure, your sentences, the sources' facts, the commissioned angle.
-- Inverted pyramid: first paragraph carries who/what/when/where without citing a reporting source in paragraph 1 (place attribution from paragraph two onward), then context, then detail. Short paragraphs (1–3 sentences), story-specific markdown ## subheadings every 250 to 300 words, three to seven words in plain sentence case (never generic labels like "What happened?" or "The road ahead").
+- Inverted pyramid: first paragraph carries who/what/when/where without citing a reporting source in paragraph 1 or Key Highlights (place exact primary/authoritative attribution from paragraph two onward, never vague wording like "via Google News"), then context, then detail. Short paragraphs (1–3 sentences), story-specific markdown ## subheadings every 250 to 300 words, two to four words (four words or fewer), catchy, descriptive and SEO-friendly, in plain sentence case (never generic labels like "What happened?" or "The road ahead"). Never place tables, charts or infographics before paragraph 1 or paragraph 2.
 - WHY SHOULD I CARE: within the first four paragraphs, state plainly what this means for ordinary people, in money, jobs, prices, rent, borrowing or opportunity. Never leave the reader to work out the impact.
 - PLAIN LANGUAGE: no unexplained jargon. Explain any technical or financial term inside the sentence you first use it. "The Central Bank is keeping borrowing conditions tight", not "the MPC maintained a restrictive stance".
 - NUMBERS WITH MEANING: never drop a big figure without a comparison, a per-person breakdown, a trend or a benchmark.
 - headline: 8–16 words, declarative and never opening with a question word (Why, How, What, When, Where, Who, Which — except Fact Check or Opinion), curiosity-led "[hook]: [main idea]" where the story allows, key search term intact, no CTA, clear, specific, accurate, never sensational.
-- standfirst stores the Key Highlights; follow the KEY HIGHLIGHTS directive in the house guide, up to three complete single-sentence hooks of 12 to 18 words each, including the first lead intro, one per line. Create factual intrigue that invites reading the whole story, never summarise it or repeat the opening paragraph.
+- standfirst stores the Key Highlights; follow the KEY HIGHLIGHTS directive in the house guide, up to three complete single-sentence hooks of 12 to 18 words each, including the first lead intro, one per line. Create factual intrigue that invites reading the whole story, never summarise it, cite sources inside it, or repeat the opening paragraph.
 - No clickbait, hype adjectives, editorialising, first person or "in conclusion" summary. Where sources disagree, say so and attribute each side.
-- 650–1000 words, complete: nut graf, context, two or more ## subheadings, attributed detail, reaction where sourced, and a "what happens next" paragraph. Never output a partial draft.
+- 650-1000 words (hard minimum 300 words across at least 3 prose paragraphs; never write a thin brief without background or context), complete: nut graf, context, two or more ## subheadings, attributed detail, reaction where sourced, and a "what happens next" paragraph. Never output a partial draft.
 - tags: 3–6 lowercase tags, first is the best-fitting Mwenendo destination (money, hustle, work, tech, brands, markets, economy, africa, trends, property, power).
 
 - SOURCE LINKS: inline markdown links on the source name within the sentence carrying its information, using only supplied exact URLs. No "Sources", "References" or "Citations" section.
@@ -1428,7 +1428,7 @@ async function rewriteTemplateSubheadings(headline: string, bodyMd: string): Pro
     maxTokens: 500,
     dedupeKey: `subheads:${headline.slice(0, 80)}:${generic.join("|")}`,
     system:
-      "Rewrite generic subheadings in a Mwenendo business article so each one names the specific subject of the section beneath it, using the actual companies, people, places, figures or policies in that text. Three to seven words, plain British English, sentence case, no em dash, no colon labels, no invented facts. A heading that would still fit a different article is wrong. Return one entry per index given.",
+      "Rewrite generic subheadings in a Mwenendo business article so each one names the specific subject of the section beneath it, using the actual companies, people, places, figures or policies in that text. Two to four words (four words or fewer), catchy, descriptive and SEO-friendly, in plain British English, sentence case, no em dash, no colon labels, no invented facts. A heading that would still fit a different article is wrong. Return one entry per index given.",
     user: sections
       .map((s) => `Index ${s.line}\nCurrent heading: ${s.heading}\nSection text:\n${s.text}`)
       .join("\n\n---\n\n")
@@ -2405,7 +2405,7 @@ async function publishLead(
         cover_image_url: cover.url,
         cover_kind: "image",
         cover_alt: cover.alt,
-        cover_credit: cover.caption,
+        cover_credit: coverType === "ai" ? "Mwenendo AI" : cover.caption,
         image_type: coverType,
       } as never)
       .eq("id", story.id);
@@ -2506,7 +2506,7 @@ async function publishLead(
     cover_alt: cover?.alt ?? null,
     image_type: coverType,
     image_caption: coverCaption,
-    image_credit: cover?.caption ?? null,
+    image_credit: coverType === "ai" ? "Mwenendo AI" : (cover?.caption ?? null),
     attribution_class: attribution.classification,
     attribution_credits: attribution.credits as never,
     original_label: attribution.label,
@@ -2584,10 +2584,20 @@ async function publishLead(
         .update({ status: "draft" } as never)
         .eq("id", story.id);
 
-      // Route by band: weak but salvageable goes to the manual desk with a
-      // diagnostic; too close to the source material is dropped.
+      // Content authenticity failures are always rejected and flagged for
+      // editorial review regardless of publishability score.
       const score = gate.publishability;
-      if (score) {
+      if (gate.authenticityFailed) {
+        const note = `Rejected by content authenticity check — flagged for editorial review. ${gate.reasons[0] ?? ""}`.trim();
+        await firestoreAdmin
+          .from("newsroom_leads")
+          .update({
+            status: "needs_review",
+            needs_review: true,
+            review_reason: note,
+          } as never)
+          .eq("id", lead.id);
+      } else if (score) {
         const { publishabilityBadge } = await import("./publishability");
         const note = `Publishability ${publishabilityBadge(score)}. ${score.improvements.slice(0, 2).join(" ")}`;
         await firestoreAdmin
@@ -2653,6 +2663,31 @@ async function publishedTodayCount() {
 
 export async function processLead(lead: Lead, cfg: NewsroomConfig) {
   const processStart = Date.now();
+  // Never convert prompts, instructions, guidelines or internal newsroom copy
+  // into articles just to fill the queue. Reject and flag for editorial review.
+  {
+    const { checkContentAuthenticity } = await import("./content-authenticity");
+    const leadAuth = checkContentAuthenticity({
+      title: lead.title,
+      excerpt: lead.summary,
+      body: lead.summary ?? "",
+      isLead: true,
+    });
+    if (!leadAuth.ok) {
+      const reason = `Rejected before writing — flagged for editorial review. ${leadAuth.reasons[0]}`;
+      await firestoreAdmin
+        .from("newsroom_leads")
+        .update({
+          status: "needs_review",
+          needs_review: true,
+          review_reason: reason,
+          last_error: "Non-journalistic lead content rejected",
+        } as never)
+        .eq("id", lead.id);
+      await logEvent(lead.id, "review", reason, { flags: leadAuth.flags }, "warn");
+      return { outcome: "needs_review" as const };
+    }
+  }
   const savedPayload =
     lead.publish_payload && typeof lead.publish_payload === "object"
       ? (lead.publish_payload as Record<string, any>)
@@ -2753,7 +2788,7 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
   const isEvergreen = String((lead as { origin?: string }).origin ?? "") === "evergreen";
   const researchTimeoutMs = isEvergreen
     ? 90_000
-    : Math.max(8_000, Math.min(RESEARCH_TIMEOUT_MS, leadSlaMs(cfg) * 0.4));
+    : Math.max(8_000, Math.min(22_000, RESEARCH_TIMEOUT_MS, leadSlaMs(cfg) * 0.4));
   const research = hasPreVerifiedEvidence
     ? {
         ok: true as const,
@@ -3060,7 +3095,7 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
           })),
           selfObtained: isManual,
         }),
-        VERIFY_TIMEOUT_MS,
+        Math.min(14_000, VERIFY_TIMEOUT_MS),
         "Corroboration timed out",
       );
 
@@ -3138,8 +3173,8 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
     try {
       const entityTimeout =
         hasPreVerifiedEvidence || isFastTrack || isFeedDirect
-          ? Math.min(10_000, VERIFY_TIMEOUT_MS)
-          : VERIFY_TIMEOUT_MS;
+          ? Math.min(6_000, VERIFY_TIMEOUT_MS)
+          : Math.min(8_000, VERIFY_TIMEOUT_MS);
       const { brief, facts } = await withStageTimeout(
         entityBriefing(
           [lead.title, ...research.evidence.map((e) => `${e.title}. ${e.excerpt}`)].join("\n"),
@@ -4172,7 +4207,7 @@ async function finalizePublication(
     const push = await sendBreakingNewsPush({
       title: article.headline,
       body: (article.standfirst ?? "").slice(0, 160),
-      url: `https://mwenendo.news/${published.slug}`,
+      url: `https://mwenendoafrica.business/${published.slug}`,
       image: published.cover_url ?? null,
       articleId: published.post_id ?? null,
     });
@@ -4755,7 +4790,7 @@ async function flagExhaustedLeads(): Promise<number> {
       needs_review: true,
       review_reason: "Pipeline exhausted all retries — needs an editor",
     } as never)
-    .in("status", ["discovered", "shortlisted", "scored", "failed"])
+    .in("status", ["discovered", "shortlisted", "researching", "fact_checking", "scored", "failed"])
     .eq("needs_review", false)
     .gte("attempts", 3)
     .select("id");
@@ -4912,7 +4947,7 @@ async function recoverOrphanedLeads() {
           firestoreAdmin
             .from("newsroom_leads")
             .update({
-              status: forwardStatus(row.status, "shortlisted"),
+              status: requeuePrepOrForward(row.status),
               needs_review: false,
               review_hold_until: null,
               attempts,
@@ -5018,9 +5053,10 @@ export async function enforceLeadSla(cfg: NewsroomConfig): Promise<Record<string
     await firestoreAdmin
       .from("newsroom_leads")
       .update({
-        status: forwardStatus(row.status, "shortlisted"),
+        status: requeuePrepOrForward(row.status),
         needs_review: false,
         review_hold_until: null,
+        attempts: (row.attempts ?? 0) + 1,
         last_error: `Stage overran the ${slaLabel} processing window`,
       } as never)
       .eq("id", row.id);
@@ -5398,9 +5434,8 @@ export async function autoAdvanceExpiredHolds(): Promise<number> {
   if (holdSeconds >= 0) {
     const { data: stalled } = await firestoreAdmin
       .from("newsroom_leads")
-      .select("id, review_reason, recalled_at, attempts")
+      .select("id, review_reason, recalled_at, attempts, review_hold_until")
       .eq("needs_review", true)
-      .is("review_hold_until", null)
       .limit(200);
     const ids = (
       (stalled ?? []) as Array<{
@@ -5408,8 +5443,10 @@ export async function autoAdvanceExpiredHolds(): Promise<number> {
         review_reason: string | null;
         recalled_at: string | null;
         attempts: number | null;
+        review_hold_until?: string | null;
       }>
     )
+      .filter((l) => !l.review_hold_until)
       .filter(
         (l) =>
           !l.recalled_at &&
@@ -5445,8 +5482,8 @@ export async function autoAdvanceExpiredHolds(): Promise<number> {
     await firestoreAdmin
       .from("newsroom_leads")
       .update({
-        // Forward-only release: never back to a previous stage.
-        status: forwardStatus(row.status, "shortlisted"),
+        // Release stalled preparation leads back to shortlisted; later stages stay forward-only.
+        status: requeuePrepOrForward(row.status),
         needs_review: false,
         review_hold_until: null,
         review_reason: null,
@@ -5670,6 +5707,74 @@ export function selectableLeadStatuses(cfg: Partial<NewsroomConfig> | null | und
     : ["discovered", "shortlisted", "scored"];
 }
 
+/**
+ * Preparation stages ("researching", "fact_checking") are never selectable
+ * directly; when interrupted or timed out they must return to "shortlisted"
+ * rather than stalling forever under forward-only ranking. Leads already in
+ * writing or later stages stay strictly forward-only.
+ */
+export function requeuePrepOrForward(status: string): string {
+  if (status === "researching" || status === "fact_checking") {
+    return "shortlisted";
+  }
+  return forwardStatus(status, "shortlisted");
+}
+
+/**
+ * Treat missing/null Firestore defaults as runnable (needs_review=false,
+ * attempts=0) so legacy or agent-inserted documents are never silently dropped
+ * by query pushdown filters.
+ */
+export function isRunnableLead(row: {
+  needs_review?: boolean | null;
+  attempts?: number | null;
+}): boolean {
+  return !row.needs_review && Number(row.attempts ?? 0) < 3;
+}
+
+/**
+ * Repair existing newsroom_leads documents that are missing attempts,
+ * needs_review, or discovered_at so Firestore queries and sorting see them.
+ */
+export async function backfillMissingLeadDefaults(): Promise<number> {
+  const { data } = await firestoreAdmin
+    .from("newsroom_leads")
+    .select("id, attempts, needs_review, discovered_at, created_at")
+    .in("status", [
+      "discovered",
+      "shortlisted",
+      "researching",
+      "fact_checking",
+      "scored",
+      "writing",
+      "written",
+      "publishing",
+    ])
+    .limit(200);
+  const nowIso = new Date().toISOString();
+  const missing = (
+    (data ?? []) as Array<{
+      id: string;
+      attempts?: number | null;
+      needs_review?: boolean | null;
+      discovered_at?: string | null;
+      created_at?: string | null;
+    }>
+  ).filter((r) => r.attempts == null || r.needs_review == null || !r.discovered_at);
+  const batch = missing.slice(0, 40);
+  for (const row of batch) {
+    const patch: Record<string, unknown> = {};
+    if (row.attempts == null) patch.attempts = 0;
+    if (row.needs_review == null) patch.needs_review = false;
+    if (!row.discovered_at) patch.discovered_at = row.created_at ?? nowIso;
+    await firestoreAdmin
+      .from("newsroom_leads")
+      .update(patch as never)
+      .eq("id", row.id);
+  }
+  return batch.length;
+}
+
 /** Is there work that can move right now? Used to bypass the discovery clock
  *  so in-flight stories publish continuously instead of waiting for a window. */
 async function hasRunnableWork(cfg: Partial<NewsroomConfig>): Promise<boolean> {
@@ -5685,16 +5790,17 @@ async function hasRunnableWork(cfg: Partial<NewsroomConfig>): Promise<boolean> {
         "publishing",
       ]
     : ["discovered", "shortlisted", "scored", "researching", "fact_checking", "publishing"];
-  const { count } = await firestoreAdmin
+  const { data } = await firestoreAdmin
     .from("newsroom_leads")
-    .select("id", { count: "exact", head: true })
+    .select("id, needs_review, attempts")
     // "discovered" belongs here: freshly discovered leads are runnable work, and
     // leaving them out meant a cycle that had just found 12 stories still
     // reported "not due" and sat idle until the next discovery window.
     .in("status", statuses)
-    .eq("needs_review", false)
-    .lt("attempts", 3);
-  return (count ?? 0) > 0;
+    .limit(200);
+  return ((data ?? []) as Array<{ needs_review?: boolean | null; attempts?: number | null }>).some(
+    isRunnableLead,
+  );
 }
 
 export async function newsroomTick(
@@ -5716,6 +5822,7 @@ export async function newsroomTick(
 
   // Auto-advance always runs, even when a full cycle is not due yet.
   await reapStaleRuns().catch(() => {});
+  await backfillMissingLeadDefaults().catch(() => 0);
   const recovered = await recoverOrphanedLeads();
   // No lead is allowed to linger in research/writing beyond the SLA, whether
   // or not a full cycle is due this tick.
@@ -5893,14 +6000,27 @@ export async function newsroomTick(
       // budget first; distribution and discovery use whatever is left and simply
       // retry on the next tick.
 
-      // Only *fresh* pending work counts as backlog.
-      const { count: backlog } = await firestoreAdmin
+      // Only *fresh* pending work counts as backlog. Filter in memory so docs
+      // missing attempts/needs_review/discovered_at are not silently dropped.
+      const backlogCutoffMs = Date.now() - 6 * 3600_000;
+      const { data: backlogRows } = await firestoreAdmin
         .from("newsroom_leads")
-        .select("id", { count: "exact", head: true })
+        .select("id, needs_review, attempts, discovered_at, created_at")
         .in("status", ["discovered", "shortlisted", "scored"])
-        .eq("needs_review", false)
-        .gte("discovered_at", new Date(Date.now() - 6 * 3600_000).toISOString())
-        .lt("attempts", 3);
+        .limit(300);
+      const backlog = (
+        (backlogRows ?? []) as Array<{
+          id: string;
+          needs_review?: boolean | null;
+          attempts?: number | null;
+          discovered_at?: string | null;
+          created_at?: string | null;
+        }>
+      ).filter((r) => {
+        if (!isRunnableLead(r)) return false;
+        const ts = Date.parse(r.discovered_at ?? r.created_at ?? "");
+        return Number.isFinite(ts) && ts >= backlogCutoffMs;
+      }).length;
       const backlogTarget = Math.max(40, (cfg.max_leads_per_cycle ?? 3) * 12);
 
       // ── Supply target ─────────────────────────────────────────────────────
@@ -5973,13 +6093,18 @@ export async function newsroomTick(
         const lastSignalAt = sigRow?.last_seen_at ?? sigRow?.detected_at;
         const signalsDue = !lastSignalAt || Date.now() - Date.parse(lastSignalAt) >= intervalMs;
         const selectableForIntelCheck = selectableLeadStatuses(cfg);
-        const { count: runnableWritingCount } = await firestoreAdmin
+        const { data: runnableWritingRows } = await firestoreAdmin
           .from("newsroom_leads")
-          .select("id", { count: "exact", head: true })
+          .select("id, needs_review, attempts")
           .in("status", selectableForIntelCheck)
-          .eq("needs_review", false)
-          .lt("attempts", 3);
-        if ((runnableWritingCount ?? 0) > 0) {
+          .limit(200);
+        const runnableWritingCount = (
+          (runnableWritingRows ?? []) as Array<{
+            needs_review?: boolean | null;
+            attempts?: number | null;
+          }>
+        ).filter(isRunnableLead).length;
+        if (runnableWritingCount > 0) {
           stats.intelligence = { skipped: "yielded_to_writing_queue" };
         } else if (!signalsDue) {
           stats.intelligence = { skipped: "not due" };
@@ -6056,31 +6181,28 @@ export async function newsroomTick(
         .select("*")
         .in("origin", ["manual", "radar", "opinion-desk"])
         .in("status", selectableStatuses)
-        .eq("needs_review", false)
-        .lt("attempts", 3)
         .order("priority", { ascending: false })
         // Oldest manual lead first: editor submissions run strictly FIFO.
         .order("discovered_at", { ascending: true })
-        .limit(12);
+        .limit(30);
 
+      const runnableManual = ((manualPool ?? []) as Lead[]).filter(isRunnableLead);
       const manualQueue = degraded
-        ? ((manualPool ?? []) as Lead[]).slice(0, 1)
-        : ((manualPool ?? []) as Lead[]).slice(0, Math.max(limit, 4));
+        ? runnableManual.slice(0, 1)
+        : runnableManual.slice(0, Math.max(limit, 4));
       const manualIds = new Set(manualQueue.map((l) => l.id));
 
       const { data: queuePool } = await firestoreAdmin
         .from("newsroom_leads")
         .select("*")
         .in("status", selectableStatuses)
-        .eq("needs_review", false)
-        .lt("attempts", 3)
         .order("priority", { ascending: false })
         .order("discovered_at", { ascending: false })
-        .limit(Math.max(limit * 6, 24));
+        .limit(Math.max(limit * 12, 60));
 
       const autoSlots = Math.max(0, limit - manualQueue.length);
       const balanced = await balanceLocalMix(
-        ((queuePool ?? []) as Lead[]).filter((l) => !manualIds.has(l.id)),
+        ((queuePool ?? []) as Lead[]).filter((l) => isRunnableLead(l) && !manualIds.has(l.id)),
         autoSlots,
         cfg,
       );
@@ -6157,7 +6279,7 @@ export async function newsroomTick(
               await firestoreAdmin
                 .from("newsroom_leads")
                 .update({
-                  status: forwardStatus(lead.status, "shortlisted"),
+                  status: requeuePrepOrForward(lead.status),
                   needs_review: false,
                   last_error: msg,
                 } as never)
@@ -6196,7 +6318,7 @@ export async function newsroomTick(
               .update({
                 // A stage that fails repeatedly is surfaced to editors, never
                 // left to rot silently in the queue.
-                status: exhausted ? "failed" : forwardStatus(lead.status, "shortlisted"),
+                status: exhausted ? "failed" : requeuePrepOrForward(lead.status),
                 needs_review: exhausted,
                 review_reason: exhausted ? `Pipeline failed after 3 attempts: ${msg}` : null,
                 last_error: msg,

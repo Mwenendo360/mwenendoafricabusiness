@@ -45,7 +45,7 @@ const MARKDOWN_COMPONENTS: Components = {
 
 /** A link to another Mwenendo story, written with or without the site address. */
 const STORY_LINK =
-  /^(?:https?:\/\/(?:www\.)?mwenendo\.news)?\/(?:news\/)?([a-z0-9][a-z0-9-]*)\/?$/i;
+  /^(?:https?:\/\/(?:www\.)?(?:mwenendoafrica\.business|mwenendo\.news))?\/(?:news\/)?([a-z0-9][a-z0-9-]*)\/?$/i;
 
 // On the reader's page a link to another story opens inside the app, without
 // reloading the site or passing through a redirect.

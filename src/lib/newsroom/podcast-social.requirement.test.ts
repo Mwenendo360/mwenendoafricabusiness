@@ -162,7 +162,7 @@ describe("Podcast episodes are cleared by an editor before they are published to
         status: "pending",
         approval_state: "approved",
         control_mode: "manual",
-        link_url: "https://mwenendo.news/tv",
+        link_url: "https://mwenendoafrica.business/tv",
         card_spec: { podcastEpisodeId: EPISODE, videoUrl: "https://media.example/episode.mp4" },
       });
       expect(String(row["text"])).toContain(

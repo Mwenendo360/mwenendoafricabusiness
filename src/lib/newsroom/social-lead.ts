@@ -212,7 +212,7 @@ export function picturePostCaption(
 ): string {
   const credit =
     options.imageType === "ai"
-      ? "Mwenendo AI Illustration"
+      ? "Mwenendo AI"
       : options.photoCredit === undefined
         ? picturePhotoCredit(text)
         : options.photoCredit;

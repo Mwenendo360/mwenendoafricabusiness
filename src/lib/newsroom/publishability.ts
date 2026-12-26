@@ -404,7 +404,9 @@ export function scorePublishability(input: PublishabilityInput): PublishabilityR
     if (subheads >= 1 || wordCount < 400) s += 3;
     else gaps.push("break the article with subheadings");
     if (wordCount >= 350) s += 2;
-    else gaps.push("develop the reporting past 350 words");
+    else if (wordCount < 300)
+      gaps.push("write at least 300 words with verified background and context");
+    else gaps.push("develop the reporting past 350 words with background and context");
     dimensions.push({
       id: "packaging",
       label: "Originality and packaging",

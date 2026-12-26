@@ -68,8 +68,8 @@ function PrivacyPage() {
           <div className="mt-3 space-y-3 leading-relaxed text-foreground/90">
             <p>
               You may unsubscribe from email alerts at any time or contact{" "}
-              <a href="mailto:privacy@mwenendo.news" className="font-semibold text-brand underline">
-                privacy@mwenendo.news
+              <a href="mailto:privacy@mwenendoafrica.business" className="font-semibold text-brand underline">
+                privacy@mwenendoafrica.business
               </a>{" "}
               to request access or deletion of your subscription record.
             </p>

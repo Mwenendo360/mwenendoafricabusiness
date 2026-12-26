@@ -197,7 +197,7 @@ export async function readPageFacts(url: string): Promise<PageFacts | null> {
       signal: ctrl.signal,
       redirect: "follow",
       headers: {
-        "User-Agent": "Mozilla/5.0 (compatible; MwenendoBot/1.0; +https://mwenendo.news)",
+        "User-Agent": "Mozilla/5.0 (compatible; MwenendoBot/1.0; +https://mwenendoafrica.business)",
         Accept: "text/html,application/xhtml+xml",
       },
     });

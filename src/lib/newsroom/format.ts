@@ -326,12 +326,63 @@ export function formatArticleBody(input: string): string {
   if (fence !== null && fenced.length) blocks.push(fenced.join("\n"));
   flushPara();
 
+  if (!blocks.length) return "";
+  const joined = blocks
+    .join("\n\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return `${ensureIntroBeforeVisuals(joined)}\n`;
+}
+
+function isBodyVisualBlock(block: string): boolean {
+  const b = block.trim();
   return (
-    blocks
-      .join("\n\n")
-      .replace(/\n{3,}/g, "\n\n")
-      .trim() + "\n"
+    /^\[\[(?:infographic|chart-video|embed|figure|tv)(?::[^\]]*|\])\]/i.test(b) ||
+    /^!\[[^\]]*\]\([^)]+\)/.test(b) ||
+    /^\|.+\|[\r\n]+\s*\|[\s:|-]+\|/m.test(b) ||
+    /^(?:```|~~~)/.test(b)
   );
+}
+
+function isBodyProseBlock(block: string): boolean {
+  const b = block.trim();
+  return Boolean(b && !isBodyVisualBlock(b) && !/^(?:#{1,6}\s|>|\|)/.test(b));
+}
+
+/**
+ * Ensures the introduction and second prose paragraph always appear before
+ * any table, chart, infographic or embedded visual block.
+ */
+export function ensureIntroBeforeVisuals(input: string): string {
+  const blocks = String(input ?? "")
+    .replace(/\r\n?/g, "\n")
+    .split(/\n{2,}/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+  const proseTotal = blocks.filter(isBodyProseBlock).length;
+  if (proseTotal === 0) return blocks.join("\n\n");
+  const requiredProse = proseTotal >= 2 ? 2 : 1;
+
+  const out: string[] = [];
+  const deferredVisuals: string[] = [];
+  let proseSeen = 0;
+
+  for (const block of blocks) {
+    if (proseSeen < requiredProse && isBodyVisualBlock(block)) {
+      deferredVisuals.push(block);
+      continue;
+    }
+    out.push(block);
+    if (isBodyProseBlock(block)) {
+      proseSeen++;
+      if (proseSeen === requiredProse && deferredVisuals.length) {
+        out.push(...deferredVisuals);
+        deferredVisuals.length = 0;
+      }
+    }
+  }
+  if (deferredVisuals.length) out.push(...deferredVisuals);
+  return out.join("\n\n");
 }
 
 /**

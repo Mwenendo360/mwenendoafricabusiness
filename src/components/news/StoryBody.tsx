@@ -47,12 +47,16 @@ export function StoryBody({
   // House structure: introduction, then the preview image, then the
   // nut graph and the rest of the story.
   const blocks = articleBody.split(/\n{2,}/);
-  const introIdx = blocks.findIndex((b) => b.trim() && !/^\s*(#|!\[|>|\|)/.test(b));
-  const intro = introIdx >= 0 ? blocks.slice(0, introIdx + 1).join("\n\n") : "";
+  const introIdx = blocks.findIndex(
+    (b) => b.trim() && !/^\s*(#|!\[|>|\||```|~~~|\[\[)/.test(b),
+  );
+  const intro = introIdx >= 0 ? blocks[introIdx]! : "";
   // Names in the story link to earlier coverage, below the opening
   // paragraph so nothing pulls a reader away before the news.
+  const remainingBlocks =
+    introIdx >= 0 ? [...blocks.slice(0, introIdx), ...blocks.slice(introIdx + 1)] : blocks;
   const rest = applyCrossLinks(
-    introIdx >= 0 ? blocks.slice(introIdx + 1).join("\n\n") : articleBody,
+    remainingBlocks.join("\n\n"),
     crossLinks ?? [],
   );
 

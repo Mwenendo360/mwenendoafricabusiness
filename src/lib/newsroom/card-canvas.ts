@@ -107,7 +107,7 @@ export function isCurrentComposedCard(
 export const CARD_GREEN = "#00843D";
 export const CARD_CRIMSON = "#C8102E";
 /** Masthead line printed inside the red foot ribbon. */
-export const RIBBON_WORDMARK = "mwenendo.news";
+export const RIBBON_WORDMARK = "mwenendoafrica.business";
 export const CARD_INK = "#0B0B0C";
 
 /**

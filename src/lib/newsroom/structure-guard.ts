@@ -11,6 +11,8 @@ import {
   LEAD_INTRO_MAX_WORDS,
 } from "./key-highlights";
 import { isOwnLink, linkTargets } from "./own-links";
+import { CONTENT_AUTHENTICITY_RULE, checkContentAuthenticity } from "./content-authenticity";
+import { assessSourceLinks } from "./attribution";
 
 /**
  * Remove structure an assistant typed into the body that the page already
@@ -66,7 +68,9 @@ export function linkCounts(body: string): { external: number; internal: number }
     if (isOwnLink(url)) internal++;
     else if (
       /^https?:\/\//i.test(url) &&
-      !/^https?:\/\/(?:www\.)?mwenendo\.(?:news|today)(?=[/?#]|$)/i.test(url)
+      !/^https?:\/\/(?:www\.)?(?:mwenendoafrica\.business|mwenendo\.(?:news|today))(?=[/?#]|$)/i.test(
+        url,
+      )
     )
       external++;
   }
@@ -111,24 +115,171 @@ export function bannedAiPhrases(text: string): string[] {
   return hits;
 }
 
-/** True when the opening lead paragraph attributes or cites a source instead of leading cleanly. */
-export function introCitesSource(body: string): boolean {
-  const firstPara =
-    String(body ?? "")
-      .trim()
-      .split(/\n{2,}/)[0] ?? "";
-  return /^(?:according\s+to\b|in\s+a\s+report\s+by\b|as\s+reported\s+by\b|reports?\s+(?:say|show)\b)/i.test(
-    firstPara.trim(),
+const VAGUE_ATTRIBUTION_PATTERNS: RegExp[] = [
+  /\b(?:recent\s+reporting\s+via|via|from|according\s+to|reported\s+by)\s+google\s+news\b/gi,
+  /\bgoogle\s+news\s+(?:reports?|reported|shows?)\b/gi,
+  /\baccording\s+to\s+(?:recent|unconfirmed|unspecified|various|some|media)\s+reports?\b/gi,
+  /\b(?:recent|media|news|unconfirmed)\s+reports?\s+(?:say|show|indicate|suggest)\b/gi,
+  /^(?:reports?\s+(?:say|show|indicate|suggest))\b/gim,
+  /\brecent\s+reporting\b(?!\s+(?:by|from)\s+\[?[A-Z])/gi,
+];
+
+/** Detect vague or aggregator-based source attributions prohibited by editorial standards. */
+export function vagueSourceAttributions(text: string): string[] {
+  const hits: string[] = [];
+  const src = String(text ?? "");
+  for (const re of VAGUE_ATTRIBUTION_PATTERNS) {
+    for (const m of src.matchAll(re)) {
+      if (m[0]) hits.push(m[0].trim());
+    }
+  }
+  return [...new Set(hits)].slice(0, 8);
+}
+
+function isVisualBlock(block: string): boolean {
+  const b = block.trim();
+  return (
+    /^\[\[(?:infographic|chart-video|embed|figure|tv)(?::[^\]]*|\])\]/i.test(b) ||
+    /^!\[[^\]]*\]\([^)]+\)/.test(b) ||
+    /^\|.+\|[\r\n]+\s*\|[\s:|-]+\|/m.test(b) ||
+    /^(?:```|~~~)/.test(b)
   );
 }
 
+function isProseBlock(block: string): boolean {
+  const b = block.trim();
+  return Boolean(b && !isVisualBlock(b) && !/^(?:#{1,6}\s|>|\|)/.test(b));
+}
+
+export const MIN_ARTICLE_WORDS = 300;
+export const MIN_ARTICLE_PARAGRAPHS = 3;
+
+/** Word count of substantive article text (strips visual markers, images, heading hashes, and link URLs). */
+export function articleWordCount(body: string): number {
+  const cleaned = String(body ?? "")
+    .replace(/\[\[(?:infographic|chart-video|embed|figure|tv)(?::[^\]]*|\])\]/gi, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|\/)[^\s)]*\)/gi, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/[`*_~>|]/g, " ");
+  return cleaned.trim().split(/\s+/).filter(Boolean).length;
+}
+
+function splitMarkdownBlocks(body: string): string[] {
+  return String(body ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/^(#{1,6}\s+[^\n]+)\n(?!\n)/gm, "$1\n\n")
+    .split(/\n{2,}/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+}
+
+/** Count of substantive prose paragraphs (excluding headings, quotes, tables and visual markers). */
+export function proseParagraphCount(body: string): number {
+  return splitMarkdownBlocks(body).filter(isProseBlock).length;
+}
+
+/** First prose paragraph of the article body (ignoring headings and visual markers). */
+export function firstProseParagraph(body: string): string {
+  return splitMarkdownBlocks(body).find(isProseBlock) ?? "";
+}
+
+/** True when Key Highlights mention or attribute a reporting source. */
+export function highlightsCiteSource(excerpt: string | null | undefined): boolean {
+  const text = String(excerpt ?? "").trim();
+  if (!text) return false;
+  if (/\[[^\]]+\]\(https?:\/\/[^)\s]+\)/i.test(text)) return true;
+  if (
+    /\b(?:according\s+to|reported\s+by|as\s+reported\s+by|in\s+a\s+report\s+by|data\s+from|figures\s+from|citing|cited\s+by|via\s+google\s+news|in\s+a\s+statement\s+(?:by|from)|press\s+release\s+from)\b/i.test(
+      text,
+    )
+  ) {
+    return true;
+  }
+  return /\b(?:reuters|bloomberg|associated\s+press|afp|bbc|cnbc|cnn|financial\s+times|wall\s+street\s+journal|business\s+daily|daily\s+nation|the\s+standard|the\s+eastafrican)\s+(?:reports?|reported|says?|said|shows?)\b/i.test(
+    text,
+  );
+}
+
+/** True when the opening lead paragraph attributes or cites a source instead of leading cleanly. */
+export function introCitesSource(body: string): boolean {
+  const firstPara = firstProseParagraph(body);
+  if (!firstPara) return false;
+  if (
+    /^(?:according\s+to\b|in\s+a\s+(?:report|statement|filing|release|briefing|note)\s+(?:by|from)\b|as\s+reported\s+by\b|reports?\s+(?:say|show)\b|citing\b|data\s+from\b|figures\s+from\b)/i.test(
+      firstPara,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /,\s*(?:according\s+to|as\s+reported\s+by|citing|data\s+from|figures\s+from)\b/i.test(firstPara)
+  ) {
+    return true;
+  }
+  if (
+    /\b(?:according\s+to\s+(?:\[[^\]]+\]|the\s+[A-Z]|[A-Z][a-z]+)|reported\s+by\s+\[?[A-Z]|said\s+in\s+(?:a|an|its)\s+(?:statement|report|filing|press\s+release|notice))\b/i.test(
+      firstPara,
+    )
+  ) {
+    return true;
+  }
+  for (const url of linkTargets(firstPara)) {
+    if (!isOwnLink(url) && /^https?:\/\//i.test(url)) return true;
+  }
+  return false;
+}
+
+/** True when a table, chart or infographic appears before the introduction and second paragraph. */
+export function visualBeforeIntroOrPara2(body: string): boolean {
+  const blocks = splitMarkdownBlocks(body);
+  const totalProse = blocks.filter(isProseBlock).length;
+  const requiredProse = totalProse >= 2 ? 2 : totalProse;
+  let seenProse = 0;
+  for (const block of blocks) {
+    if (isProseBlock(block)) seenProse++;
+    else if (isVisualBlock(block) && seenProse < requiredProse) return true;
+  }
+  return false;
+}
+
+/** Subheadings exceeding the four-word limit (stripping listicle rank numbers like "1. "). */
+export function oversizedSubheadings(body: string, maxWords = 4): string[] {
+  const bad: string[] = [];
+  const lines = String(body ?? "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n");
+  for (const line of lines) {
+    const m = /^\s{0,3}#{2,6}\s+(.+)$/.exec(line);
+    if (!m) continue;
+    const raw = m[1].replace(/[*_`]/g, "").trim();
+    const cleaned = raw.replace(/^\d+\.\s+(?=[^:]+:)/, "").trim();
+    const words = cleaned.split(/\s+/).filter(Boolean).length;
+    if (words > maxWords) bad.push(raw);
+  }
+  return bad;
+}
+
 export function checkStructure(input: {
+  title?: string | null;
   excerpt?: string | null;
   body?: string | null;
 }): StructureReport {
   const blocking: string[] = [];
   const holding: string[] = [];
   let stripped: string[] = [];
+
+  if (input.title != null || input.excerpt != null || input.body != null) {
+    const auth = checkContentAuthenticity({
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      excerpt: input.excerpt ?? null,
+      body: input.body ?? null,
+      requireHeadline: input.title !== undefined,
+    });
+    if (!auth.ok) {
+      blocking.push(...auth.reasons);
+    }
+  }
 
   if (input.excerpt != null) {
     const hl = parseKeyHighlights(input.excerpt);
@@ -157,16 +308,45 @@ export function checkStructure(input: {
       blocking.push(
         `The lead intro (first highlight) has ${lead} words; keep it to one sentence of at most ${LEAD_INTRO_MAX_WORDS} words.`,
       );
+    if (highlightsCiteSource(input.excerpt)) {
+      blocking.push(
+        "Key Highlights must not mention or attribute sources; keep attribution inside the article body from the second paragraph onward.",
+      );
+    }
   }
 
   if (input.body != null) {
     const clean = stripStructuralArtifacts(input.body);
     stripped = clean.removed;
     const body = clean.body;
+    const bodyWords = articleWordCount(body);
+    if (bodyWords < MIN_ARTICLE_WORDS)
+      blocking.push(
+        `Article is too short (${bodyWords} words); write at least ${MIN_ARTICLE_WORDS} words with verified background and context.`,
+      );
+    const proseParas = proseParagraphCount(body);
+    if (proseParas < MIN_ARTICLE_PARAGRAPHS)
+      blocking.push(
+        `Add background and context: only ${proseParas} prose paragraph${proseParas === 1 ? "" : "s"} found (minimum ${MIN_ARTICLE_PARAGRAPHS} covering the lead, supporting evidence and context).`,
+      );
     const money = unconvertedForeignCurrency(`${input.excerpt ?? ""}\n\n${body}`);
     if (money.length)
       holding.push(
         `Money figures without a KSh conversion (KSh first, foreign amount in brackets): ${money.join(", ")}.`,
+      );
+    const vague = vagueSourceAttributions(`${input.excerpt ?? ""}\n\n${body}`);
+    if (vague.length)
+      blocking.push(
+        `Replace vague source attribution (${vague.join(", ")}) with the exact original publication, institution or official record.`,
+      );
+    if (visualBeforeIntroOrPara2(body))
+      blocking.push(
+        "Move tables, charts and infographics below the introduction and second paragraph.",
+      );
+    const longSubs = oversizedSubheadings(body, 4);
+    if (longSubs.length)
+      blocking.push(
+        `Keep every subheading to four words or fewer (${longSubs.slice(0, 3).join("; ")}).`,
       );
     const aiClichés = bannedAiPhrases(`${input.excerpt ?? ""}\n\n${body}`);
     if (aiClichés.length)
@@ -177,13 +357,26 @@ export function checkStructure(input: {
       holding.push(
         "Opening intro cites a source directly; lead with the sharp news hook and place source attribution from the second paragraph onward.",
       );
+    const sourceAudit = assessSourceLinks(body);
+    if (sourceAudit.aggregatorLinks.length) {
+      blocking.push(
+        `Remove news aggregator or redirect link(s) (${sourceAudit.aggregatorLinks.slice(0, 2).join(", ")}) and link directly to the original primary source or report.`,
+      );
+    }
+    if (sourceAudit.nonSpecificLinks.length) {
+      holding.push(
+        `Replace generic homepage or section link(s) (${sourceAudit.nonSpecificLinks.slice(0, 2).join(", ")}) with a direct link to the exact statement, document or report.`,
+      );
+    }
     const links = linkCounts(body);
     if (!links.external)
       holding.push(
         "No link to a primary source in the body; link the source inside the sentence it supports.",
       );
     if (!links.internal)
-      holding.push("No internal link to a related Mwenendo story (https://mwenendo.news/...).");
+      holding.push(
+        "No internal link to a related Mwenendo story (https://mwenendoafrica.business/...).",
+      );
     const long = longUnbrokenSections(body);
     if (long)
       holding.push(
@@ -193,9 +386,17 @@ export function checkStructure(input: {
 
   const advice =
     input.excerpt != null && input.body != null ? highlightAdvice(input.excerpt, input.body) : [];
+  if (input.body != null) {
+    const sourceAudit = assessSourceLinks(input.body);
+    if (sourceAudit.secondaryOnly) {
+      advice.push(
+        "Only secondary media links were found; check for a primary source first (official statement, press release, report or verified account) and cite it directly instead.",
+      );
+    }
+  }
 
   return { blocking, holding, stripped, advice };
 }
 
 export const STRUCTURE_ANTI_PATTERNS =
-  "STRUCTURE ANTI-PATTERNS (never do these): never type 'Kicker:' in the body; never put a '# Key highlights' block in the body (highlights go only in `excerpt`, up to 3 single-sentence hooks of 12 to 18 words, one per line, never story summaries); never end the body with '## In Summary' or '## Summary' (In Summary is rendered from `info_card`); never use template subheadings such as 'What to watch next' or 'The road ahead'; never write AI clichés like 'This matters because', 'The figure matters because', 'the X matters because', or 'For Kenyans and businesses'; never cite a source in the opening intro paragraph (put attribution in paragraph two or later). Every money figure appears in KSh first with the foreign amount in brackets; the body links the primary source inline and at least one related Mwenendo story.";
+  `STRUCTURE ANTI-PATTERNS (never do these): ${CONTENT_AUTHENTICITY_RULE} Never file thin briefs under 300 words or fewer than 3 prose paragraphs lacking background and context; never type 'Kicker:' in the body; never put a '# Key highlights' block in the body (highlights go only in \`excerpt\`, up to 3 single-sentence hooks of 12 to 18 words, one per line, never story summaries); never end the body with '## In Summary' or '## Summary' (In Summary is rendered from \`info_card\`); never use template subheadings such as 'What to watch next' or 'The road ahead'; keep every subheading to four words or fewer; never place a table, chart or infographic before the introduction and second paragraph; never write AI clichés like 'This matters because', 'The figure matters because', 'the X matters because', or 'For Kenyans and businesses'; never use vague attributions such as 'Recent reporting via Google News'; never cite or attribute a source in Key Highlights or the opening intro paragraph (begin source attribution from the second paragraph onward). Every money figure appears in KSh first with the foreign amount in brackets; the body links the primary source inline and at least one related Mwenendo story on https://mwenendoafrica.business.`;

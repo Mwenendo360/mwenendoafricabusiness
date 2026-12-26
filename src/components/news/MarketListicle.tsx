@@ -35,7 +35,7 @@ import { wordCount } from "@/lib/newsroom/key-highlights";
 type Pillar = (typeof LISTICLE_PILLARS)[number];
 const pillarLabel = (slug: string) => NEWS_CATEGORIES.find((c) => c.slug === slug)?.label ?? slug;
 const isPillar = (v: string): v is Pillar => (LISTICLE_PILLARS as readonly string[]).includes(v);
-export const listicleAddress = (slug: string) => `https://mwenendo.news/${slug}`;
+export const listicleAddress = (slug: string) => `https://mwenendoafrica.business/${slug}`;
 
 function ListicleEditor({
   chartId,

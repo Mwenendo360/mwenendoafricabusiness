@@ -2,9 +2,9 @@
 
 Read-only JSON API over published Mwenendo journalism, built to be consumed by a future ChatGPT/MCP app.
 
-**Base URL:** `https://mwenendoafrica.business/api/public/v1` (legacy host: `https://mwenendo.news/api/public/v1`)
+**Base URL:** `https://mwenendoafrica.business/api/public/v1`
 
-Canonical articles stay on `https://mwenendo.news/{slug}`. The API is a data interface, sends `X-Robots-Tag: noindex`, and never serves article pages.
+Canonical articles stay on `https://mwenendoafrica.business/{slug}`. The API is a data interface, sends `X-Robots-Tag: noindex`, and never serves article pages.
 
 ## Authentication and limits
 
@@ -31,7 +31,7 @@ Timestamps are ISO 8601 UTC. Errors: 400 invalid parameter, 404 not found, 429 r
 
 `id, slug, headline, summary, url, category, category_label, section, subsection, sectors[], geographies[], tags[], author, published_at, updated_at, image_url, image_alt, image_credit, publisher`.
 Full article adds `kicker` (series name), `image_caption`, `content_markdown`, `sources[] {name,url}`, `canonical_url`.
-`url` is always `https://mwenendo.news/{slug}`.
+`url` is always `https://mwenendoafrica.business/{slug}`.
 
 ## Endpoints
 
@@ -57,16 +57,16 @@ Published Data Focus cards: headline, value, unit, qualifier, period, comparison
 ## Examples
 
 ```
-curl "https://mwenendo.news/api/public/v1/news/latest?limit=5&category=african-economy&geography=kenya"
-curl "https://mwenendo.news/api/public/v1/news/search?q=inflation&from=2026-09-01"
-curl "https://mwenendo.news/api/public/v1/news/articles/kenya-reconsiders-1-billion-debt-swap-as-financing-costs-rise"
+curl "https://mwenendoafrica.business/api/public/v1/news/latest?limit=5&category=african-economy&geography=kenya"
+curl "https://mwenendoafrica.business/api/public/v1/news/search?q=inflation&from=2026-09-01"
+curl "https://mwenendoafrica.business/api/public/v1/news/articles/kenya-reconsiders-1-billion-debt-swap-as-financing-costs-rise"
 ```
 
 ## Public MCP server (read-only)
 
-A read-only MCP server for ChatGPT and other external consumers lives at `https://mwenendoafrica.business/mcp-public` (`https://mwenendo.news/mcp-public`). No authentication. Defined in `src/lib/mcp-public/index.ts`, routed in `src/routes/mcp-public.ts`.
+A read-only MCP server for ChatGPT and other external consumers lives at `https://mwenendoafrica.business/mcp-public`. No authentication. Defined in `src/lib/mcp-public/index.ts`, routed in `src/routes/mcp-public.ts`.
 
-Tools (all read-only, each a thin wrapper over the public API above, returning headline, summary, date and the `url` so ChatGPT links readers to mwenendo.news):
+Tools (all read-only, each a thin wrapper over the public API above, returning headline, summary, date and the `url` so ChatGPT links readers to mwenendoafrica.business):
 
 - `latest_news` -> `GET /news/latest`
 - `search_news` -> `GET /news/search`

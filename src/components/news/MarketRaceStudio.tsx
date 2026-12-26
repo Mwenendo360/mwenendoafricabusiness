@@ -535,7 +535,7 @@ export function MarketRaceEditor({
               metric: chosen.metric,
               unit: chosen.unit,
               sourceName: chosen.sources || "Editor supplied",
-              sourceUrl: "https://mwenendo.news",
+              sourceUrl: "https://mwenendoafrica.business",
               note,
             }
           : {
@@ -543,7 +543,7 @@ export function MarketRaceEditor({
               metric: (read.valueLabel || "Reported value").slice(0, 100),
               unit: "number" as const,
               sourceName: "Editor supplied",
-              sourceUrl: "https://mwenendo.news",
+              sourceUrl: "https://mwenendoafrica.business",
               note,
             };
         const next = marketDatasetSchema.parse({

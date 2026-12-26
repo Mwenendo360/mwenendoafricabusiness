@@ -132,7 +132,9 @@ export function marketRanking(project: MarketProject): MarketRanking {
       startRank: startRank.get(r.country)?.rank ?? 0,
       rank: all.find((e) => e.name === r.country)?.rank ?? null,
     }));
-  const url = /^https:\/\/(www\.)?mwenendo\.(news|today)\/?$/i.test(data.sourceUrl)
+  const url = /^https:\/\/(?:www\.)?(?:mwenendoafrica\.business|mwenendo\.(?:news|today))\/?$/i.test(
+    data.sourceUrl,
+  )
     ? null
     : data.sourceUrl;
   const caution = highlightSentences(data.note)
@@ -291,11 +293,9 @@ export function draftMarketListicle(project: MarketProject): ListicleDraft {
   const { climber, faller } = movers(r);
 
   const parts: string[] = [];
+  parts.push(`${leader.name} leads the ${r.end} ranking of ${r.title} at ${val(leader.value)}.`);
   parts.push(
-    `${leader.name} leads the ${r.end} ranking of ${r.title} at ${val(leader.value)}, according to data from ${src}.`,
-  );
-  parts.push(
-    `${second ? `${second.name} follows at ${val(second.value)}${r.entries[2] ? `, with ${r.entries[2].name} third at ${val(r.entries[2].value)}` : ""}. ` : ""}The measure used is ${lowerFirst(r.metric)}, and the list below sets each ${r.end} figure against the same entry's figure in ${r.start}.`,
+    `${second ? `${second.name} follows at ${val(second.value)}${r.entries[2] ? `, with ${r.entries[2].name} third at ${val(r.entries[2].value)}` : ""}. ` : ""}The measure used is ${lowerFirst(r.metric)}, according to data from ${src}, and the list below sets each ${r.end} figure against the same entry's figure in ${r.start}.`,
   );
   if (total)
     parts.push(
@@ -326,7 +326,7 @@ export function draftMarketListicle(project: MarketProject): ListicleDraft {
     moves.push(
       `${d.name}, ${ordinal(d.startRank)} in ${r.start}, is no longer in the top ${r.top}: ${d.rank ? `it now stands ${ordinal(d.rank)}` : `no figure is reported for it in ${r.end}`}.`,
     );
-  if (moves.length) parts.push(`## The biggest moves since ${r.start}`, moves.join(" "));
+  if (moves.length) parts.push(`## Biggest moves since ${r.start}`, moves.join(" "));
   if (r.kenya && r.kenya.rank > r.top && !/^kenya/i.test(r.title)) {
     const k = r.kenya;
     const was = change(r, k);
@@ -346,7 +346,7 @@ export function draftMarketListicle(project: MarketProject): ListicleDraft {
     );
   }
   parts.push(
-    "## How the ranking was compiled",
+    "## How rankings were compiled",
     `The figures are ${lowerFirst(r.metric)}, for ${r.start} to ${r.end}, as published by ${r.source}. An entry with no reported figure for a year is left out of that year, never counted as zero.${r.caution ? ` ${r.caution}` : ""} The animated version of this ranking, year by year, is on [Mwenendo TV](/news/tv).`,
   );
 

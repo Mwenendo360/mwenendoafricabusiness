@@ -1,9 +1,9 @@
 /**
  * Mwenendo domain handling.
- *   Canonical   -> https://mwenendo.news (clean URLs, no /news prefix)
- *   Legacy      -> mwenendo.today, www.mwenendo.today, www.mwenendo.news:
+ *   Canonical   -> https://mwenendoafrica.business (clean URLs, no /news prefix)
+ *   Legacy      -> mwenendo.news, www.mwenendo.news, www.mwenendoafrica.business:
  *                  one 301 hop straight to the exact clean URL.
- *   Short links -> go.mwenendo.news/<code> (legacy go.mwenendo.today) and bare codes on the news host.
+ *   Short links -> go.mwenendoafrica.business/<code> (and go.mwenendo.news) and bare codes on the news host.
  *
  * Preview / Firebase App Hosting / localhost hosts are untouched (no redirects) so
  * development keeps working on a single origin.
@@ -12,14 +12,13 @@ import { CANONICAL_ORIGIN, internalToPublic } from "./clean-urls";
 
 export const NEWS_HOST = "mwenendoafrica.business";
 export const ALT_NEWS_HOST = "mwenendo.news";
-/** Dedicated short-link host: go.mwenendo.news/<code>. */
-export const SHORT_HOST = "go.mwenendo.news";
+/** Dedicated short-link host: go.mwenendoafrica.business/<code>. */
+export const SHORT_HOST = "go.mwenendoafrica.business";
 /** Short-link hosts served: the current one plus legacy aliases so old links keep working. */
-const SHORT_HOSTS = new Set([SHORT_HOST, "go.mwenendo.today", "go.mwenendoafrica.business"]);
+const SHORT_HOSTS = new Set([SHORT_HOST, "go.mwenendo.news"]);
 
 const LEGACY_HOSTS = new Set([
-  "mwenendo.today",
-  "www.mwenendo.today",
+  "mwenendo.news",
   "www.mwenendo.news",
   "www.mwenendoafrica.business",
 ]);
@@ -71,10 +70,7 @@ export function resolveDomainRedirect(requestUrl: string): string | null {
   const clean = cleanPathFor(path);
   // Legacy and www hosts: one hop to the canonical domain.
   if (LEGACY_HOSTS.has(host)) {
-    const targetOrigin = host.includes("mwenendoafrica.business")
-      ? "https://mwenendoafrica.business"
-      : CANONICAL_ORIGIN;
-    return `${targetOrigin}${clean}${url.search}`;
+    return `${CANONICAL_ORIGIN}${clean}${url.search}`;
   }
   // News host still carrying /news or a trailing slash: one hop to clean on the same origin.
   if (clean !== path) return `${url.origin}${clean}${url.search}`;
@@ -101,7 +97,7 @@ const RESERVED_SEGMENTS = new Set([
 ]);
 
 /**
- * Short-link host handling. go.mwenendo.news/<code> is served internally by
+ * Short-link host handling. go.mwenendoafrica.business/<code> is served internally by
  * the /api/public/s/<code> redirect endpoint; the bare host goes to Mwenendo.
  * On the news host, a bare single word may be a code OR an article slug, so
  * the caller must confirm the code exists before using this path.

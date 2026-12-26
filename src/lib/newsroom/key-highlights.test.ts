@@ -55,10 +55,15 @@ describe("highlights are hooks, not the story in miniature", () => {
   });
 
   it("never refuses or holds an article over it", () => {
+    const fullBody = [
+      body,
+      Array.from({ length: 150 }, (_, i) => `context${i}`).join(" "),
+      Array.from({ length: 150 }, (_, i) => `background${i}`).join(" "),
+    ].join("\n\n");
     const report = checkStructure({
       excerpt:
         "Aliko Dangote is budgeting US$15B for mining investments, with copper and bauxite among the minerals under consideration.",
-      body,
+      body: fullBody,
     });
     expect(report.blocking).toEqual([]);
     expect(report.holding.join()).not.toMatch(/repeats the opening/);

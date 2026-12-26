@@ -355,7 +355,7 @@ const PROVIDERS: ProviderDef[] = [
       // whole chain is declared exhausted.
       const profiles: Array<Record<string, string>> = [
         {
-          "User-Agent": "Mozilla/5.0 (compatible; MwenendoBot/1.0; +https://mwenendo.news)",
+          "User-Agent": "Mozilla/5.0 (compatible; MwenendoBot/1.0; +https://mwenendoafrica.business)",
           Accept: "text/html,application/xhtml+xml",
         },
         {

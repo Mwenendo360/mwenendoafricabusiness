@@ -47,7 +47,7 @@ export const NEWS_FORMATS: NewsFormat[] = [
       "Lead paragraph repeats the headline keywords",
       "Add location in the dek",
     ],
-    length: { min: 120, ideal: 250, max: 450 },
+    length: { min: 300, ideal: 450, max: 700 },
     fact_check_level: "standard",
     citation_required: true,
     banned: [

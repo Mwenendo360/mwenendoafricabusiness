@@ -1525,6 +1525,17 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
       if (this.table === "newsroom_visual_assets") {
         fields["reuse_count"] = fields["reuse_count"] ?? 0;
       }
+      if (this.table === "newsroom_leads") {
+        if (fields["attempts"] === undefined || fields["attempts"] === null) {
+          fields["attempts"] = 0;
+        }
+        if (fields["needs_review"] === undefined || fields["needs_review"] === null) {
+          fields["needs_review"] = false;
+        }
+        if (fields["discovered_at"] === undefined || fields["discovered_at"] === null) {
+          fields["discovered_at"] = fields["created_at"] ?? nowIso;
+        }
+      }
     }
     return { docId, fields };
   }

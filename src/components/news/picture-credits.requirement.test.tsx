@@ -61,9 +61,9 @@ describe("Photo credits ending in PLC or Ltd do not require manual punctuation e
     );
     expect(screen.getByText("4/4 checks")).toBeTruthy();
   });
-  it("An editor sees all four checks pass with the AI illustration attribution", () => {
+  it("An editor sees all four checks pass with the AI image attribution", () => {
     open(
-      "Share trading fell 96% last week while bond deals rose 55%. Full story in comments.\n\nPhoto: Mwenendo AI Illustration",
+      "Share trading fell 96% last week while bond deals rose 55%. Full story in comments.\n\nPhoto: Mwenendo AI",
     );
     expect(screen.getByText("4/4 checks")).toBeTruthy();
   });

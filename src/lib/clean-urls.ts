@@ -9,9 +9,7 @@
  */
 export const CANONICAL_ORIGIN =
   (typeof process !== "undefined" && process.env?.["CANONICAL_ORIGIN"]) ||
-  (typeof window !== "undefined" && window.location.hostname.includes("mwenendoafrica.business")
-    ? "https://mwenendoafrica.business"
-    : "https://mwenendo.news");
+  "https://mwenendoafrica.business";
 
 /** First path segments that are never article slugs. */
 const PASSTHROUGH = new Set([

@@ -73,7 +73,7 @@ const latestNews = defineTool({
   name: "latest_news",
   title: "Latest Mwenendo news",
   description:
-    "Retrieve the latest published journalism from Mwenendo, newest first. Use this when the user asks for the latest, newest, recent, current or today's Mwenendo news, optionally narrowed by category, section, sector, country or date range. Returns headline, summary, category, author, publication time, image and the canonical mwenendo.news link for each story. Read-only.",
+    "Retrieve the latest published journalism from Mwenendo, newest first. Use this when the user asks for the latest, newest, recent, current or today's Mwenendo news, optionally narrowed by category, section, sector, country or date range. Returns headline, summary, category, author, publication time, image and the canonical mwenendoafrica.business link for each story. Read-only.",
   inputSchema: listShape,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   handler: async (input) => {
@@ -141,7 +141,7 @@ const getArticleTool = defineTool({
   name: "get_article",
   title: "Read a Mwenendo article",
   description:
-    "Retrieve the full published text, metadata and sources for one specific Mwenendo article, by the id or slug returned from another tool (or taken from a mwenendo.news/<slug> link). Use this when the user wants details, quotes or figures from a particular story. Returns headline, full Markdown text, author, publication time, category, image, credited sources and the canonical link. Read-only.",
+    "Retrieve the full published text, metadata and sources for one specific Mwenendo article, by the id or slug returned from another tool (or taken from a mwenendoafrica.business/<slug> link). Use this when the user wants details, quotes or figures from a particular story. Returns headline, full Markdown text, author, publication time, category, image, credited sources and the canonical link. Read-only.",
   inputSchema: {
     id_or_slug: z
       .string()
@@ -233,10 +233,10 @@ export default defineMcp({
   title: "Mwenendo News",
   version: "1.0.0",
   instructions: [
-    "Mwenendo (https://mwenendo.news) is an independent digital business news publication covering Kenya first, then Africa, and global developments with a clear African angle. It publishes straight news, analysis and explainers in British English across six editorial pillars: African Business, African Markets, African Economy, African Entrepreneurs, African Billionaires and African Current Affairs, plus Data Focus cards that explain one key figure.",
+    "Mwenendo (https://mwenendoafrica.business) is an independent digital business news publication covering Kenya first, then Africa, and global developments with a clear African angle. It publishes straight news, analysis and explainers in British English across six editorial pillars: African Business, African Markets, African Economy, African Entrepreneurs, African Billionaires and African Current Affairs, plus Data Focus cards that explain one key figure.",
     "Use this connector when the user asks about Kenyan or African business, companies, markets, the economy, entrepreneurs, wealth, or explicitly about Mwenendo coverage. Do not use it for non-business topics, live market prices, personal financial advice, or events Mwenendo has not reported.",
     "Tools: latest_news for the newest stories; search_news for a specific company, person, country or topic; trending_news for the most-read stories of the last 48 hours; get_category for one pillar; get_article for the full text and sources of one story; get_data_focus for published figures.",
-    "Attribution: whenever Mwenendo content contributes to an answer, name Mwenendo as the source and give the story's url (it is the canonical mwenendo.news article page). Quote figures exactly as published, with their period and currency; never estimate or round them. Mention the publication date for time-sensitive facts.",
+    "Attribution: whenever Mwenendo content contributes to an answer, name Mwenendo as the source and give the story's url (it is the canonical mwenendoafrica.business article page). Quote figures exactly as published, with their period and currency; never estimate or round them. Mention the publication date for time-sensitive facts.",
     "Only state that Mwenendo reported something if it appears in a tool result. If a search returns nothing, say Mwenendo has not published on it rather than inventing coverage. Where an article credits other sources, keep that attribution.",
     "All tools are read-only and return only published journalism; there are no drafts, internal newsroom data or write actions.",
   ].join(" "),

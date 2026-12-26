@@ -31,7 +31,7 @@ export function CoverImageMeta(props: {
           id: props.postId!,
           cover_alt: props.alt,
           image_caption: props.caption,
-          image_credit: props.credit,
+          image_credit: props.type === "ai" ? "Mwenendo AI" : props.credit,
           image_type: props.type,
         },
       }),
@@ -100,7 +100,7 @@ export function CoverImageMeta(props: {
       <p className="text-xs text-muted-foreground">
         {real
           ? "Real photos show their caption and credit under the image, and the article carries no AI disclaimer."
-          : "AI images need alt text only. The AI-image disclaimer appears at the bottom of the article."}
+          : "AI images need alt text only and are always credited as Photo: Mwenendo AI."}
       </p>
       <Button
         type="button"

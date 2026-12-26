@@ -361,10 +361,10 @@ async function buildAndSaveOpinionAngle(
   );
   const added = computed.posts
     .map((p) => ({
-      url: `https://mwenendo.news/${p.slug}`,
+      url: `https://mwenendoafrica.business/${p.slug}`,
       title: p.title,
       source: "Mwenendo",
-      domain: "mwenendo.news",
+      domain: "mwenendoafrica.business",
       snippet: p.excerpt ?? "",
       kind: "mwenendo" as const,
     }))
@@ -447,7 +447,7 @@ export const commissionOpinionLead = createServerFn({ method: "POST" })
       ...computed.posts.map((p) => ({
         kind: "opinion_foundation",
         title: p.title,
-        url: `https://mwenendo.news/${p.slug}`,
+        url: `https://mwenendoafrica.business/${p.slug}`,
         source: "Mwenendo",
         snippet: p.excerpt ?? "",
         primary_source: true,
@@ -465,8 +465,8 @@ export const commissionOpinionLead = createServerFn({ method: "POST" })
       .insert({
         cluster_key: clusterKeyFor(`${computed.title} ${computed.angle}`),
         title: computed.title.slice(0, 220),
-        url: computed.posts[0] ? `https://mwenendo.news/${computed.posts[0].slug}` : null,
-        domain: computed.posts.length ? "mwenendo.news" : null,
+        url: computed.posts[0] ? `https://mwenendoafrica.business/${computed.posts[0].slug}` : null,
+        domain: computed.posts.length ? "mwenendoafrica.business" : null,
         source_tier: 1,
         topic: (data.topic || computed.title).slice(0, 200),
         region: null,

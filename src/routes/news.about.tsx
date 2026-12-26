@@ -103,10 +103,10 @@ function AboutPage() {
             For news tips, right of reply, or editorial enquiries, reach the desk directly.
           </p>
           <a
-            href="mailto:editorial@mwenendo.news"
+            href="mailto:editorial@mwenendoafrica.business"
             className="mt-3 inline-flex items-center gap-2 text-sm font-bold text-brand hover:underline"
           >
-            <Mail className="h-4 w-4" aria-hidden="true" /> editorial@mwenendo.news
+            <Mail className="h-4 w-4" aria-hidden="true" /> editorial@mwenendoafrica.business
           </a>
         </section>
       </main>

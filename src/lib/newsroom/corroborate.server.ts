@@ -126,16 +126,20 @@ export async function corroborateStory(input: CorroborateInput): Promise<{
   const phrase = searchPhrase(title);
 
   // 1. Sweep the enabled ecosystem for other reporting on the same story,
-  //    including a deliberate pass for the original/official statement.
-  const [gnMain, gnQuoted, gnOfficial, web] = await Promise.all([
+  //    including deliberate passes for the original/official statement,
+  //    press release, report or institutional document.
+  const [gnMain, gnQuoted, gnOfficial, web, webPrimary] = await Promise.all([
     googleNews({ query: phrase, region, withinHours: 96 }).catch(() => []),
     googleNews({ query: `"${title.slice(0, 90)}"`, region, withinHours: 240 }).catch(() => []),
     googleNews({
-      query: `${phrase} statement OR official OR ministry OR government OR parliament`,
+      query: `${phrase} statement OR official OR ministry OR government OR parliament OR "press release"`,
       region,
       withinHours: 336,
     }).catch(() => []),
     webSearch(`${phrase} official statement`, 10).catch(() => []),
+    webSearch(`${phrase} ("press release" OR announcement OR report OR filing OR speech)`, 8).catch(
+      () => [],
+    ),
   ]);
 
   type Raw = {
@@ -161,7 +165,7 @@ export async function corroborateStory(input: CorroborateInput): Promise<{
       published_at: i.publishedAt ?? null,
     })),
 
-    ...web.map((w) => ({
+    ...[...web, ...webPrimary].map((w) => ({
       url: w.url,
       title: w.title,
       publisher: w.domain,
@@ -282,8 +286,8 @@ export async function corroborateStory(input: CorroborateInput): Promise<{
       publisher: input.publisher ?? selectedDomain,
       url: input.url,
       why: primary
-        ? "Selected source — cite only for details it uniquely provides"
-        : "Selected source — the origin of the reporting used",
+        ? `Secondary report — do NOT cite for facts already in ${primary.publisher}; cite only unique independent reporting or exclusive details`
+        : "Selected source — trace to the original statement/document before citing; otherwise attribute clearly",
     });
   }
   for (const c of candidates.filter((c) => !c.primary_source).slice(0, 3)) {
@@ -368,10 +372,15 @@ export async function corroborateStory(input: CorroborateInput): Promise<{
 /** Compact, writer-facing brief derived from the verification summary. */
 export function verificationDirective(s: VerificationSummary): string {
   const lines: string[] = ["VERIFICATION BRIEF (internal, do not quote verbatim):"];
-  if (s.primary)
+  if (s.primary) {
     lines.push(
-      `- Primary source: ${s.primary.publisher} (${s.primary.url}). Cite this for the core announcement.`,
+      `- Primary source: ${s.primary.publisher} (${s.primary.url}). Link directly to this original source for the core statement, document or announcement rather than attributing it to a secondary outlet.`,
     );
+  } else {
+    lines.push(
+      "- No primary source URL confirmed yet: check official websites, press releases, reports, speeches or verified social accounts before attributing to another media outlet. Cite secondary media only if the original cannot be found or their independent reporting is itself the story.",
+    );
+  }
   if (s.corroborating.length) {
     lines.push(
       `- Independently reported by: ${s.corroborating.map((c) => c.publisher).join(", ")}. Do not stack "according to X, Y and Z" when the primary source carries the fact.`,
@@ -394,6 +403,9 @@ export function verificationDirective(s: VerificationSummary): string {
       `- Attribution plan: ${s.recommended_attribution.map((r) => `${r.publisher} (${r.why})`).join("; ")}`,
     );
   }
+  lines.push(
+    "- Claims vs facts: distinguish official claims/statements from independently verified facts. Never attribute a claim to an organisation unless its original material supports it. Do not reproduce press releases; add context, verification and independent value.",
+  );
   lines.push(`- Story classification: ${s.classification.replace(/_/g, " ")}.`);
   return lines.join("\n");
 }

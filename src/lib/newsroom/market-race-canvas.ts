@@ -1,7 +1,7 @@
 import { marketFrame, marketValue, type MarketDataset } from "./market-race";
 import { flagCode, flagUrl } from "./market-flags";
 
-export const MARKET_DOMAIN = "mwenendo.news";
+export const MARKET_DOMAIN = "mwenendoafrica.business";
 export type MarketPaint = {
   paper: string;
   ink: string;

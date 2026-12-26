@@ -6,7 +6,7 @@ Mwenendo makes business make sense: reported, verified journalism written in pla
 
 ## Pages
 
-- [Home](https://mwenendo.news/): The Mwenendo homepage and latest coverage.
-- [News](https://mwenendo.news/): All published Mwenendo stories.
-- [About](https://mwenendo.news/about): Mission, editorial approach and the team.
-- [Editorial Policy](https://mwenendo.news/editorial-policy): Sourcing, verification and corrections standards.
+- [Home](https://mwenendoafrica.business/): The Mwenendo homepage and latest coverage.
+- [News](https://mwenendoafrica.business/): All published Mwenendo stories.
+- [About](https://mwenendoafrica.business/about): Mission, editorial approach and the team.
+- [Editorial Policy](https://mwenendoafrica.business/editorial-policy): Sourcing, verification and corrections standards.

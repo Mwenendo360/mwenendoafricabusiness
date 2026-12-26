@@ -44,6 +44,8 @@ import {
 import { NEWS_CATEGORIES } from "@/lib/news-categories";
 import { displayNewsMediaUrl } from "@/lib/newsroom/media-url";
 import { reviewEditorialStandards } from "@/lib/newsroom/editorial-standards";
+import { checkContentAuthenticity } from "@/lib/newsroom/content-authenticity";
+import { assessSourceLinks } from "@/lib/newsroom/attribution";
 import { StandardsChecklist } from "@/components/news/StandardsChecklist";
 import { scorePublishability } from "@/lib/newsroom/publishability";
 import { PublishabilityMeter } from "@/components/news/PublishabilityMeter";
@@ -394,7 +396,7 @@ export function PostEditorForm({
       priority: sectionDef.priority,
       cover_alt: coverAlt.trim() || null,
       image_caption: imgCaption.trim() || null,
-      image_credit: imgCredit.trim() || null,
+      image_credit: imgType === "ai" ? "Mwenendo AI" : imgCredit.trim() || null,
       image_type: imgType,
     };
 
@@ -491,6 +493,16 @@ export function PostEditorForm({
       }),
     [title, excerpt, body, cover, category, section, subsection, sector, contentType],
   );
+
+  const authenticity = useMemo(
+    () =>
+      title.trim() || excerpt.trim() || body.trim()
+        ? checkContentAuthenticity({ title, excerpt, body, requireHeadline: true })
+        : { ok: true, category: null, reasons: [], flags: [] },
+    [title, excerpt, body],
+  );
+
+  const sourceAudit = useMemo(() => assessSourceLinks(body), [body]);
 
   const publishability = useMemo(
     () =>
@@ -627,6 +639,34 @@ export function PostEditorForm({
               className="font-mono text-sm"
               placeholder="Write the article. Lead with the news, then the supporting facts, then the context."
             />
+            {!authenticity.ok && (
+              <div
+                role="alert"
+                className="rounded-md border border-[#C8102E]/40 bg-[#C8102E]/5 px-3 py-2 text-xs text-[#C8102E]"
+              >
+                <p className="font-semibold">Flagged for editorial review — cannot be published</p>
+                <p className="mt-0.5">{authenticity.reasons[0]}</p>
+              </div>
+            )}
+            {sourceAudit.aggregatorLinks.length > 0 && (
+              <div
+                role="alert"
+                className="rounded-md border border-[#C8102E]/40 bg-[#C8102E]/5 px-3 py-2 text-xs text-[#C8102E]"
+              >
+                <p className="font-semibold">Direct source link required</p>
+                <p className="mt-0.5">
+                  Replace news aggregator or redirect link(s) ({sourceAudit.aggregatorLinks.slice(0, 2).join(", ")}) with the exact original source document or statement.
+                </p>
+              </div>
+            )}
+            {sourceAudit.aggregatorLinks.length === 0 && sourceAudit.secondaryOnly && (
+              <div className="rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                <p className="font-semibold">Check for a primary source first</p>
+                <p className="mt-0.5">
+                  Only secondary media links are cited. Before publishing, confirm whether the original statement, press release, report or verified account is available directly and link it instead.
+                </p>
+              </div>
+            )}
             <p className="text-xs tabular-nums text-muted-foreground" aria-label="Article length">
               {wordCount.toLocaleString()} words · {body.length.toLocaleString()} characters
             </p>
@@ -867,6 +907,7 @@ export function PostEditorForm({
                     onApplied={(url, type) => {
                       setCover(url);
                       setImgType(type);
+                      if (type === "ai") setImgCredit("Mwenendo AI");
                     }}
                   />
                 )}

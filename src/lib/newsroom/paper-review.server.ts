@@ -713,7 +713,7 @@ RULES (mandatory):
 - Each STORY in the catalogue is one event covered by one or more outlets. Write ONE section per story: at least two paragraphs of 60 to 110 words. Package and synthesise the coverage in Mwenendo' own voice; never reproduce an outlet's article.
 - Where several outlets carry the same story, say what is corroborated and note any difference in emphasis. Attribute every claim to the outlet reporting it.
 - lead_token: copy the story's lead token exactly.
-- subheading: short, catchy, specific, 4 to 8 words, Title Case. Never generic like "Latest News".
+- subheading: short, catchy, descriptive, SEO-friendly, two to four words (four words or fewer), Title Case. Never generic like "Latest News".
 - headline_stories: the TWO or THREE biggest stories, each labelled in 2-5 words, Title Case.
 - Handle tragedy and sensitive material soberly: no sensationalism, clickbait, exaggeration or speculation.
 - Mwenendo style: simple, engaging, readable British English with restrained personality, calm and factual.
@@ -1212,7 +1212,7 @@ export async function buildCategoryReview(
       cover_image_url: cover.url,
       cover_kind: "image",
       cover_alt: cover.alt,
-      cover_credit: cover.caption,
+      cover_credit: "Mwenendo AI",
       image_type: "ai",
     } as never)
     .eq("id", story.id);
@@ -1266,6 +1266,7 @@ export async function buildCategoryReview(
       cover_image_url: cover?.url ?? null,
       cover_alt: cover?.alt ?? null,
       image_type: "ai",
+      image_credit: "Mwenendo AI",
     } as never)
     .select("id, slug")
     .single();

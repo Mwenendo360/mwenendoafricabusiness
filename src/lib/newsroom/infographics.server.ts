@@ -34,20 +34,28 @@ export function looksDataRich(text: string): boolean {
   return numbers.length >= 4 && signals;
 }
 
-/** Insert a marker after the paragraph that best matches the anchor text. */
+/** Insert a marker after the paragraph that best matches the anchor text (always after paragraph 2). */
 function insertMarker(body: string, marker: string, anchorQuote: string | null): string {
   const paras = body.split(/\n{2,}/);
+  const proseIndices = paras
+    .map((p, i) => ({ p: p.trim(), i }))
+    .filter(({ p }) => p && !/^(?:#{1,6}\s|!\[|>|\||\[\[|```|~~~)/.test(p))
+    .map(({ i }) => i);
+  const minIdx =
+    proseIndices.length >= 2
+      ? proseIndices[1]!
+      : proseIndices.length === 1
+        ? proseIndices[0]!
+        : 0;
   const needle = (anchorQuote ?? "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 80);
   let idx = -1;
   if (needle.length > 12) {
     idx = paras.findIndex((p) => p.toLowerCase().replace(/\s+/g, " ").includes(needle));
   }
-  if (idx < 0) {
-    // Fall back to just after the nut graf / first body section, never the very
-    // top and never dumped at the end.
-    idx = Math.min(paras.length - 2, Math.max(1, Math.round(paras.length * 0.4)));
+  if (idx < minIdx) {
+    idx = Math.min(paras.length - 1, Math.max(minIdx, Math.round(paras.length * 0.4)));
   }
-  idx = Math.max(0, Math.min(idx, paras.length - 1));
+  idx = Math.max(minIdx, Math.min(idx, paras.length - 1));
   paras.splice(idx + 1, 0, marker);
   return paras.join("\n\n");
 }

@@ -10,7 +10,7 @@ describe("citation", () => {
       author: "By Mwenendo",
     });
     expect(c.text).toBe(
-      'Mwenendo (20 November 2026). "Kenya reconsiders $1 billion debt swap". https://mwenendo.news/kenya-reconsiders-debt-swap',
+      'Mwenendo (20 November 2026). "Kenya reconsiders $1 billion debt swap". https://mwenendoafrica.business/kenya-reconsiders-debt-swap',
     );
   });
 
@@ -21,9 +21,11 @@ describe("citation", () => {
       publishedAt: null,
       author: "Jane Doe",
     });
-    expect(c.text).toBe('Jane Doe, Mwenendo. "Ruto & "the plan" <now>". https://mwenendo.news/s');
+    expect(c.text).toBe(
+      'Jane Doe, Mwenendo. "Ruto & "the plan" <now>". https://mwenendoafrica.business/s',
+    );
     expect(c.html).toBe(
-      '<a href="https://mwenendo.news/s">Ruto &amp; &quot;the plan&quot; &lt;now&gt;</a>, Jane Doe, Mwenendo',
+      '<a href="https://mwenendoafrica.business/s">Ruto &amp; &quot;the plan&quot; &lt;now&gt;</a>, Jane Doe, Mwenendo',
     );
   });
 

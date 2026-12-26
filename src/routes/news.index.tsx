@@ -30,8 +30,8 @@ import type { PublicListPost } from "@/lib/public-news/snapshot";
 
 export const Route = createFileRoute("/news/")({
   head: () => ({
-    meta: [{ property: "og:url", content: "https://mwenendo.news/" }],
-    links: [{ rel: "canonical", href: "https://mwenendo.news/" }],
+    meta: [{ property: "og:url", content: "https://mwenendoafrica.business/" }],
+    links: [{ rel: "canonical", href: "https://mwenendoafrica.business/" }],
   }),
   loader: async () => {
     const serverNow = Date.now();

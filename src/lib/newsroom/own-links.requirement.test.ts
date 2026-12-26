@@ -15,20 +15,20 @@ const linkCheck = (body: string) =>
   }).checks.find((c) => c.id === "links");
 
 describe("A link to an earlier Mwenendo story counts as an internal link, whichever Mwenendo address it uses", () => {
-  it("A story linking to an earlier story on mwenendo.news is not held for a missing internal link", () => {
+  it("A story linking to an earlier story on mwenendoafrica.business is not held for a missing internal link", () => {
     const c = linkCheck(
       story(
-        "Mwenendo reported on [Kenya's invitation to Miami](https://mwenendo.news/a-seat-at-the-table-trump-invites-kenya-to-miami-g20-summit) last week.",
+        "Mwenendo reported on [Kenya's invitation to Miami](https://mwenendoafrica.business/a-seat-at-the-table-trump-invites-kenya-to-miami-g20-summit) last week.",
       ),
     );
     expect(c?.ok).toBe(true);
     expect(c?.detail).toContain("1 internal link");
   });
 
-  it("A story linking to an earlier story on the old mwenendo.today address still counts", () => {
+  it("A story linking to an earlier story on www.mwenendo.news still counts", () => {
     expect(
       linkCheck(
-        story("See [the county budget row](https://www.mwenendo.today/news/county-budget-row)."),
+        story("See [the county budget row](https://www.mwenendo.news/news/county-budget-row)."),
       )?.ok,
     ).toBe(true);
   });
@@ -45,21 +45,24 @@ describe("A link to an earlier Mwenendo story counts as an internal link, whiche
 
   it("A website that merely contains our name in its address is not counted as ours", () => {
     expect(
-      linkCheck(story("See [this page](https://notmwenendo.news.example.com/story)."))?.ok,
+      linkCheck(story("See [this page](https://notmwenendoafrica.business.example.com/story)."))
+        ?.ok,
     ).toBe(false);
-    expect(linkCounts("[a](https://example.com/?ref=mwenendo.news)").internal).toBe(0);
+    expect(linkCounts("[a](https://example.com/?ref=mwenendoafrica.business)").internal).toBe(0);
   });
 
-  it("Two links to earlier stories on mwenendo.news satisfy the two internal links every story carries", () => {
+  it("Two links to earlier stories on mwenendoafrica.business satisfy the two internal links every story carries", () => {
     const r = reviewArticleBody(
       story(
-        "Read [the Miami summit invitation](https://mwenendo.news/kenya-invited-to-miami) and [the county budget row](https://mwenendo.news/african-economy/county-budget-row).",
+        "Read [the Miami summit invitation](https://mwenendoafrica.business/kenya-invited-to-miami) and [the county budget row](https://mwenendoafrica.business/african-economy/county-budget-row).",
       ),
     );
     expect(r.issues.some((i) => i.code === "internal_links")).toBe(false);
   });
 
   it("A link to a picture or data address on our site is not counted as coverage", () => {
-    expect(linkCounts("[img](https://mwenendo.news/api/public/news-image/abc)").internal).toBe(0);
+    expect(
+      linkCounts("[img](https://mwenendoafrica.business/api/public/news-image/abc)").internal,
+    ).toBe(0);
   });
 });

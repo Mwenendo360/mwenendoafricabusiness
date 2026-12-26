@@ -1,12 +1,7 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
+import { UnifiedNewsroom } from "@/components/news/UnifiedNewsroom";
 import { parseNewsroomSearch } from "@/lib/newsroom/newsroom-search";
-
-const LazyUnifiedNewsroom = lazy(() =>
-  import("@/components/news/UnifiedNewsroom").then((m) => ({
-    default: m.UnifiedNewsroom,
-  })),
-);
 
 export const Route = createFileRoute("/newsroom")({
   validateSearch: parseNewsroomSearch,
@@ -32,9 +27,5 @@ function NewsroomPage() {
     return <NewsroomLoadingFallback />;
   }
 
-  return (
-    <Suspense fallback={<NewsroomLoadingFallback />}>
-      <LazyUnifiedNewsroom />
-    </Suspense>
-  );
+  return <UnifiedNewsroom />;
 }

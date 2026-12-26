@@ -214,7 +214,7 @@ EMOTION AND ACTION: genuine, restrained human feeling appropriate to the story, 
 ${args.artDirection ?? ""}
 Strictly avoid: any text, headlines, captions, logos, watermarks, charts with words, wrong-country flags, gore, sensationalism, stock-photo cliches such as handshake-over-a-desk, generic pointing-at-a-laptop, or floating holographic interfaces.
 PEOPLE RULE (absolute): never depict, resemble or imply any real, named or identifiable person - no politicians, celebrities, officials, athletes or other public figures, living or dead, and no likeness of anyone named in the story. Use anonymous, fictional, generic people only; where a real individual is central to the story, show the setting, objects, crowd or wider context instead of a stand-in for them.
-ACCURACY RULE: illustrate only what the story supports. Do not invent a specific incident, casualty, document, verdict or scene that the reporting does not describe, and never compose the frame so it appears to document a particular real event. This image is contextual illustration only.`;
+ACCURACY RULE: reflect only what the story supports and add genuine editorial value. Do not invent a specific incident, casualty, document, verdict or scene that the reporting does not describe. Produce a realistic documentary-style image directly grounded in the story.`;
 
   const template = buildCardTemplate({
     imageText: overlay,
@@ -434,9 +434,7 @@ ACCURACY RULE: illustrate only what the story supports. Do not invent a specific
         ? dataVisual?.items?.length
           ? `${args.humanImageCredit}. Data visualisation by Mwenendo.`
           : args.humanImageCredit
-        : dataVisual?.items?.length
-          ? "AI-generated illustration with verified article data. Graphic by Mwenendo."
-          : "AI-generated illustration by Mwenendo.",
+        : "Photo: Mwenendo AI",
     };
   } catch {
     return null;
@@ -516,7 +514,7 @@ export async function finaliseArticlePreviewSource(args: {
     url: newsMediaUrl(path),
     path,
     alt: args.headline.slice(0, 200),
-    caption: "Editorial visual by Mwenendo.",
+    caption: "Photo: Mwenendo AI",
   };
 }
 

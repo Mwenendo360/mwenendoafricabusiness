@@ -223,7 +223,7 @@ export async function drawQuoteCard(card: QuoteDraw): Promise<HTMLCanvasElement>
   ctx.font = "bold 30px 'Helvetica Neue', Arial, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText("mwenendo.news", QUOTE_W / 2, rMid);
+  ctx.fillText("mwenendoafrica.business", QUOTE_W / 2, rMid);
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
   return canvas;

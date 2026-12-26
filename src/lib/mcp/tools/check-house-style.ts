@@ -13,7 +13,7 @@ export default defineTool({
   name: "check_house_style",
   title: "Check text against the Editorial Guide",
   description:
-    "Lint a proposed Mwenendo headline, Key Highlights excerpt and body against the Editorial Guide before submitting. Returns every violation (empty means compliant): banned punctuation and AI cliches, question-word headlines, hype openers, generic subheadings, Key Highlights (at most 3 teaser sentences of 12 to 18 words each, including the first lead intro; strong factual hooks, not story summaries), structure artefacts typed into the body (Kicker, Key highlights, In Summary), money without a KSh conversion, missing source and internal links, and long sections without subheadings. Always pass excerpt and body together before `submit_article`.",
+    "Lint a proposed Mwenendo headline, Key Highlights excerpt and body against the Editorial Guide before submitting. Returns every violation (empty means compliant): minimum 300 words across at least 3 prose paragraphs with background and context, banned punctuation and AI cliches, question-word headlines, hype openers, generic subheadings, Key Highlights (at most 3 teaser sentences of 12 to 18 words each, including the first lead intro; strong factual hooks, not story summaries), structure artefacts typed into the body (Kicker, Key highlights, In Summary), money without a KSh conversion, missing source and internal links, and long sections without subheadings. Always pass excerpt and body together before `submit_article`.",
   inputSchema: {
     headline: z.string().trim().min(1).max(300).optional().describe("Proposed headline to check."),
     excerpt: z
@@ -75,8 +75,12 @@ export default defineTool({
       violations.push(...houseStyleViolations(body));
       for (const sub of genericSubheadings(body)) violations.push(`Generic subheading: "${sub}".`);
     }
-    if (body || excerpt) {
-      const s = checkStructure({ excerpt: excerpt ?? null, body: body ?? null });
+    if (headline || body || excerpt) {
+      const s = checkStructure({
+        ...(headline ? { title: headline } : {}),
+        excerpt: excerpt ?? null,
+        body: body ?? null,
+      });
       violations.push(...s.blocking, ...s.holding);
       for (const r of s.stripped)
         violations.push(`Remove the ${r} from the body; the page renders it itself.`);

@@ -4,7 +4,7 @@ import { writeFile, rename } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { SnapshotPost } from "../src/lib/public-news/snapshot";
 
-const origin = "https://mwenendo.news";
+const origin = "https://mwenendoafrica.business";
 async function read(path: string) {
   const response = await fetch(`${origin}/api/public/v1/news/${path}`, {
     signal: AbortSignal.timeout(15_000),

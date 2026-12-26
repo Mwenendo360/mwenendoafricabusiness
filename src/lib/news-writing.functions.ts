@@ -318,11 +318,12 @@ export const generateArticle = createServerFn({ method: "POST" })
     const system = `You are a senior Mwenendo staff writer. Produce a publish-ready news article from the brief in clear British English.
 
 STRUCTURE RULES (non-negotiable):
-- Length: ${wordTarget[format]}
+- Length: ${wordTarget[format]} (hard floor: at least 300 words across at least 3 prose paragraphs; never write a thin brief under 300 words without verified background, context, and what led to the development).
 - Headline: 8 to 16 words, declarative, NEVER open with a question word (Why, How, What, When, Where, Who, Which), zero em dashes.
-- Lead field: a sharp single-sentence teaser Key Highlight (12 to 18 words) that complements the headline without repeating the opening paragraph.
-- Body opening intro (paragraph 1): draw the reader in with the verified news without citing any reporting source ("According to X"); start attribution from paragraph two onward.
-- Insert a story-specific Markdown H2 subheading (## …) every 250 to 300 words: 3 to 7 words, plain sentence case, never generic labels like "What happened?" or "The details".
+- Lead field: a sharp single-sentence teaser Key Highlight (12 to 18 words) that complements the headline without repeating the opening paragraph or attributing any source.
+- Body opening intro (paragraph 1): draw the reader in with the verified news without citing any reporting source ("According to X"); begin exact, identifiable source attribution from paragraph two onward, and never use vague attributions such as "Recent reporting via Google News".
+- Insert a story-specific Markdown H2 subheading (## …) every 250 to 300 words: two to four words (four words or fewer), catchy, descriptive, SEO-friendly, plain sentence case, never generic labels like "What happened?" or "The details".
+- Never insert tables, charts or infographics before the opening intro or the second paragraph; keep the first two paragraphs clean prose.
 - Include inline Markdown hyperlinks to credible primary sources (never link local media outlets; name them in plain prose) and no trailing "## Sources" or "## In Summary" block.
 - Every money amount puts Kenya Shillings (KSh) first, with the foreign figure in brackets, max two decimal places.
 - Plain Markdown only. Do not include the headline or a "Kicker:" line inside the body field.
@@ -618,7 +619,7 @@ function parseGoogleNewsRss(xml: string): GNItem[] {
       headline,
       url,
       snippet: decodeXml(desc).slice(0, 320),
-      source: sourceName || domain || "Google News",
+      source: sourceName || domain || "Primary publication",
       domain,
       publishedAt,
     });
@@ -678,7 +679,7 @@ async function fetchGoogleNews(opts: {
     try {
       const r = await fetch(url, {
         headers: {
-          "User-Agent": "Mozilla/5.0 (compatible; Mwenendo-Studio/1.0; +https://mwenendo.news)",
+          "User-Agent": "Mozilla/5.0 (compatible; Mwenendo-Studio/1.0; +https://mwenendoafrica.business)",
           Accept: "application/rss+xml,application/xml,text/xml,*/*",
         },
       });
@@ -830,9 +831,10 @@ ${kindGuide[data.kind]}
 STRUCTURE RULES (non-negotiable):
 - Length target: ${lengthTarget[data.length]}.
 - Headline: 8 to 16 words, declarative, NEVER open with a question word (Why, How, What, When, Where, Who, Which), zero em dashes.
-- Lead field: a single-sentence Key Highlight teaser (12 to 18 words) that draws the reader in without repeating the opening paragraph.
-- Opening body intro (paragraph 1): crisp hook introducing what happened without citing a reporting source in paragraph 1; place inline attribution from paragraph two onward.
-- Insert a story-specific Markdown H2 (## …) subheading every 250 to 300 words: 3 to 7 words, plain sentence case, never generic labels like "What happened?" or "The details".
+- Lead field: a single-sentence Key Highlight teaser (12 to 18 words) that draws the reader in without repeating the opening paragraph or citing sources.
+- Opening body intro (paragraph 1): crisp hook introducing what happened without citing a reporting source in paragraph 1; place exact, identifiable inline attribution from paragraph two onward, and never use vague attributions ("via Google News").
+- Insert a story-specific Markdown H2 (## …) subheading every 250 to 300 words: two to four words (four words or fewer), catchy, descriptive, SEO-friendly, plain sentence case, never generic labels like "What happened?" or "The details".
+- Never place tables, charts or infographics before the introduction or the second paragraph.
 - Cite the video itself as a source with a concise inline Markdown link from paragraph two onward: [video descriptor](${data.video_url}).
 - Plain Markdown only. Do not include the headline, "Kicker:", "# Key highlights", or trailing "## Sources" / "## In Summary" in the body field.
 - Attribute claims clearly ("In the video, X says…", "the footage shows…"). Put money figures in KSh first with foreign amounts in brackets.
@@ -1010,9 +1012,10 @@ ${kindGuide[data.kind]}
 STRUCTURE RULES (non-negotiable):
 - Length target: ${lengthTarget[data.length]}.
 - Headline: 8 to 16 words, declarative, NEVER open with a question word (Why, How, What, When, Where, Who, Which), zero em dashes.
-- Lead field: a single-sentence Key Highlight teaser (12 to 18 words) without repeating the opening paragraph.
-- Opening body intro (paragraph 1): lead sharply with the newsworthy development without citing any source in paragraph 1; place inline attribution from paragraph two onward.
-- Insert a story-specific Markdown H2 (## …) subheading every 250 to 300 words: 3 to 7 words, plain sentence case, never generic labels.
+- Lead field: a single-sentence Key Highlight teaser (12 to 18 words) without repeating the opening paragraph or attributing sources.
+- Opening body intro (paragraph 1): lead sharply with the newsworthy development without citing any source in paragraph 1; place exact inline attribution from paragraph two onward.
+- Insert a story-specific Markdown H2 (## …) subheading every 250 to 300 words: two to four words (four words or fewer), catchy, descriptive, SEO-friendly, plain sentence case, never generic labels.
+- Never insert tables, charts or infographics before the opening intro or second paragraph.
 - Cite the post itself inside paragraph two onward with a concise inline link: [${platform} post](${data.post_url}).
 ${data.video_url ? `- Also cite the embedded video: [embedded video](${data.video_url}).` : ""}
 - Attribute claims clearly ("In the ${platform} post, …", "the video shows…", "the user wrote…"). Put money figures in KSh first with foreign amounts in brackets.
@@ -1822,9 +1825,10 @@ ${kindGuide[data.kind]}
 STRUCTURE RULES (non-negotiable):
 - Length target: ${lengthTarget[data.length]}.
 - Headline: 8 to 16 words, declarative, NEVER open with a question word (Why, How, What, When, Where, Who, Which), zero em dashes.
-- Lead field: a single-sentence Key Highlight teaser (12 to 18 words) without repeating the opening paragraph.
-- Opening body intro (paragraph 1): sharp opening hook without citing sources in paragraph 1; place attribution from paragraph two onward.
-- Insert a story-specific Markdown H2 (## …) subheading every 250 to 300 words: 3 to 7 words, plain sentence case, never generic labels.
+- Lead field: a single-sentence Key Highlight teaser (12 to 18 words) without repeating the opening paragraph or citing sources.
+- Opening body intro (paragraph 1): sharp opening hook without citing sources in paragraph 1; place exact inline attribution from paragraph two onward.
+- Insert a story-specific Markdown H2 (## …) subheading every 250 to 300 words: two to four words (four words or fewer), catchy, descriptive, SEO-friendly, plain sentence case, never generic labels.
+- Never insert tables, charts or infographics before the opening intro or second paragraph.
 - Plain Markdown only. Do not include headline, "Kicker:", "# Key highlights", or trailing "## Sources" / "## In Summary" in the body.
 - Attribute evidence clearly from paragraph two onward ("a screenshot reviewed by Mwenendo shows…", "in the recording, X says…"). Put money figures in KSh first with foreign amounts in brackets.
 - NEVER fabricate quotes, names, numbers or dates that are not in the material.

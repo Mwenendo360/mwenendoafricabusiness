@@ -77,7 +77,8 @@ export function ArticleImageGenerator({
 
   const genMut = useMutation({
     mutationFn: () => generate({ data: { id: postId } }),
-    onSuccess: (res) => setCandidate({ url: res.url, alt: res.alt, type: "ai" }),
+    onSuccess: (res) =>
+      setCandidate({ url: res.url, alt: res.alt, credit: "Mwenendo AI", type: "ai" }),
     onError: (e: unknown) =>
       toast.error(e instanceof Error ? e.message : "Image generation failed"),
   });
@@ -105,7 +106,7 @@ export function ArticleImageGenerator({
           image_url: args.url,
           alt_text: args.alt,
           image_subject: args.subject ?? null,
-          image_credit: args.credit ?? null,
+          image_credit: (args.type ?? "ai") === "ai" ? "Mwenendo AI" : (args.credit ?? null),
           image_type: args.type ?? "ai",
         },
       }),
@@ -160,8 +161,8 @@ export function ArticleImageGenerator({
           <History className="mr-1.5 h-3.5 w-3.5" /> Image history
         </Button>
         <span className="text-xs text-muted-foreground">
-          Nothing replaces the current image until you confirm. To upload a picture or take one from
-          the gallery, use “Upload or choose an image” above.
+          Generates a realistic documentary-style image for this story, credited as Photo:
+          Mwenendo AI. Nothing replaces the current image until you confirm.
         </span>
       </div>
 

@@ -687,7 +687,7 @@ export const LINK_COMMENT_CTA = "Full story in comments.";
 
 /**
  * The first comment / reply that carries the SHORT article link
- * (go.mwenendo.news/<code>), which redirects to the exact article.
+ * (go.mwenendoafrica.business/<code>), which redirects to the exact article.
  */
 export function composeLinkComment(
   platform: string,
@@ -1355,7 +1355,7 @@ export async function enqueueAutoPost(args: {
   const { articleUrlForSlug } = await import("./publish-guard.server");
   const articleUrl = articleUrlForSlug(args.slug);
   if (!articleUrl) return { queued: 0, skipped: "invalid_article_url" };
-  // Social posts carry the permanent internal short URL (go.mwenendo.news).
+  // Social posts carry the permanent internal short URL (go.mwenendoafrica.business).
   // It is verified before use and falls back to the full article URL.
   const { distributionUrlFor } = await import("@/lib/shortlink.server");
   const url = await distributionUrlFor({

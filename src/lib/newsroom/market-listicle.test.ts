@@ -103,7 +103,7 @@ describe("market listicle", () => {
       title: d.title,
       excerpt: d.excerpt,
       body: d.body,
-      imageUrl: "https://mwenendo.news/api/public/news-image/x",
+      imageUrl: "https://mwenendoafrica.business/api/public/news-image/x",
       contentType: "listicle",
       category: d.category,
       section: "growth",
@@ -125,7 +125,7 @@ describe("market listicle", () => {
     const d = draftMarketListicle(
       marketProjectSchema.parse({
         ...small,
-        dataset: { ...small.dataset, sourceUrl: "https://mwenendo.news" },
+        dataset: { ...small.dataset, sourceUrl: "https://mwenendoafrica.business" },
       }),
     );
     expect(d.issues[0]).toContain("no web address for its source");

@@ -16,13 +16,11 @@ const CANONICAL_ORIGIN = process.env.CANONICAL_ORIGIN || "https://mwenendoafrica
 const NEWS_HOST = "mwenendoafrica.business";
 const ALT_NEWS_HOST = "mwenendo.news";
 const SHORT_HOSTS = new Set([
-  "go.mwenendo.news",
-  "go.mwenendo.today",
   "go.mwenendoafrica.business",
+  "go.mwenendo.news",
 ]);
 const LEGACY_HOSTS = new Set([
-  "mwenendo.today",
-  "www.mwenendo.today",
+  "mwenendo.news",
   "www.mwenendo.news",
   "www.mwenendoafrica.business",
 ]);
@@ -91,10 +89,7 @@ function resolveDomainRedirect(url) {
 
   const clean = cleanPathFor(path);
   if (LEGACY_HOSTS.has(host)) {
-    const targetOrigin = host.includes("mwenendoafrica.business")
-      ? "https://mwenendoafrica.business"
-      : CANONICAL_ORIGIN;
-    return `${targetOrigin}${clean}${url.search}`;
+    return `${CANONICAL_ORIGIN}${clean}${url.search}`;
   }
   if (clean !== path) {
     return `${url.protocol}//${host}${clean}${url.search}`;

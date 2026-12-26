@@ -60,8 +60,8 @@ async function recordManualLead(pub: ManualPublication): Promise<string | null> 
     .insert({
       cluster_key: clusterKeyFor(pub.headline),
       title: pub.headline.slice(0, 220),
-      url: pub.sourceUrl ?? `https://mwenendo.news/${pub.slug}`,
-      domain: "mwenendo.news",
+      url: pub.sourceUrl ?? `https://mwenendoafrica.business/${pub.slug}`,
+      domain: "mwenendoafrica.business",
       source_tier: 1,
       topic: pub.category,
       region: pub.region ?? null,
@@ -114,7 +114,7 @@ export async function distributeManualPublication(pub: ManualPublication): Promi
       const res = await sendBreakingNewsPush({
         title: pub.headline,
         body: (pub.standfirst ?? "").slice(0, 160),
-        url: `https://mwenendo.news/${pub.slug}`,
+        url: `https://mwenendoafrica.business/${pub.slug}`,
         image: pub.coverUrl ?? null,
         articleId: pub.postId,
       });

@@ -73,19 +73,19 @@ const original = "Oracle of Omaha Dies: Buffett Leaves a US$1.2T Empire Worth KS
 const title = "The Investor Who Made Patience Pay: Warren Buffett’s Business Journey";
 const note =
   "This retrospective examines his investing decisions and business journey, rather than repeating the death announcement.";
-const body = `Warren Buffett built his business through patient ownership of companies, according to Berkshire Hathaway's shareholder letters.
+const body = `Warren Buffett built his business over decades through patient ownership of profitable, cash-generating enterprises across global markets.
 
-The letters describe an approach centred on understanding what a company sells and how it earns its money. That record provides the basis for examining his decisions rather than repeating the announcement about his death. For readers considering their own savings, the distinction matters because an investment method is different from a promise of future returns.
+Shareholder records from Berkshire Hathaway describe an approach centred on understanding what a company sells and how it earns its money, according to [its shareholder letters](https://example.org/company/letters). That record provides the basis for examining his decisions rather than repeating the announcement about his death. For readers considering their own savings, the distinction matters because an investment method is different from a promise of future returns.
 
-## Decisions across a business career
+## Decisions across a career
 
-The company explains its approach in [its announcement](${source}), while its [shareholder letters](https://example.org/company/letters) discuss the reasons for holding businesses over many years. Those documents describe management choices, not instructions for readers to buy a particular share. The history offers context for the [earlier report](https://mwenendo.news/earlier-report), but does not add a new death announcement.
+The company explains its approach in [its announcement](${source}), while those disclosures discuss the reasons for holding businesses over many years. Those documents describe management choices, not instructions for readers to buy a particular share. The history offers context for the [earlier report](https://mwenendoafrica.business/earlier-report), but does not add a new death announcement.
 
 His approach required investors to examine a company's customers, costs and competitive position. A strong name alone could not establish whether the price was sensible. Readers therefore need to distinguish a useful business from a useful investment at the price available to them. The evidence concerns decisions made over time, rather than a prediction about tomorrow's market.
 
-## The limits of an investing lesson
+## Limits of patient investing
 
-Past outcomes do not guarantee another investor will earn the same return. Household needs, borrowing costs and the time available to leave savings invested can differ. A reader who needs money soon may not be able to wait through a fall in share prices. This account examines the business history and its limits without treating patience as protection against every possible loss.`;
+Past outcomes do not guarantee another investor will earn the same return. Household needs, borrowing costs and the time available to leave savings invested can differ substantially across savers and business owners. A reader who needs money soon may not be able to wait through a fall in share prices or an extended recession. Over decades of market cycles, disciplined capital allocation separated durable compounding from short-term speculation across changing interest-rate regimes, tax rules and global commodity swings. Analysts reviewing the record also note that access to long-term insurance float gave Berkshire Hathaway unusual flexibility to hold core positions during downturns. This account examines the business history and its limits without treating patience as protection against every possible loss or promising readers that similar results can be repeated.`;
 const base = {
   title,
   body,
@@ -165,7 +165,7 @@ describe("Explained follow-ups can reuse a source without allowing repeat storie
     expect(result.structuredContent).toMatchObject({ filed: true, published: false });
     expect(state.saved[0]?.["duplicate_cleared_note"]).toContain(note);
     expect(state.saved[0]?.["duplicate_cleared_note"]).toContain(
-      "https://mwenendo.news/earlier-report",
+      "https://mwenendoafrica.business/earlier-report",
     );
     expect(state.saved[0]?.["status"]).toBe("draft");
   });

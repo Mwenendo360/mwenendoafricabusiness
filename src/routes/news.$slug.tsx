@@ -52,7 +52,9 @@ export const Route = createFileRoute("/news/$slug")({
   head: ({ loaderData, params }) => {
     const post = loaderData?.post;
     const slug = post?.slug || params.slug;
-    const canonicalUrl = slug ? `https://mwenendo.news/${slug}` : "https://mwenendo.news/";
+    const canonicalUrl = slug
+      ? `https://mwenendoafrica.business/${slug}`
+      : "https://mwenendoafrica.business/";
     return {
       meta: [
         { title: post ? `${post.title} — Mwenendo News` : "Story — Mwenendo News" },
@@ -164,10 +166,12 @@ function StoryPage() {
       {(post.image_caption || post.image_credit || post.image_type === "ai") && (
         <figcaption className="mt-2 text-center text-xs leading-relaxed text-muted-foreground">
           {post.image_caption && <span>{post.image_caption} </span>}
-          {post.image_credit ? (
-            <span className="font-medium text-foreground/80">Photo: {post.image_credit}</span>
-          ) : post.image_type === "ai" ? (
-            <span className="font-medium text-foreground/80">Illustration: Mwenendo AI</span>
+          {post.image_type === "ai" ? (
+            <span className="font-medium text-foreground/80">Photo: Mwenendo AI</span>
+          ) : post.image_credit ? (
+            <span className="font-medium text-foreground/80">
+              Photo: {post.image_credit.replace(/^\s*Photo(?:\s*Credit)?\s*:\s*/i, "")}
+            </span>
           ) : null}
         </figcaption>
       )}

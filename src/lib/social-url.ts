@@ -1,6 +1,6 @@
-export const PUBLIC_SITE_ORIGIN = "https://mwenendo.news";
+export const PUBLIC_SITE_ORIGIN = "https://mwenendoafrica.business";
 // Mwenendo is an independent product on its own domain.
-export const NEWS_SITE_ORIGIN = "https://mwenendo.news";
+export const NEWS_SITE_ORIGIN = "https://mwenendoafrica.business";
 export const DEFAULT_PUBLIC_URL = `${PUBLIC_SITE_ORIGIN}/`;
 
 export function isNewsPath(path: string) {
@@ -48,7 +48,7 @@ export function normalizeOutboundUrl(raw?: string | null, fallback: string | nul
   }
 }
 
-// Fix patterns like "mwenendo.newshttps://mwenendo.news/..."
+// Fix patterns like "mwenendoafrica.businesshttps://mwenendoafrica.business/..."
 // that occasionally show up when an LLM concatenates a domain with another URL.
 export function repairConcatenatedUrls(text: string): string {
   if (!text) return text;
@@ -82,10 +82,10 @@ export function stripUrlsForRichPreview(text: string, urls: Array<string | null 
 }
 /**
  * A short, clean display form of an article link for social leads:
- * "mwenendo.news/the-slug" instead of the raw
- * "https://www.mwenendo.today/news/the-slug". It is still the real,
- * complete article address, so Facebook, X and WhatsApp linkify it and the
- * destination stays obvious. Never a homepage or an opaque shortener.
+ * "mwenendoafrica.business/the-slug" instead of a raw prefixed URL.
+ * It is still the real, complete article address, so Facebook, X and
+ * WhatsApp linkify it and the destination stays obvious. Never a homepage
+ * or an opaque shortener.
  */
 export function shortArticleLink(raw?: string | null): string | null {
   const href = normalizeOutboundUrl(raw);
@@ -105,7 +105,7 @@ export function shortArticleLink(raw?: string | null): string | null {
  * A link that is guaranteed to be clickable on every network.
  *
  * Facebook and WhatsApp only autolink text that carries an explicit scheme;
- * a bare "mwenendo.news/slug" often ships as plain, unclickable text.
+ * a bare "mwenendoafrica.business/slug" often ships as plain, unclickable text.
  * So we keep the link short (no "www.", no trailing slash, no tracking) but
  * always retain "https://" so the platform turns it into a real link.
  */
@@ -142,7 +142,7 @@ const UTM_SOURCE: Record<string, string> = {
 export function tagSocialLink(raw: string, platform: string, postKind?: string | null): string {
   try {
     const u = new URL(raw);
-    if (!/(^|\.)mwenendo\.(news|today)$/i.test(u.hostname)) return raw;
+    if (!/(^|\.)(?:mwenendoafrica\.business|mwenendo\.news)$/i.test(u.hostname)) return raw;
     const source = UTM_SOURCE[String(platform).toLowerCase()] ?? String(platform).toLowerCase();
     if (!u.searchParams.has("utm_source")) u.searchParams.set("utm_source", source);
     if (!u.searchParams.has("utm_medium")) u.searchParams.set("utm_medium", "social");

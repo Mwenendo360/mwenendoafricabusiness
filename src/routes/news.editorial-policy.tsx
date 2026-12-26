@@ -71,7 +71,7 @@ const SECTIONS = [
   {
     id: "complaints",
     title: "11. Complaints",
-    body: "Readers may escalate editorial complaints or correction requests to editorial@mwenendo.news for prompt newsroom review.",
+    body: "Readers may escalate editorial complaints or correction requests to editorial@mwenendoafrica.business for prompt newsroom review.",
   },
 ];
 

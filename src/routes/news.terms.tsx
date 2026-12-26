@@ -30,7 +30,7 @@ function TermsPage() {
         </h1>
         <p className="mt-4 text-sm text-muted-foreground">Last updated: 4 October 2026</p>
         <p className="mt-5 text-lg leading-relaxed text-muted-foreground">
-          These terms apply when you read from Mwenendo News on mwenendo.news, receive our alerts,
+          These terms apply when you read from Mwenendo News on mwenendoafrica.business, receive our alerts,
           or use the Mwenendo news connector. Mwenendo is published by Mwenendo Media. By using the
           service you agree to these terms.
         </p>

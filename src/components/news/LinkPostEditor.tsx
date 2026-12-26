@@ -285,7 +285,7 @@ export function LinkPostEditor({
               <Input
                 value={linkUrl}
                 onChange={(e) => setLinkUrl(e.target.value)}
-                placeholder="https://mwenendo.news/…"
+                placeholder="https://mwenendoafrica.business/…"
               />
               {hasX && (
                 <p className="mt-1 text-[11px] text-muted-foreground">

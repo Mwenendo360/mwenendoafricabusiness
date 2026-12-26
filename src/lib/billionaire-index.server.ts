@@ -17,7 +17,7 @@ async function fetchForbesList(): Promise<unknown[]> {
   const res = await fetch(FORBES_FEED, {
     headers: {
       accept: "application/json",
-      "user-agent": "Mozilla/5.0 (compatible; MwenendoIndex/1.0; +https://mwenendo.news)",
+      "user-agent": "Mozilla/5.0 (compatible; MwenendoIndex/1.0; +https://mwenendoafrica.business)",
     },
     signal: AbortSignal.timeout(25_000),
   });

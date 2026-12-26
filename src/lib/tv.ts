@@ -2,7 +2,7 @@
 // The desk origin can be overridden with VITE_TV_DESK_URL.
 
 export const TV_DESK_ORIGIN = (
-  (import.meta.env.VITE_TV_DESK_URL as string | undefined) || "https://tv.mwenendo.news"
+  (import.meta.env.VITE_TV_DESK_URL as string | undefined) || "https://tv.mwenendoafrica.business"
 ).replace(/\/+$/, "");
 
 export type TvShape = "reel" | "tall" | "wide";

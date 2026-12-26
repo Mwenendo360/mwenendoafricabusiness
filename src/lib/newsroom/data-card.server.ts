@@ -246,7 +246,7 @@ export async function buildDataCardSvg(spec: DataCardSpec): Promise<string> {
   <line x1="68" y1="1216" x2="1132" y2="1216" stroke="#fff" stroke-opacity="0.25" stroke-width="2"/>
   ${textRows(source, 68, 1240 + src.size, src.size, src.step, "label", "#fff")}
   <text x="68" y="1340" class="body" font-size="21" fill="#fff" opacity="0.75">${xml(new Date(spec.eventAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Africa/Nairobi" }))}</text>
-  <rect y="1370" width="${W}" height="46" fill="${CARD_CRIMSON}"/><text x="600" y="1399" text-anchor="middle" class="label" font-size="22" fill="#fff">Mwenendo  |  mwenendo.news</text>
+  <rect y="1370" width="${W}" height="46" fill="${CARD_CRIMSON}"/><text x="600" y="1399" text-anchor="middle" class="label" font-size="22" fill="#fff">Mwenendo  |  mwenendoafrica.business</text>
   </svg>`;
   return svg;
 }

@@ -19,7 +19,8 @@ import {
 } from "./attribution";
 import { stripSourcesSection } from "./inline-links";
 import { danglingAttributions, removeDanglingAttributions } from "./style-guide.server";
-import { stripStructuralArtifacts } from "./structure-guard";
+import { stripStructuralArtifacts, vagueSourceAttributions } from "./structure-guard";
+import { ensureIntroBeforeVisuals } from "./format";
 import { isOwnLink, linkTargets, ownPageKey } from "./own-links";
 
 export type ReviewIssue = { code: string; detail: string; fixed: boolean };
@@ -252,7 +253,16 @@ export function reviewArticleBody(input: string, context?: ReviewContext): Revie
     }
   }
 
-  body = body.replace(/\n{3,}/g, "\n\n").trim();
+  const vague = vagueSourceAttributions(body);
+  if (vague.length) {
+    issues.push({
+      code: "vague_attribution",
+      detail: `Replace vague source attribution (${vague.join(", ")}) with an exact named publication or primary source`,
+      fixed: false,
+    });
+  }
+
+  body = ensureIntroBeforeVisuals(body).replace(/\n{3,}/g, "\n\n").trim();
   if (body !== before && !issues.length) {
     issues.push({ code: "tidy", detail: "Tidied spacing", fixed: true });
   }

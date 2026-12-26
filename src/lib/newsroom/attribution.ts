@@ -466,15 +466,16 @@ export function weaveAttribution(
     .map((b, i) => ({ b: b.trim(), i }))
     .filter(({ b }) => b.length > 120 && !/^(#|[-*>|]|!\[|\d+\.)/.test(b))
     .map(({ i }) => i);
-  if (!proseIndexes.length) return { body, added };
+  const targetPool = proseIndexes.slice(1);
+  if (!targetPool.length) return { body, added };
 
-  // Spread credits across distinct paragraphs, starting after the lead where
-  // possible, so two sources never stack onto the same sentence.
+  // Spread credits across distinct paragraphs starting from the second
+  // paragraph onward, never in the introduction.
   const used = new Set<number>();
   uncredited.forEach((credit, n) => {
-    const candidates = proseIndexes.filter((i) => !used.has(i));
+    const candidates = targetPool.filter((i) => !used.has(i));
     if (!candidates.length) return;
-    const preferred = proseIndexes[Math.min(n + 1, proseIndexes.length - 1)]!;
+    const preferred = targetPool[Math.min(n, targetPool.length - 1)]!;
     const target = candidates.includes(preferred) ? preferred : candidates[0]!;
     const name = credit.linkable && credit.url ? `[${credit.name}](${credit.url})` : credit.name;
     const paragraph = blocks[target]!.trim();
@@ -555,3 +556,76 @@ export function attributionFor(
   const classification = classifyAttribution(credits);
   return { classification, credits, label: labelFor(classification) };
 }
+
+export type SourceLinkAudit = {
+  externalLinks: string[];
+  primaryLinks: string[];
+  secondaryLinks: string[];
+  aggregatorLinks: string[];
+  nonSpecificLinks: string[];
+  hasPrimary: boolean;
+  secondaryOnly: boolean;
+};
+
+const OFFICIAL_DOC_PATH_RE =
+  /\/(?:press-?releases?|media-?releases?|official-?statements?|statements?|speeches?|publications?|reports?|investor-?relations|investors|filings?|circulars?|notices?|gazette|communications?|announcements?|briefings?)(?:\/|$)|\.pdf(?:[?#]|$)/i;
+
+const OWN_SITE_RE = /^https?:\/\/(?:www\.)?(?:mwenendoafrica\.business|mwenendo\.(?:news|today))(?=[/?#]|$)/i;
+
+function isLikelyPrimaryUrl(url: string): boolean {
+  if (!url || isTransportSource(url) || isLocalMedia(url) || isTier1Media(url) || isSocialSource(url)) {
+    return false;
+  }
+  if (isPrimarySource(url)) return true;
+  try {
+    const u = new URL(url);
+    return OFFICIAL_DOC_PATH_RE.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Audit external markdown/HTTP links inside an article body against Mwenendo's
+ * primary-source-first research and attribution policy.
+ */
+export function assessSourceLinks(body: string): SourceLinkAudit {
+  const text = String(body ?? "");
+  const seen = new Set<string>();
+  const externalLinks: string[] = [];
+  const primaryLinks: string[] = [];
+  const secondaryLinks: string[] = [];
+  const aggregatorLinks: string[] = [];
+  const nonSpecificLinks: string[] = [];
+
+  for (const m of text.matchAll(/(?<!\!)\[[^\]]+\]\((https?:\/\/[^)\s]+)[^)]*\)/gi)) {
+    const url = (m[1] ?? "").trim();
+    if (!url || OWN_SITE_RE.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    externalLinks.push(url);
+
+    if (isTransportSource(url)) {
+      aggregatorLinks.push(url);
+      continue;
+    }
+    if (isLikelyPrimaryUrl(url)) {
+      primaryLinks.push(url);
+    } else if (!isSocialSource(url)) {
+      secondaryLinks.push(url);
+    }
+    if (!isSpecificReportUrl(url)) {
+      nonSpecificLinks.push(url);
+    }
+  }
+
+  return {
+    externalLinks,
+    primaryLinks,
+    secondaryLinks,
+    aggregatorLinks,
+    nonSpecificLinks,
+    hasPrimary: primaryLinks.length > 0,
+    secondaryOnly: secondaryLinks.length > 0 && primaryLinks.length === 0,
+  };
+}
+

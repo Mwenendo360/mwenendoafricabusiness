@@ -47,10 +47,10 @@ function AdvertisePage() {
           <div className="border-t border-border pt-4">
             <p className="text-sm font-semibold text-foreground">Direct Commercial Desk:</p>
             <a
-              href="mailto:advertising@mwenendo.news"
+              href="mailto:advertising@mwenendoafrica.business"
               className="mt-2 inline-flex items-center gap-2 text-sm font-bold text-brand hover:underline"
             >
-              <Mail className="h-4 w-4" aria-hidden="true" /> advertising@mwenendo.news
+              <Mail className="h-4 w-4" aria-hidden="true" /> advertising@mwenendoafrica.business
             </a>
           </div>
         </div>

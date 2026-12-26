@@ -9,6 +9,19 @@ import { isDefaultPlaceholderImage } from "./picture-checklist";
 import { allowsQuestionHeadline, formatHeadlineIssues, labelledFormat } from "./format-label";
 import { missingTaxonomyFields, TAXONOMY_FIELD_LABEL, type TaxonomyRow } from "./taxonomy-gate";
 import { isOwnLink, linkTargets } from "./own-links";
+import {
+  MIN_ARTICLE_PARAGRAPHS,
+  MIN_ARTICLE_WORDS,
+  articleWordCount,
+  highlightsCiteSource,
+  introCitesSource,
+  oversizedSubheadings,
+  proseParagraphCount,
+  vagueSourceAttributions,
+  visualBeforeIntroOrPara2,
+} from "./structure-guard";
+import { checkContentAuthenticity } from "./content-authenticity";
+import { assessSourceLinks } from "./attribution";
 
 export type StandardLevel = "blocking" | "advisory";
 
@@ -98,8 +111,28 @@ export function reviewEditorialStandards(article: ArticleForReview): StandardsRe
   const body = (article.body ?? "").trim();
   const excerpt = (article.excerpt ?? "").trim();
   const paras = paragraphsOf(body);
-  const bodyWords = words(body);
+  const bodyWords = articleWordCount(body);
+  const proseCount = proseParagraphCount(body);
   const checks: StandardCheck[] = [];
+
+  // ── Content authenticity (never publish prompts or newsroom machinery) ──
+  const authenticity = checkContentAuthenticity({
+    title,
+    excerpt,
+    body,
+    requireHeadline: true,
+  });
+  checks.push(
+    check({
+      id: "authenticity",
+      label: "Genuine journalistic content",
+      level: "blocking",
+      ok: authenticity.ok,
+      detail: authenticity.ok
+        ? "Reads as genuine journalism with a clear subject and editorial purpose."
+        : authenticity.reasons[0],
+    }),
+  );
 
   // ── Headline ────────────────────────────────────────────────────────────
   const headlineWords = words(title);
@@ -175,11 +208,24 @@ export function reviewEditorialStandards(article: ArticleForReview): StandardsRe
       id: "body",
       label: "Article body",
       level: "blocking",
-      ok: bodyWords >= 150,
+      ok: bodyWords >= MIN_ARTICLE_WORDS,
       detail:
-        bodyWords >= 150
+        bodyWords >= MIN_ARTICLE_WORDS
           ? `${bodyWords} words.`
-          : "The article needs at least 150 words before it can publish.",
+          : `The article is only ${bodyWords} words; write at least ${MIN_ARTICLE_WORDS} words with verified background and context before publishing.`,
+    }),
+  );
+
+  checks.push(
+    check({
+      id: "background-context",
+      label: "Background and context",
+      level: "blocking",
+      ok: proseCount >= MIN_ARTICLE_PARAGRAPHS,
+      detail:
+        proseCount >= MIN_ARTICLE_PARAGRAPHS
+          ? `${proseCount} prose paragraphs.`
+          : `Add background and context: only ${proseCount} prose paragraph${proseCount === 1 ? "" : "s"} found (minimum ${MIN_ARTICLE_PARAGRAPHS} covering the lead, supporting evidence and context).`,
     }),
   );
 
@@ -197,6 +243,33 @@ export function reviewEditorialStandards(article: ArticleForReview): StandardsRe
             ? "Short enough to run without subheads."
             : `${subheads} subheadings.`
           : `Add subheadings: ${subheads} used, about ${subheadsNeeded} needed for ${bodyWords} words.`,
+    }),
+  );
+
+  const longSubs = oversizedSubheadings(body, 4);
+  checks.push(
+    check({
+      id: "subhead-length",
+      label: "Short subheadings",
+      level: "blocking",
+      ok: longSubs.length === 0,
+      detail:
+        longSubs.length === 0
+          ? "Every subheading is four words or fewer."
+          : `Keep subheadings to four words or fewer: ${longSubs.slice(0, 3).join("; ")}.`,
+    }),
+  );
+
+  const earlyVisuals = visualBeforeIntroOrPara2(body);
+  checks.push(
+    check({
+      id: "early-visuals",
+      label: "Introduction before visuals",
+      level: "blocking",
+      ok: !earlyVisuals,
+      detail: earlyVisuals
+        ? "Move tables, charts and infographics below the introduction and second paragraph."
+        : "Introduction precedes tables, charts and infographics.",
     }),
   );
 
@@ -290,6 +363,73 @@ export function reviewEditorialStandards(article: ArticleForReview): StandardsRe
         : "Every source is attached to the fact it supports.",
     }),
   );
+
+  const vagueSources = vagueSourceAttributions(`${excerpt}\n\n${body}`);
+  checks.push(
+    check({
+      id: "vague-sources",
+      label: "Exact named sources",
+      level: "blocking",
+      ok: vagueSources.length === 0,
+      detail:
+        vagueSources.length === 0
+          ? "Sources named specifically without vague or aggregator credits."
+          : `Replace vague source attribution (${vagueSources.join(", ")}) with the exact publication, institution or official source.`,
+    }),
+  );
+
+  const introAttribution = highlightsCiteSource(excerpt) || introCitesSource(body);
+  checks.push(
+    check({
+      id: "intro-attribution",
+      label: "Attribution from paragraph two",
+      level: "blocking",
+      ok: !introAttribution,
+      detail: introAttribution
+        ? "Never mention or attribute sources in Key Highlights or the introduction; begin attribution from the second paragraph onward."
+        : "Key Highlights and introduction are free of source attribution.",
+    }),
+  );
+
+  const sourceAudit = assessSourceLinks(body);
+  checks.push(
+    check({
+      id: "no-aggregator-links",
+      label: "No aggregator or redirect links",
+      level: "blocking",
+      ok: sourceAudit.aggregatorLinks.length === 0,
+      detail:
+        sourceAudit.aggregatorLinks.length === 0
+          ? "No news aggregator or shortener links used."
+          : `Replace aggregator/redirect link(s) (${sourceAudit.aggregatorLinks.slice(0, 2).join(", ")}) with direct links to the original source material.`,
+    }),
+  );
+
+  checks.push(
+    check({
+      id: "primary-source-priority",
+      label: "Primary-source priority",
+      level: "advisory",
+      ok: !sourceAudit.secondaryOnly,
+      detail: sourceAudit.hasPrimary
+        ? `${sourceAudit.primaryLinks.length} direct primary or official source link${sourceAudit.primaryLinks.length === 1 ? "" : "s"} cited.`
+        : sourceAudit.secondaryOnly
+          ? "Only secondary media outlets are linked. Verify whether the original statement, press release, report or verified account can be cited directly instead."
+          : "Link the original primary source where available.",
+    }),
+  );
+
+  if (sourceAudit.nonSpecificLinks.length > 0) {
+    checks.push(
+      check({
+        id: "direct-source-urls",
+        label: "Direct source document links",
+        level: "advisory",
+        ok: false,
+        detail: `Link directly to the exact report, statement or article rather than a homepage or section index (${sourceAudit.nonSpecificLinks.slice(0, 2).join(", ")}).`,
+      }),
+    );
+  }
 
   const allLinks = linkTargets(body);
   const internal = allLinks.filter(isOwnLink).length;

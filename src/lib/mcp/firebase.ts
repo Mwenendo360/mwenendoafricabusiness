@@ -12,7 +12,7 @@ export function dbForUser(ctx: ToolContext) {
   });
 }
 
-export const SITE_ORIGIN = "https://mwenendo.news";
+export const SITE_ORIGIN = "https://mwenendoafrica.business";
 
 export function articleUrl(slug: string): string {
   return `${SITE_ORIGIN}/${slug}`;

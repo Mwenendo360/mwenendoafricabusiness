@@ -22,8 +22,8 @@ describe("shareImageUrl", () => {
   it("sends our own SVG covers through the JPEG share address", () => {
     const key =
       "Z2VuZXJhdGVkLzkzZTZmOTg1LWEzMDYtNDVjMC1iYmM5LWIxMTFlYzM5ZjA5OS9zYXZlZC1jb3Zlci0xNzk0OTM0MTU3Mjk5LnN2Zw";
-    expect(shareImageUrl(`https://mwenendo.today/api/public/news-image/${key}`)).toEqual({
-      url: `https://mwenendo.news/api/public/share-image/${key}.jpg`,
+    expect(shareImageUrl(`https://mwenendoafrica.business/api/public/news-image/${key}`)).toEqual({
+      url: `https://mwenendoafrica.business/api/public/share-image/${key}.jpg`,
       sized: true,
     });
   });

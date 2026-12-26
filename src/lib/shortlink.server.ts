@@ -1,5 +1,5 @@
 /**
- * Mwenendo short-URL service (go.mwenendo.news).
+ * Mwenendo short-URL service (go.mwenendoafrica.business).
  *
  * Fully deterministic and AI-independent: codes are random base62 strings,
  * stored against their exact destination article URL. One article keeps one
@@ -10,7 +10,7 @@ import { clickPlatform } from "@/lib/link-labels";
 
 export { platformFromReferrer } from "@/lib/link-labels";
 
-export const SHORT_LINK_HOST = "go.mwenendo.news";
+export const SHORT_LINK_HOST = "go.mwenendoafrica.business";
 export const SHORT_LINK_ORIGIN = `https://${SHORT_LINK_HOST}`;
 
 const ALPHABET = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";

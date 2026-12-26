@@ -21,7 +21,7 @@ export type CacheResult<T> = {
 export function edgeStore(): CacheStore {
   const cache = (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default;
   const url = (key: string) =>
-    new Request(`https://mwenendo.news/__public_snapshot/v1/${encodeURIComponent(key)}`);
+    new Request(`https://mwenendoafrica.business/__public_snapshot/v1/${encodeURIComponent(key)}`);
   if (!cache) return { read: async () => undefined, write: async () => {} };
   return {
     async remove(key) {

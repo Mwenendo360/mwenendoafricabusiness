@@ -962,7 +962,7 @@ export const saveQueueCardVideo = createServerFn({ method: "POST" })
       const clean = (data.data_base64 ?? "").replace(/^data:[^;]+;base64,/, "");
       const url = data.data_base64
         ? `data:${data.mime};base64,${clean}`
-        : `https://local.mwenendo.news/${data.video_path ?? "reel.mp4"}`;
+        : `https://local.mwenendoafrica.business/${data.video_path ?? "reel.mp4"}`;
       const posterClean = data.poster_base64?.replace(/^data:[^;]+;base64,/, "");
       const posterUrl = posterClean ? `data:image/jpeg;base64,${posterClean}` : null;
       return { url, ids: data.ids, posterUrl };

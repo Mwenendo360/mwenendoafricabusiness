@@ -21,7 +21,7 @@ const DID_USD_PER_MINUTE = 0.59;
 /** The stored file behind one of our own picture addresses, or null for anything else. */
 function mediaPathOf(url: string): string | null {
   try {
-    const path = new URL(url, "https://mwenendo.news").pathname;
+    const path = new URL(url, "https://mwenendoafrica.business").pathname;
     return path.startsWith(PROXY_PREFIX)
       ? decodeNewsMediaKey(decodeURIComponent(path.slice(PROXY_PREFIX.length)))
       : null;

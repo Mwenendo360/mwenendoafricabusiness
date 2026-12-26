@@ -3,15 +3,15 @@
 // lint, anchor length), so a link one check accepts is never refused by another.
 
 const OWN_ORIGIN =
-  /^https?:\/\/(?:www\.)?(?:mwenendoafrica\.business|mwenendo\.(?:news|today))(?=[/?#]|$)/i;
+  /^https?:\/\/(?:www\.)?(?:mwenendoafrica\.business|mwenendo\.news)(?=[/?#]|$)/i;
 /** Addresses on our site that are not reader pages: data, pictures, feeds, the desk. */
 const NOT_A_PAGE = /^\/(?:api|edit|auth|admin|_serverFn)(?:\/|$)|\.[a-z0-9]{2,5}$/i;
 
 /**
  * The site path of a link to one of our own reader pages, or null when the
- * link goes elsewhere. Accepts mwenendoafrica.business, mwenendo.news, and
- * mwenendo.today (with or without www), plus site-relative paths with or
- * without the /news prefix.
+ * link goes elsewhere. Accepts mwenendoafrica.business and legacy mwenendo.news
+ * (with or without www), plus site-relative paths with or without the /news
+ * prefix.
  */
 export function ownPagePath(url: string): string | null {
   const raw = String(url ?? "").trim();

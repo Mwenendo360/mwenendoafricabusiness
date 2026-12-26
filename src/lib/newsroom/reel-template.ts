@@ -1,7 +1,7 @@
 // Browser-safe TV-style template for story videos: logo and dateline at the
 // top, and a broadcast lower third at the bottom (red kicker, white headline
 // box with a red slice, a strap line that changes with each story beat, and
-// the mwenendo.news wordmark). Still Picture Posts keep their own card design.
+// the mwenendoafrica.business wordmark). Still Picture Posts keep their own card design.
 import {
   CARD_CRIMSON,
   CARD_GREEN,

@@ -84,12 +84,12 @@ describe("Picture post leads end with Full story in comments, then a separate Ph
     } as never);
     expect(result.text).toBe(`${LEAD} Full story in comments.\n\nPhoto: AfDB`);
   });
-  it("An editor rewriting an AI-image lead receives Photo: Mwenendo AI Illustration instead of a real source", async () => {
+  it("An editor rewriting an AI-image lead receives Photo: Mwenendo AI instead of a real source", async () => {
     state.imageType = "ai";
     const result = await rewriteQueueCaption({
       id: "11111111-1111-4111-8111-111111111111",
     } as never);
-    expect(result.text).toBe(`${LEAD} Full story in comments.\n\nPhoto: Mwenendo AI Illustration`);
+    expect(result.text).toBe(`${LEAD} Full story in comments.\n\nPhoto: Mwenendo AI`);
   });
   it("A newly composed picture post places its real photo source after the lead and comments sentence", () => {
     expect(
@@ -98,7 +98,7 @@ describe("Picture post leads end with Full story in comments, then a separate Ph
         { facebook: { text: LEAD, hashtags: [] } },
         { headline: "", standfirst: LEAD },
         DEFAULT_AUTOPOST,
-        "https://mwenendo.news/buses",
+        "https://mwenendoafrica.business/buses",
         true,
         "AfDB",
       ),
@@ -109,7 +109,7 @@ describe("Picture post leads end with Full story in comments, then a separate Ph
       composeDeliveryBody(
         "facebook",
         `${LEAD}\n\nPhoto Credit: AfDB\n\nFull story in comments.`,
-        "https://mwenendo.news/buses",
+        "https://mwenendoafrica.business/buses",
         true,
         "picture",
       ),
@@ -152,17 +152,19 @@ describe("Picture post leads end with Full story in comments, then a separate Ph
       null,
       "ai",
     );
-    expect(result).toBe(`${LEAD} Full story in comments.\n\nPhoto: Mwenendo AI Illustration`);
+    expect(result).toBe(`${LEAD} Full story in comments.\n\nPhoto: Mwenendo AI`);
   });
   it("An X picture post retains its article link because X cannot deliver a first comment", () => {
     const result = composeDeliveryBody(
       "twitter",
       `${LEAD}\n\nPhoto: AfDB`,
-      "https://go.mwenendo.news/buses",
+      "https://go.mwenendoafrica.business/buses",
       false,
       "picture",
     );
-    expect(result).toContain(`${LEAD} Full story in comments.\n\nhttps://go.mwenendo.news/buses`);
+    expect(result).toContain(
+      `${LEAD} Full story in comments.\n\nhttps://go.mwenendoafrica.business/buses`,
+    );
     expect(result).toMatch(/\n\nPhoto: AfDB$/);
   });
 });

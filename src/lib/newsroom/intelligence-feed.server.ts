@@ -151,7 +151,7 @@ async function coverageInHand(days = 7): Promise<CoverageRecord[]> {
       kind: "post",
       title: r.title,
       text: [r.title, r.excerpt].filter(Boolean).join(" "),
-      url: r.slug ? `https://mwenendo.news/${r.slug}` : null,
+      url: r.slug ? `https://mwenendoafrica.business/${r.slug}` : null,
       format: r.content_type,
     });
   }

@@ -220,7 +220,7 @@ export function FacebookPostEditor({
   // blob first. Only if that fails do we fall back to a plain image load,
   // which still shows a preview even though the export may be blocked.
   useEffect(() => {
-    // Stored cards carry the canonical mwenendo.news address. On the preview
+    // Stored cards carry the canonical mwenendoafrica.business address. On the preview
     // domain that host is not ours, so it is rewritten to the same-origin
     // image path before anything is fetched.
     const url = spec.photoUrl ? displayNewsMediaUrl(spec.photoUrl) : null;
@@ -1177,7 +1177,7 @@ export function FacebookPostEditor({
                 <div className="rounded-lg border border-border p-2">
                   <Label className="text-xs">Mwenendo red foot ribbon</Label>
                   <p className="mt-1 text-[11px] text-muted-foreground">
-                    Always carries Mwenendo | mwenendo.news.
+                    Always carries Mwenendo | mwenendoafrica.business.
                   </p>
                 </div>
                 <LabeledSlider

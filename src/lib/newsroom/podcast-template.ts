@@ -496,7 +496,7 @@ export function drawPodcastFrame(
   ctx.font = tvTitleFont(600, tall ? 22 : 18);
   ctx.fillStyle = "rgba(255,255,255,0.8)";
   ctx.textAlign = "right";
-  ctx.fillText("mwenendo.news", w - side, midY + 1);
+  ctx.fillText("mwenendoafrica.business", w - side, midY + 1);
   ctx.textAlign = "left";
 
   const tiles =

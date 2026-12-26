@@ -9,7 +9,19 @@ import { CONTENT_TYPES, PILLAR_SLUGS, PLACEMENTS } from "./news-placement";
 import { writingStyleInstruction } from "./writing-styles";
 import { formatArticleBody } from "./newsroom/format";
 import { normaliseBritishSpelling } from "./newsroom/editorial-text";
-import { checkStructure, longUnbrokenSections } from "./newsroom/structure-guard";
+import {
+  MIN_ARTICLE_PARAGRAPHS,
+  MIN_ARTICLE_WORDS,
+  articleWordCount,
+  checkStructure,
+  highlightsCiteSource,
+  introCitesSource,
+  longUnbrokenSections,
+  oversizedSubheadings,
+  proseParagraphCount,
+  vagueSourceAttributions,
+  visualBeforeIntroOrPara2,
+} from "./newsroom/structure-guard";
 
 type Json = unknown;
 
@@ -118,9 +130,10 @@ async function buildNewsroomPrompt(
   const preservation = `SOURCE & HYPERLINK PRESERVATION (NON-NEGOTIABLE):
 - Preserve every factual claim's attribution inside the sentence carrying that fact. Never invent facts, quotes, sources, or figures.
 - Preserve existing Markdown hyperlinks \`[anchor](url)\` (exact URLs), keeping anchors concise and descriptive (2 to 6 words). Never link a local media outlet; keep it named in plain prose.
-- NEVER place a source attribution or citation in the opening intro paragraph; introduce attribution from paragraph two onward.
+- NEVER place a source attribution or citation in Key Highlights or the opening intro paragraph; introduce attribution from paragraph two onward, citing exact primary/original publications rather than vague phrases like "Recent reporting via Google News".
 - NEVER append a trailing "Sources", "References", "In Summary", or "Kicker:" block in the body.
-- Story-specific \`## H2\` subheadings every 250 to 300 words (3 to 7 words, plain sentence case, never generic labels like "The Details" or "What Happens Next").`;
+- Story-specific \`## H2\` subheadings every 250 to 300 words: keep every subheading to two to four words (four words or fewer), catchy, descriptive and SEO-friendly, in plain sentence case, never generic labels like "The Details" or "What Happens Next".
+- NEVER place tables, charts or infographics before the introduction paragraph or the second paragraph.`;
 
   return [
     role,
@@ -761,17 +774,18 @@ export const generateDraft = createServerFn({ method: "POST" })
     const f = getFormat(story.format_slug);
     const sys = await buildNewsroomPrompt(
       `You are a senior Mwenendo reporter writing a first draft of a ${f.title}.
-Follow the exact structural sequence for this format. Length target ${f.length.min} to ${f.length.max} words: land cleanly inside this range.
+Follow the exact structural sequence for this format. Length target ${Math.max(f.length.min, MIN_ARTICLE_WORDS)} to ${f.length.max} words across at least ${MIN_ARTICLE_PARAGRAPHS} prose paragraphs: land cleanly inside this range and never file a thin brief under ${MIN_ARTICLE_WORDS} words without verified background and context.
 Use only verified facts in the notes, sources, and existing draft. Do not fabricate names, quotes, statistics, or events.
 Keep paragraph 1 (opening intro) crisp and completely free of reporting-source citations ("According to X"); introduce inline source attribution from paragraph two onward.
 
-SUBHEADINGS (MANDATORY):
-- Insert a story-specific Markdown \`## H2\` subheading every 250 to 300 words, 3 to 7 words long, in plain sentence case.
+SUBHEADINGS & LAYOUT (MANDATORY):
+- Insert a story-specific Markdown \`## H2\` subheading every 250 to 300 words: keep every subheading to two to four words (four words or fewer), catchy, descriptive and SEO-friendly, in plain sentence case.
 - NEVER use generic labels such as "What Happened?", "What Happens Next?", "Why Does It Matter?", "The Background", "Key Takeaways", or "In Summary".
+- Never insert tables, charts or infographics before the introduction paragraph or the second paragraph.
 - Separate every paragraph and subheading with a blank line. Never emit "Kicker:", "# Key highlights", or "## Sources".
 
 EDITOR-SUPPLIED SOURCES & HYPERLINKS (NON-NEGOTIABLE):
-- Attribute sourced facts inside the sentence carrying that claim and link the concise source name (2 to 6 words) using [anchor](https://url) syntax.
+- Cite exact, identifiable original publications, institutions, reports or official sources inside paragraph two onward using concise [anchor](https://url) syntax (2 to 6 words). Never cite or link vague aggregators ("Recent reporting via Google News").
 - Never link local media outlets; name them in plain prose instead. Never invent URLs or append a trailing Sources list.
 - Every monetary figure leads with KSh first, with the foreign equivalent in brackets.`,
       story.format_slug,
@@ -837,7 +851,7 @@ const MODE_INSTRUCTIONS: Record<EditMode, string> = {
   clarity:
     "Improve clarity: shorter sentences (1 to 3 per paragraph), concrete nouns, explain technical terms and acronyms on first use.",
   flow: "Improve flow and transitions. Vary sentence rhythm and paragraph length. Keep Mwenendo voice consistent.",
-  seo: "Improve SEO: front-load key entities and terms naturally without stuffing, sharpen subheadings (3 to 7 words), keep voice human.",
+  seo: "Improve SEO: front-load key entities and terms naturally without stuffing, sharpen subheadings (two to four words, catchy and descriptive), keep voice human.",
   humanize:
     "Rewrite to read as written by an experienced human journalist. Remove banned AI phrasing and vary sentence shapes.",
   grammar:
@@ -845,8 +859,8 @@ const MODE_INSTRUCTIONS: Record<EditMode, string> = {
   style_guide: `Apply the canonical Mwenendo Editorial Style Guide as a complete editing pass:
 1. British English spelling throughout (keeping official proper nouns intact) and ZERO em dashes anywhere.
 2. Dual currency mandatory: every monetary amount states Kenya Shillings (KSh) first, with the foreign equivalent in brackets, max two decimal places.
-3. Clean inverted-pyramid flow: sharp opening intro paragraph without any reporting-source citation in paragraph 1 (move attribution from paragraph two onward), short 1 to 3 sentence paragraphs, blank lines around headings.
-4. Story-specific \`## H2\` subheadings every 250 to 300 words, 3 to 7 words long, plain sentence case (never generic labels like "What happens next" or "The details").
+3. Clean inverted-pyramid flow: sharp opening intro paragraph without any reporting-source citation in paragraph 1 or Key Highlights (move exact attribution from paragraph two onward; never use "via Google News"), short 1 to 3 sentence paragraphs, blank lines around headings, and never place tables, charts or infographics before paragraph 2.
+4. Story-specific \`## H2\` subheadings every 250 to 300 words: keep every subheading to two to four words (four words or fewer), catchy, descriptive and SEO-friendly, in plain sentence case (never generic labels like "What happens next" or "The details").
 5. Inline markdown links \`[anchor](url)\` with concise 2 to 6 word descriptive anchors inside the sentence carrying the claim; never link local media outlets; never leave bare URLs or bracketed link or image placeholders.
 6. Remove any body "Kicker:", "# Key highlights", trailing "## In Summary", or trailing "## Sources" list.
 7. Remove banned AI clichés ("this matters because", "it is important to note", "delve", "landscape", "underscore", "for Kenyans and businesses").
@@ -1237,6 +1251,16 @@ export const publishStoryToBlog = createServerFn({ method: "POST" })
             article: { title, excerpt: story.dek, body },
           });
         } else {
+          const { checkContentAuthenticity } = await import("@/lib/newsroom/content-authenticity");
+          const auth = checkContentAuthenticity({
+            title,
+            excerpt: story.dek,
+            body,
+            requireHeadline: true,
+          });
+          if (!auth.ok) {
+            throw new Error(`Publication blocked and flagged for editorial review. ${auth.reasons[0]}`);
+          }
           const { articleUrlForSlug } = await import("@/lib/newsroom/publish-guard.server");
           if (!articleUrlForSlug(slug))
             throw new Error("Publication blocked — the article has no valid canonical URL.");
@@ -2160,17 +2184,15 @@ export const checkStyleCompliance = createServerFn({ method: "POST" })
     const body = (story.body_md ?? "").trim();
     const headline = (story.headline ?? "").trim();
     const dek = (story.dek ?? "").trim();
-    const words = body ? body.split(/\s+/).filter(Boolean) : [];
-    const wc = words.length;
+    const wc = articleWordCount(body);
+    const proseParagraphs = proseParagraphCount(body);
+    const minWords = Math.max(f.length.min, MIN_ARTICLE_WORDS);
 
-    // Subheadings — Markdown ## (3 to 7 words, story-specific, every 250–300w)
+    // Subheadings — Markdown ## (two to four words, catchy, story-specific, every 250–300w)
     const subRegex = /^##\s+(.+?)\s*$/gm;
     const subs: string[] = [];
     for (const m of body.matchAll(subRegex)) subs.push(m[1].trim());
-    const badLengthSubs = subs.filter((s) => {
-      const len = s.split(/\s+/).filter(Boolean).length;
-      return len < 3 || len > 7;
-    });
+    const badLengthSubs = oversizedSubheadings(body, 4);
     const templateSubs = genericSubheadings(body);
     const unbrokenSections = longUnbrokenSections(body, 350);
 
@@ -2193,27 +2215,42 @@ export const checkStyleCompliance = createServerFn({ method: "POST" })
     const push = (id: string, label: string, level: CheckLevel, detail: string) =>
       items.push({ id, label, level, detail });
 
-    // Word count
-    if (wc >= f.length.min && wc <= f.length.max) {
+    // Word count & background context
+    if (wc >= minWords && wc <= f.length.max) {
       push(
         "word_count",
         "Word count on target",
         "pass",
-        `${wc} / ${f.length.min}–${f.length.max} words`,
+        `${wc} / ${minWords}–${f.length.max} words`,
       );
-    } else if (wc < f.length.min) {
+    } else if (wc < minWords) {
       push(
         "word_count",
         "Below word-count minimum",
         "fail",
-        `${wc} words — needs ≥ ${f.length.min}`,
+        `${wc} words, needs ≥ ${minWords} words with verified background and context`,
       );
     } else {
       push(
         "word_count",
         "Above word-count maximum",
         "warn",
-        `${wc} words — keep ≤ ${f.length.max}`,
+        `${wc} words, keep ≤ ${f.length.max}`,
+      );
+    }
+    if (proseParagraphs < MIN_ARTICLE_PARAGRAPHS) {
+      push(
+        "background_context",
+        "Missing background and context",
+        "fail",
+        `${proseParagraphs} prose paragraph${proseParagraphs === 1 ? "" : "s"}, needs ≥ ${MIN_ARTICLE_PARAGRAPHS} covering lead, attributed evidence, and background context`,
+      );
+    } else {
+      push(
+        "background_context",
+        "Background and context present",
+        "pass",
+        `${proseParagraphs} prose paragraphs`,
       );
     }
 
@@ -2262,7 +2299,7 @@ export const checkStyleCompliance = createServerFn({ method: "POST" })
       push("dek", "Key Highlights compliant", "pass", "Within 12–18 word teaser limits.");
     }
 
-    // Subheadings (3–7 words, every 250–300 words, never generic labels)
+    // Subheadings (at most four words, every 250–300 words, never generic labels)
     const needed = wc > 400 ? Math.max(1, Math.floor(wc / 300) - 1) : 0;
     if (templateSubs.length > 0) {
       push(
@@ -2274,9 +2311,9 @@ export const checkStyleCompliance = createServerFn({ method: "POST" })
     } else if (badLengthSubs.length > 0) {
       push(
         "subheadings",
-        "Subheadings outside 3–7 words",
+        "Subheadings exceed four words",
         "warn",
-        `Keep subheadings to 3 to 7 words: ${badLengthSubs.slice(0, 3).join(" · ")}`,
+        `Keep subheadings to four words or fewer: ${badLengthSubs.slice(0, 3).join(" · ")}`,
       );
     } else if (subs.length < needed || unbrokenSections > 0) {
       push(
@@ -2294,6 +2331,33 @@ export const checkStyleCompliance = createServerFn({ method: "POST" })
           ? `${subs.length} story-specific subheadings.`
           : `Article is short (${wc} words).`,
       );
+    }
+
+    // Intro/Highlights attribution, vague Google News attribution & early visuals
+    if (visualBeforeIntroOrPara2(body)) {
+      push(
+        "layout_order",
+        "Visual placed before opening paragraphs",
+        "fail",
+        "Move tables, charts or infographics after the opening intro and second paragraph.",
+      );
+    } else if (highlightsCiteSource(dek) || introCitesSource(body)) {
+      push(
+        "intro_attribution",
+        "Source attribution in highlights or intro",
+        "warn",
+        "Keep Key Highlights and paragraph 1 free of source attribution; begin citing from paragraph 2 onward.",
+      );
+    } else {
+      const vague = vagueSourceAttributions(body);
+      if (vague.length > 0) {
+        push(
+          "vague_sources",
+          "Vague source attribution found",
+          "fail",
+          `Replace vague attribution (${vague.slice(0, 2).join(", ")}) with the exact original publication or official source.`,
+        );
+      }
     }
 
     // House style, currency, intro cleanliness & banned phrases

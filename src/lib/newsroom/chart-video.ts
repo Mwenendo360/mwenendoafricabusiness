@@ -22,13 +22,14 @@ const isParagraph = (block: string) =>
 export function placeChartVideo(body: string, after = CHART_VIDEO_AFTER): string {
   const text = body.replaceAll(CHART_VIDEO_MARKER, "").trim();
   const blocks = text.split(/\n{2,}/);
+  const minAfter = Math.max(2, after);
   let seen = 0;
   let at = -1;
-  for (let i = 0; i < blocks.length && seen < after; i++)
+  for (let i = 0; i < blocks.length && seen < minAfter; i++)
     if (isParagraph(blocks[i] ?? "")) {
       seen++;
       at = i;
     }
-  if (at < 0) return `${CHART_VIDEO_MARKER}\n\n${text}`;
+  if (at < 0) return text ? `${text}\n\n${CHART_VIDEO_MARKER}` : CHART_VIDEO_MARKER;
   return [...blocks.slice(0, at + 1), CHART_VIDEO_MARKER, ...blocks.slice(at + 1)].join("\n\n");
 }

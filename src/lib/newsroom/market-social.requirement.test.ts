@@ -161,7 +161,7 @@ describe("Animated market charts are cleared by an editor before they are publis
         status: "pending",
         approval_state: "approved",
         control_mode: "manual",
-        link_url: "https://mwenendo.news/",
+        link_url: "https://mwenendoafrica.business/",
         card_spec: { marketChart: true, marketChartId: CHART, videoWide: true, videoSeconds: 60 },
       });
       expect(String(row["text"])).toContain(
@@ -295,7 +295,7 @@ describe("Animated market charts are cleared by an editor before they are publis
 
 describe("A chart video links to its listicle article in the comments", () => {
   const ARTICLE = "77777777-7777-4777-8777-777777777777";
-  const STORY = "https://mwenendo.news/news/africas-largest-economies-ranked";
+  const STORY = "https://mwenendoafrica.business/news/africas-largest-economies-ranked";
   const withListicle = (status: string) => {
     state.tables = {
       newsroom_social_queue: [],
@@ -323,7 +323,7 @@ describe("A chart video links to its listicle article in the comments", () => {
         comment_status: "pending",
       });
       expect(String(byPage(platform)["comment_text"])).toContain(
-        "Full story: https://mwenendo.news/news/africas-largest-economies-ranked",
+        "Full story: https://mwenendoafrica.business/news/africas-largest-economies-ranked",
       );
     }
     for (const row of posts()) expect(row["link_url"]).toBe(STORY);
@@ -332,7 +332,7 @@ describe("A chart video links to its listicle article in the comments", () => {
   it("A chart whose listicle is still a draft keeps sending people to the front page", async () => {
     withListicle("draft");
     await clearMarketChart(made() as never);
-    for (const row of posts()) expect(row["link_url"]).toBe("https://mwenendo.news/");
+    for (const row of posts()) expect(row["link_url"]).toBe("https://mwenendoafrica.business/");
   });
 
   it("A listicle published after the chart was cleared replaces the link on the posts that have not gone out", async () => {
@@ -347,6 +347,6 @@ describe("A chart video links to its listicle article in the comments", () => {
       "africas-largest-economies-ranked",
     );
     expect(byPage("youtube")["link_url"]).toBe(STORY);
-    expect(sentPage["link_url"]).toBe("https://mwenendo.news/");
+    expect(sentPage["link_url"]).toBe("https://mwenendoafrica.business/");
   });
 });

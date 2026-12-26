@@ -3,17 +3,17 @@
 ## Identity
 
 - **App name:** Mwenendo
-- **Website URL:** https://mwenendo.news
-- **MCP server URL:** https://mwenendo.news/mcp-public (Streamable HTTP, stateless, POST)
+- **Website URL:** https://mwenendoafrica.business
+- **MCP server URL:** https://mwenendoafrica.business/mcp-public (Streamable HTTP, stateless, POST)
 - **Authentication:** None (public, read-only)
-- **Privacy Policy URL:** https://mwenendo.news/privacy
-- **Terms of Service URL:** https://mwenendo.news/terms
+- **Privacy Policy URL:** https://mwenendoafrica.business/privacy
+- **Terms of Service URL:** https://mwenendoafrica.business/terms
 - **Verified publisher:** Mwenendo Media
 - **Supported countries:** All countries
-- **Editorial Policy URL:** https://mwenendo.news/editorial-policy
-- **About URL:** https://mwenendo.news/about
+- **Editorial Policy URL:** https://mwenendoafrica.business/editorial-policy
+- **About URL:** https://mwenendoafrica.business/about
 - **Contact email:** mwenendoafrica@gmail.com
-- **Logo:** https://mwenendo.news/mwenendo-logo.png (also `public/app-icon-512.png`, `public/news-app-icon-512.png`)
+- **Logo:** https://mwenendoafrica.business/mwenendo-logo.png (also `public/app-icon-512.png`, `public/news-app-icon-512.png`)
 
 ## Publisher information available in the project
 
@@ -27,7 +27,7 @@ Latest Kenya and Africa business news, markets, economy and Data Focus figures f
 
 ## Full description
 
-Mwenendo brings independent Kenya and Africa business journalism into ChatGPT. Ask for the latest news, search Mwenendo's coverage of a company, person, country or topic, see what readers are reading most, browse the five editorial pillars (African Business, African Markets, African Economy, African Entrepreneurs, African Billionaires), read a full article with its sources, or get Mwenendo's published Data Focus figures. Every result comes from published Mwenendo journalism and includes the canonical link to read the full story on mwenendo.news. The connector is read-only and needs no sign-in.
+Mwenendo brings independent Kenya and Africa business journalism into ChatGPT. Ask for the latest news, search Mwenendo's coverage of a company, person, country or topic, see what readers are reading most, browse the five editorial pillars (African Business, African Markets, African Economy, African Entrepreneurs, African Billionaires), read a full article with its sources, or get Mwenendo's published Data Focus figures. Every result comes from published Mwenendo journalism and includes the canonical link to read the full story on mwenendoafrica.business. The connector is read-only and needs no sign-in.
 
 ## Tools (all read-only, idempotent)
 

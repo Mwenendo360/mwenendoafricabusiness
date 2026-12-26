@@ -89,16 +89,21 @@ async function publish(category = "african-business", geographies = ["kenya"], p
       title: "Treasury Sets New Loan Rules That Cut Costs for Small Businesses",
       excerpt:
         "Lower loan costs will leave small businesses with more money to pay wages and suppliers.",
-      body: `The National Treasury said on 7 December 2026 that new loan rules would cut borrowing costs from 12% to 10%, helping small businesses in Kenya pay wages and suppliers. Its [published statement](https://treasury.go.ke/loan-rules) sets out the changes and the start date.
+      body: `New loan rules will cut borrowing costs from 12% to 10%, helping small businesses in Kenya pay wages and suppliers across every county.
+
+The National Treasury said on 7 December 2026 in its [published statement](https://treasury.go.ke/loan-rules) that the measures set out new rate thresholds and the official start date. Officials added that participating lenders would submit quarterly compliance updates so regulators can verify that smaller enterprises receive the advertised reduction in financing charges without offsetting administrative fees.
 
 ## Costs fall for borrowers
-Compared with the previous year, the cost of a loan will be lower for firms that meet the new conditions. The Central Bank reported that 40 businesses had joined the trial, against 30 a year earlier. Small business owners will need to check their contracts before assuming that an existing loan qualifies for a lower rate.
+Compared with the previous year, the cost of a loan will be lower for firms that meet the new conditions. The Central Bank reported that 40 businesses had joined the trial, against 30 a year earlier. Small business owners will need to check their contracts before assuming that an existing loan qualifies for a lower rate, particularly where facilities carry fixed repayment schedules or third-party guarantees arranged before the revised rules took effect.
 
 ## Why it matters
-The reduction means borrowers can save money and pay less interest, leaving more available for jobs, stock and rent. Finance Minister Alex Morgan said the department would review the results before expanding the scheme. The change does not cancel existing debts or reduce the amount borrowed. It instead changes the cost of financing for eligible customers.
+The reduction means borrowers can save money and pay less interest, leaving more available for jobs, stock and rent. Finance Minister Alex Morgan said the department would review the results before expanding the scheme to agricultural cooperatives and county-level trade associations. The change does not cancel existing debts or reduce the amount borrowed. It instead changes the cost of financing for eligible customers, easing pressure on working capital that had tightened steadily over the past two years.
+
+## Background and context
+Earlier credit surveys across Nairobi, Mombasa and Kisumu showed that elevated commercial lending rates had forced many retail traders and light manufacturers to defer equipment upgrades and rely on shorter-term supplier credit. Industry bodies had petitioned lawmakers to align credit-guarantee pricing with easing inflation before the new financial year began.
 
 ## What happens next
-The next review is due in January 2027. Applications open next month and banks must explain the conditions to borrowers. Our [earlier coverage](https://mwenendo.news/business-loan-costs) sets out the background, while our [guide to borrowing](https://mwenendo.news/borrowing-guide) explains the charges that customers should compare.`,
+The next review is due in January 2027. Applications open next month and banks must explain the conditions to borrowers. Our [earlier coverage](https://mwenendoafrica.business/business-loan-costs) sets out the background, while our [guide to borrowing](https://mwenendoafrica.business/borrowing-guide) explains the charges that customers should compare.`,
     },
   });
 }

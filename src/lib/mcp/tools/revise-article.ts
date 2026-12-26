@@ -40,7 +40,7 @@ const infoCardItem = z.object({
 
 const wordCount = (t: string) => t.trim().split(/\s+/).filter(Boolean).length;
 
-/** Pull a slug out of a full mwenendo.news URL (last path segment). */
+/** Pull a slug out of a full mwenendoafrica.business URL (last path segment). */
 function slugFromUrl(url: string): string | null {
   try {
     const parts = new URL(url).pathname.split("/").filter(Boolean);
@@ -64,7 +64,7 @@ export default defineTool({
   inputSchema: {
     url: z
       .preprocess(blankToNull, z.string().url().nullish())
-      .describe("Live article URL, e.g. https://mwenendo.news/african-business/some-story."),
+      .describe("Live article URL, e.g. https://mwenendoafrica.business/african-business/some-story."),
     slug: z.preprocess(blankToNull, z.string().trim().max(200).nullish()).describe("Article slug."),
     id: z.preprocess(blankToNull, z.string().uuid().nullish()).describe("Article id."),
     reason: z

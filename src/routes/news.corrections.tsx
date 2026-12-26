@@ -56,10 +56,10 @@ function CorrectionsPage() {
             </p>
             <p className="pt-2">
               <a
-                href="mailto:corrections@mwenendo.news"
+                href="mailto:corrections@mwenendoafrica.business"
                 className="inline-flex items-center gap-2 font-bold text-brand hover:underline"
               >
-                <Mail className="h-4 w-4" aria-hidden="true" /> corrections@mwenendo.news
+                <Mail className="h-4 w-4" aria-hidden="true" /> corrections@mwenendoafrica.business
               </a>
             </p>
           </section>

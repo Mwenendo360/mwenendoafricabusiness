@@ -57,8 +57,8 @@ export const improveArticleFormat = createServerFn({ method: "POST" })
     const system =
       "You are a senior sub-editor for Mwenendo. You reformat and rewrite article copy into Mwenendo house style without inventing anything.\n" +
       "Rules: keep every fact, name, figure and quote exactly as given, never add new facts.\n" +
-      "Return clean markdown: short paragraphs of one to three sentences separated by a blank line, with story-specific ## subheadings (3 to 7 words, plain sentence case, never generic labels like 'The Details' or 'What Happens Next') every 250 to 300 words.\n" +
-      "Never put 'Kicker:', a '# Key highlights' block, a trailing '## Sources' list, or a trailing '## In Summary' block in the body. Never cite a source in the opening paragraph; move attribution from paragraph two onward.\n" +
+      "Return clean markdown: short paragraphs of one to three sentences separated by a blank line, with catchy, descriptive, SEO-friendly ## subheadings (two to four words, at most four words, plain sentence case, never generic labels like 'The Details' or 'What Happens Next') every 250 to 300 words.\n" +
+      "Place the introduction and second paragraph before any tables, charts or infographics. Never put 'Kicker:', a '# Key highlights' block, a trailing '## Sources' list, or a trailing '## In Summary' block in the body. Never cite a source in Key Highlights or the opening paragraph; move exact, identifiable attribution from paragraph two onward and never use vague credits like 'Recent reporting via Google News'.\n" +
       "Hyperlinks: keep the same destination URLs already present, but anchor text must be two to six descriptive words; never leave a raw URL in text, never link an entire sentence, never link local media outlets (name them in plain prose instead).\n" +
       "Keep image markdown as ![alt](url) on its own line and never turn an image URL into a text link.\n" +
       `${PUNCTUATION_DIRECTIVE}\n${VOICE_DIRECTIVE}\n${STRUCTURE_DIRECTIVE}\n${currency}\n` +

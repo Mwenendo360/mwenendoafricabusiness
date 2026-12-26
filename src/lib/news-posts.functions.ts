@@ -314,7 +314,11 @@ function imageMetaPatch(d: {
   if (d.image_type) p.image_type = d.image_type;
   const isAi = d.image_type === "ai";
   if (d.image_caption !== undefined) p.image_caption = isAi ? null : d.image_caption || null;
-  if (d.image_credit !== undefined) p.image_credit = isAi ? null : d.image_credit || null;
+  if (d.image_credit !== undefined || isAi) {
+    p.image_credit = isAi
+      ? "Mwenendo AI"
+      : d.image_credit?.replace(/^\s*Photo(?:\s*Credit)?\s*:\s*/i, "") || null;
+  }
   return p;
 }
 
@@ -596,7 +600,7 @@ export const updatePost = createServerFn({ method: "POST" })
     const isVideo =
       data.category === "video" || cur?.category === "video" || cur?.content_type === "video";
     if (!patch.cover_image_url && isVideo && cur?.video_storage_path && cur.slug) {
-      patch.cover_image_url = `https://mwenendo.news/api/public/blog/${encodeURIComponent(cur.slug)}/poster`;
+      patch.cover_image_url = `https://mwenendoafrica.business/api/public/blog/${encodeURIComponent(cur.slug)}/poster`;
     }
     // Section and Sector are mandatory but need no editor keystroke when the
     // article itself settles them: resolve the gaps from the saved copy with
@@ -984,13 +988,19 @@ export const applyPostImage = createServerFn({ method: "POST" })
       ensureInMemoryPosts(context.userId);
       const current = inMemoryPosts.get(data.id);
       if (!current) throw new Error("Post not found");
+      const nextType = data.image_type ?? current.image_type ?? "ai";
       const next: NewsPostRow = {
         ...current,
         cover_image_url: data.image_url,
         cover_alt: data.alt_text ?? current.cover_alt,
         image_subject: data.image_subject ?? current.image_subject ?? null,
-        image_credit: data.image_credit ?? current.image_credit ?? null,
-        image_type: data.image_type ?? current.image_type ?? "ai",
+        image_credit:
+          nextType === "ai"
+            ? "Mwenendo AI"
+            : data.image_credit?.replace(/^\s*Photo(?:\s*Credit)?\s*:\s*/i, "") ??
+              current.image_credit ??
+              null,
+        image_type: nextType,
         updated_at: new Date().toISOString(),
       };
       inMemoryPosts.set(data.id, next);
@@ -1049,6 +1059,10 @@ export const applyPostImage = createServerFn({ method: "POST" })
     }
 
     const nextType = data.image_type ?? "ai";
+    const nextCredit =
+      nextType === "ai"
+        ? "Mwenendo AI"
+        : data.image_credit?.replace(/^\s*Photo(?:\s*Credit)?\s*:\s*/i, "") || null;
 
     const { data: row, error: updErr } = await client
       .from("news_posts")
@@ -1056,7 +1070,7 @@ export const applyPostImage = createServerFn({ method: "POST" })
         cover_image_url: nextImageUrl,
         cover_alt: data.alt_text ?? null,
         image_subject: data.image_subject || null,
-        image_credit: data.image_credit || null,
+        image_credit: nextCredit,
         image_type: nextType,
       } as never)
       .eq("id", data.id)
