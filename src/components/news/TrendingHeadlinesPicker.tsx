@@ -245,7 +245,17 @@ export function TrendingHeadlinesPicker({
     onSettled: () => setClusteringUrl(null),
     onSuccess: (res) => {
       if (res.duplicate) {
-        toast.info("Mwenendo already carries this story.");
+        if (res.duplicate_kind === "published" || res.slug) {
+          toast.info(
+            res.slug
+              ? `Mwenendo already carries this story (/news/${res.slug}).`
+              : "Mwenendo already carries this story.",
+          );
+        } else if (res.duplicate_kind === "in_progress") {
+          toast.info("This story is currently being written in the newsroom.");
+        } else {
+          toast.info("This story is already queued in the newsroom.");
+        }
         return;
       }
       if (res.outcome === "published" || res.slug) {
@@ -480,7 +490,7 @@ export function TrendingHeadlinesPicker({
           <ol className="space-y-2 max-h-[28rem] overflow-auto pr-1">
             {trending.map((t, i) => (
               <li
-                key={t.url}
+                key={`${t.url}-${i}`}
                 className="rounded-lg border border-border p-3 transition hover:bg-muted/40"
               >
                 <div className="flex items-start justify-between gap-3">
@@ -533,9 +543,9 @@ export function TrendingHeadlinesPicker({
                           + {t.related_sources.length} corroborating source
                           {t.related_sources.length === 1 ? "" : "s"}:
                         </span>
-                        {t.related_sources.map((rs) => (
+                        {t.related_sources.map((rs, idx) => (
                           <a
-                            key={rs.url}
+                            key={`${rs.url}-${idx}`}
                             href={rs.url}
                             target="_blank"
                             rel="noopener noreferrer"

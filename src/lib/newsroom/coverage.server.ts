@@ -291,21 +291,135 @@ export async function exportClusterAsLead(
 ) {
   const title = cluster.title;
   const print = fingerprint(title);
+  const clusterKey = cluster.cluster_key;
 
-  // Never queue a story the newsroom already holds.
-  const since = new Date(Date.now() - 10 * 864e5).toISOString();
-  const { data: existing } = await firestoreAdmin
-    .from("newsroom_leads")
-    .select("id, title, title_fingerprint, cluster_key")
-    .gte("discovered_at", since)
-    .or(`title_fingerprint.eq.${print},cluster_key.eq.${cluster.cluster_key}`)
-    .limit(1);
-  if (existing && existing.length) {
+  // 1. Check whether Mwenendo actually has a published or scheduled article on this story.
+  const postSince = new Date(Date.now() - 14 * 864e5).toISOString();
+  const { data: recentPosts } = await firestoreAdmin
+    .from("news_posts")
+    .select("id, slug, title, status, published_at, created_at")
+    .in("status", ["published", "scheduled"])
+    .gte("created_at", postSince)
+    .limit(300);
+
+  const livePost = (
+    (recentPosts ?? []) as Array<{
+      id: string;
+      slug: string | null;
+      title: string | null;
+      status: string | null;
+    }>
+  ).find((p) => {
+    const pTitle = String(p.title ?? "").trim();
+    if (!pTitle) return false;
+    return (
+      (print && fingerprint(pTitle) === print) ||
+      (clusterKey && clusterKeyFor(pTitle) === clusterKey) ||
+      similarity(title, pTitle) >= 0.72
+    );
+  });
+
+  if (livePost) {
     return {
-      lead_id: (existing[0] as { id: string }).id,
-      duplicate: true,
+      lead_id: null as string | null,
+      duplicate: true as const,
+      duplicate_kind: "published" as const,
+      slug: livePost.slug ?? null,
+      post_title: livePost.title ?? null,
+      lead_status: null as string | null,
       sources: cluster.sources.length,
     };
+  }
+
+  // 2. Check recent newsroom_leads for matching fingerprint / cluster key.
+  // An un-published lead (discovered, shortlisted, stalled, failed, rejected, etc.)
+  // does NOT mean Mwenendo carries the story.
+  const since = new Date(Date.now() - 10 * 864e5).toISOString();
+  const { data: recentLeads } = await firestoreAdmin
+    .from("newsroom_leads")
+    .select("id, title, title_fingerprint, cluster_key, status, post_id, updated_at, discovered_at")
+    .gte("discovered_at", since)
+    .limit(400);
+
+  const matchingLead = (
+    (recentLeads ?? []) as Array<{
+      id: string;
+      title: string | null;
+      title_fingerprint: string | null;
+      cluster_key: string | null;
+      status: string | null;
+      post_id: string | null;
+      updated_at: string | null;
+    }>
+  ).find(
+    (row) =>
+      (print && row.title_fingerprint === print) ||
+      (clusterKey && row.cluster_key === clusterKey),
+  );
+
+  let reuseLeadId: string | null = null;
+  if (matchingLead) {
+    if (matchingLead.post_id) {
+      const { data: linkedPost } = await firestoreAdmin
+        .from("news_posts")
+        .select("id, slug, title, status")
+        .eq("id", matchingLead.post_id)
+        .maybeSingle();
+      const post = linkedPost as {
+        id?: string;
+        slug?: string | null;
+        title?: string | null;
+        status?: string | null;
+      } | null;
+      if (post && (post.status === "published" || post.status === "scheduled")) {
+        return {
+          lead_id: matchingLead.id,
+          duplicate: true as const,
+          duplicate_kind: "published" as const,
+          slug: post.slug ?? null,
+          post_title: post.title ?? null,
+          lead_status: matchingLead.status ?? null,
+          sources: cluster.sources.length,
+        };
+      }
+    }
+
+    const leadStatus = String(matchingLead.status ?? "");
+    const updatedMs = matchingLead.updated_at ? Date.parse(matchingLead.updated_at) : 0;
+    const activelyWriting =
+      (leadStatus === "writing" || leadStatus === "publishing") &&
+      Number.isFinite(updatedMs) &&
+      Date.now() - updatedMs < 15 * 60_000;
+
+    if (opts?.direct) {
+      if (activelyWriting) {
+        return {
+          lead_id: matchingLead.id,
+          duplicate: true as const,
+          duplicate_kind: "in_progress" as const,
+          slug: null as string | null,
+          post_title: null as string | null,
+          lead_status: leadStatus,
+          sources: cluster.sources.length,
+        };
+      }
+      // Unpublished or stalled/closed lead: promote in place for direct writing.
+      reuseLeadId = matchingLead.id;
+    } else {
+      const terminalOrFailed = new Set(["rejected", "dismissed", "archived", "failed"]);
+      if (!terminalOrFailed.has(leadStatus)) {
+        return {
+          lead_id: matchingLead.id,
+          duplicate: true as const,
+          duplicate_kind: "queued" as const,
+          slug: null as string | null,
+          post_title: null as string | null,
+          lead_status: leadStatus,
+          sources: cluster.sources.length,
+        };
+      }
+      reuseLeadId = matchingLead.id;
+    }
   }
 
   // Direct Top Stories processing never enters the review queue: the story is
@@ -319,87 +433,99 @@ export async function exportClusterAsLead(
   // duplicates, no syndicated copies, no sibling titles under one owner).
   const independence = independentCredibleSources(cluster.sources);
 
-  const { data: lead, error } = await firestoreAdmin
-    .from("newsroom_leads")
-    .insert({
-      cluster_key: cluster.cluster_key,
-      title_fingerprint: print,
-      title,
-      url: cluster.seed_url,
-      domain: best?.domain ?? domainOf(cluster.seed_url),
-      source_tier: tier,
-      topic: opts?.topic || cluster.topic || "general",
-      region: cluster.region,
-      format_slug: cfg.default_format,
-      content_type: "standard",
-      summary:
-        `${cluster.sources.length} sources across ${cluster.publishers.length} publishers covering this story.${
-          best?.snippet ? ` ${best.snippet}` : ""
-        }`.slice(0, 1200),
-      angle: opts?.note?.trim()
-        ? opts.note.trim().slice(0, 500)
-        : "Report the original news story straight: rewrite and synthesise the retrieved coverage into an original Mwenendo version, preserving the core angle, key facts, context and news value, with inline attribution and hyperlinks to each outlet. No new angle or analysis at this stage.",
-      status: "shortlisted",
-      attempts: 0,
-      priority: cluster.credible_sources >= 3 ? 5 : 4,
-      confidence: Math.min(95, 50 + cluster.credible_sources * 8 + cluster.primary_sources * 10),
-      needs_review: holdSeconds !== 0,
-      review_hold_until:
-        holdSeconds > 0 ? new Date(Date.now() + holdSeconds * 1000).toISOString() : null,
-      review_reason:
-        holdSeconds === 0
-          ? null
-          : `Multi-source cluster: ${cluster.sources.length} reports, ${cluster.primary_sources} primary, ${cluster.credible_sources} reputable.`.slice(
-              0,
-              300,
-            ),
-      risk_flags: (cluster.sources.length < 2 ? ["single_source"] : []) as never,
-      origin: "cluster",
-      signals: [
-        ...cluster.sources.map((s) => ({
-          kind: "cluster_source",
-          title: s.title,
-          url: s.url,
-          source: s.publisher,
-          domain: s.domain,
-          published_at: s.published_at,
-          snippet: s.snippet,
-          tier: s.tier,
-          primary_source: s.primary_source,
-          match: s.match,
-          discovered_via: s.origin,
-          independent: independence.independent.some((i) => i.url === s.url),
-        })),
-        ...(cluster.photo
-          ? [
-              {
-                kind: "source_photo",
-                image_url: cluster.photo.source_url,
-                page_url: cluster.photo.page_url,
-                publisher: cluster.photo.publisher,
-                domain: cluster.photo.domain,
-                caption: cluster.photo.caption,
-                owner: cluster.photo.owner,
-                credit: cluster.photo.credit,
-                rights_basis: cluster.photo.rights_basis,
-              },
-            ]
-          : []),
-        {
-          kind: "fast_track",
-          // Top Stories exports always skip the research desk: the coverage
-          // below was retrieved at export time.
-          direct_to_writing: true,
-          eligible: true,
-          multi_source_eligible: independence.fastTrack,
-          independent_sources: independence.count,
-          threshold: FAST_TRACK_MIN_SOURCES,
-          excluded: independence.dropped.slice(0, 12),
-        },
-      ] as never,
-    } as never)
-    .select("*")
-    .maybeSingle();
+  const leadRecord = {
+    cluster_key: cluster.cluster_key,
+    title_fingerprint: print,
+    title,
+    url: cluster.seed_url,
+    domain: best?.domain ?? domainOf(cluster.seed_url),
+    source_tier: tier,
+    topic: opts?.topic || cluster.topic || "general",
+    region: cluster.region,
+    format_slug: cfg.default_format,
+    content_type: "standard",
+    summary:
+      `${cluster.sources.length} sources across ${cluster.publishers.length} publishers covering this story.${
+        best?.snippet ? ` ${best.snippet}` : ""
+      }`.slice(0, 1200),
+    angle: opts?.note?.trim()
+      ? opts.note.trim().slice(0, 500)
+      : "Report the original news story straight: rewrite and synthesise the retrieved coverage into an original Mwenendo version, preserving the core angle, key facts, context and news value, with inline attribution and hyperlinks to each outlet. No new angle or analysis at this stage.",
+    status: "shortlisted",
+    attempts: 0,
+    priority: cluster.credible_sources >= 3 ? 5 : 4,
+    confidence: Math.min(95, 50 + cluster.credible_sources * 8 + cluster.primary_sources * 10),
+    needs_review: holdSeconds !== 0,
+    review_hold_until:
+      holdSeconds > 0 ? new Date(Date.now() + holdSeconds * 1000).toISOString() : null,
+    review_reason:
+      holdSeconds === 0
+        ? null
+        : `Multi-source cluster: ${cluster.sources.length} reports, ${cluster.primary_sources} primary, ${cluster.credible_sources} reputable.`.slice(
+            0,
+            300,
+          ),
+    last_error: null,
+    risk_flags: (cluster.sources.length < 2 ? ["single_source"] : []) as never,
+    origin: "cluster",
+    signals: [
+      ...cluster.sources.map((s) => ({
+        kind: "cluster_source",
+        title: s.title,
+        url: s.url,
+        source: s.publisher,
+        domain: s.domain,
+        published_at: s.published_at,
+        snippet: s.snippet,
+        tier: s.tier,
+        primary_source: s.primary_source,
+        match: s.match,
+        discovered_via: s.origin,
+        independent: independence.independent.some((i) => i.url === s.url),
+      })),
+      ...(cluster.photo
+        ? [
+            {
+              kind: "source_photo",
+              image_url: cluster.photo.source_url,
+              page_url: cluster.photo.page_url,
+              publisher: cluster.photo.publisher,
+              domain: cluster.photo.domain,
+              caption: cluster.photo.caption,
+              owner: cluster.photo.owner,
+              credit: cluster.photo.credit,
+              rights_basis: cluster.photo.rights_basis,
+            },
+          ]
+        : []),
+      {
+        kind: "fast_track",
+        // Top Stories exports always skip the research desk: the coverage
+        // below was retrieved at export time.
+        direct_to_writing: true,
+        eligible: true,
+        multi_source_eligible: independence.fastTrack,
+        independent_sources: independence.count,
+        threshold: FAST_TRACK_MIN_SOURCES,
+        excluded: independence.dropped.slice(0, 12),
+      },
+    ] as never,
+  };
+
+  const leadWrite = reuseLeadId
+    ? await firestoreAdmin
+        .from("newsroom_leads")
+        .update(leadRecord as never)
+        .eq("id", reuseLeadId)
+        .select("*")
+        .maybeSingle()
+    : await firestoreAdmin
+        .from("newsroom_leads")
+        .insert(leadRecord as never)
+        .select("*")
+        .maybeSingle();
+
+  const { data: lead, error } = leadWrite;
 
   if (error || !lead) throw new Error(error?.message ?? "Could not create lead");
   const leadId = (lead as { id: string }).id;

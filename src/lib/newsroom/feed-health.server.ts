@@ -56,26 +56,88 @@ function labelFor(channel: string): string {
   return channel;
 }
 
+function feedChannelDocId(channel: string): string {
+  const cleaned = channel
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 128);
+  return cleaned || "unknown";
+}
+
+function parseMs(iso: string | null | undefined): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 /**
- * Record one delivery attempt. Cheap, single upsert, no polling anywhere:
- * the panel simply reads the last record.
+ * Collapse duplicate feed-health rows for the same channel (for example, legacy
+ * docs created under random IDs during concurrent fallback runs).
+ */
+export function dedupeFeedChannels(rows: FeedChannel[]): FeedChannel[] {
+  const byChannel = new Map<string, FeedChannel>();
+  for (const raw of rows) {
+    const channel = String(raw.channel ?? "").trim();
+    if (!channel) continue;
+    const candidate: FeedChannel = {
+      ...raw,
+      channel,
+      label: raw.label ?? labelFor(channel),
+    };
+    const prev = byChannel.get(channel);
+    if (!prev) {
+      byChannel.set(channel, candidate);
+      continue;
+    }
+    const prevAttempt = parseMs(prev.last_attempt_at);
+    const nextAttempt = parseMs(candidate.last_attempt_at);
+    const newer = nextAttempt >= prevAttempt ? candidate : prev;
+    const older = newer === candidate ? prev : candidate;
+    const latestSuccess =
+      parseMs(candidate.last_success_at) >= parseMs(prev.last_success_at)
+        ? candidate.last_success_at
+        : prev.last_success_at;
+    byChannel.set(channel, {
+      ...newer,
+      label: newer.label ?? older.label ?? labelFor(channel),
+      last_success_at: latestSuccess ?? null,
+      total_items: Math.max(Number(prev.total_items ?? 0), Number(candidate.total_items ?? 0)),
+    });
+  }
+  return Array.from(byChannel.values()).sort(
+    (a, b) => parseMs(b.last_attempt_at) - parseMs(a.last_attempt_at),
+  );
+}
+
+/**
+ * Record one delivery attempt. Uses a deterministic document ID per channel so
+ * concurrent attempts converge on one record instead of creating duplicates.
  */
 export async function recordFeedDelivery(
   channel: string,
   outcome: { ok: boolean; items?: number; error?: string | null; noNew?: boolean },
 ): Promise<void> {
   const now = new Date().toISOString();
-  const { data: prev } = await firestoreAdmin
+  const canonicalId = feedChannelDocId(channel);
+  const { data: existingData } = await firestoreAdmin
     .from("newsroom_feed_health")
-    .select("total_items, consecutive_failures, last_success_at")
-    .eq("channel", channel)
-    .maybeSingle();
+    .select("id, channel, label, total_items, consecutive_failures, last_success_at, last_attempt_at")
+    .eq("channel", channel);
 
-  const before = (prev ?? null) as unknown as {
-    total_items: number;
-    consecutive_failures: number;
-    last_success_at: string | null;
-  } | null;
+  const existingRows = ((existingData ?? []) as unknown as Array<
+    FeedChannel & { id?: string }
+  >).sort((a, b) => parseMs(b.last_attempt_at) - parseMs(a.last_attempt_at));
+  const before = existingRows[0] ?? null;
+  const maxTotalItems = existingRows.reduce(
+    (max, row) => Math.max(max, Number(row.total_items ?? 0)),
+    0,
+  );
+  const latestSuccess = existingRows.reduce<string | null>((best, row) => {
+    if (!row.last_success_at) return best;
+    return parseMs(row.last_success_at) > parseMs(best) ? row.last_success_at : best;
+  }, null);
 
   const items = Math.max(0, Math.round(outcome.items ?? 0));
 
@@ -86,19 +148,30 @@ export async function recordFeedDelivery(
 
   await firestoreAdmin.from("newsroom_feed_health").upsert(
     {
+      id: canonicalId,
       channel,
       label: labelFor(channel),
       last_attempt_at: now,
-      last_success_at: outcome.ok ? now : (before?.last_success_at ?? null),
+      last_success_at: outcome.ok ? now : latestSuccess,
       last_status: outcome.ok ? "delivered" : noNew ? "no_new" : "failed",
       last_error: outcome.ok ? null : (outcome.error ?? "Unknown error").slice(0, 500),
       last_items: items,
-      total_items: (before?.total_items ?? 0) + (outcome.ok ? items : 0),
+      total_items: maxTotalItems + (outcome.ok ? items : 0),
       consecutive_failures: outcome.ok || noNew ? 0 : (before?.consecutive_failures ?? 0) + 1,
       updated_at: now,
     } as never,
-    { onConflict: "channel" },
+    { onConflict: "id" },
   );
+
+  // Clean up any legacy duplicate records for this channel.
+  const duplicateIds = existingRows
+    .map((row) => (typeof row.id === "string" ? row.id : ""))
+    .filter((id) => id && id !== canonicalId);
+  if (duplicateIds.length > 0) {
+    for (const dupId of duplicateIds) {
+      await firestoreAdmin.from("newsroom_feed_health").delete().eq("id", dupId);
+    }
+  }
 }
 
 export async function feedHealth(): Promise<FeedHealth> {
@@ -106,12 +179,9 @@ export async function feedHealth(): Promise<FeedHealth> {
     .from("newsroom_feed_health")
     .select("*")
     .order("last_attempt_at", { ascending: false })
-    .limit(20);
+    .limit(50);
 
-  const channels = ((data ?? []) as unknown as FeedChannel[]).map((c) => ({
-    ...c,
-    label: c.label ?? labelFor(c.channel),
-  }));
+  const channels = dedupeFeedChannels((data ?? []) as unknown as FeedChannel[]);
 
   const successes = channels
     .map((c) => (c.last_success_at ? Date.parse(c.last_success_at) : NaN))

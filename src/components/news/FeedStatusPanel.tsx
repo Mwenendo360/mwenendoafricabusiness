@@ -247,6 +247,17 @@ export function FeedStatusPanel({ part = "status" }: { part?: "status" | "histor
 
   const d = q.data;
   const tone = d ? (TONE[d.health.status] ?? TONE["never"]) : TONE["never"];
+  const uniqueChannels = d
+    ? Array.from(
+        d.health.channels
+          .reduce((map, c) => {
+            const key = String(c.channel ?? "").trim();
+            if (key && !map.has(key)) map.set(key, { ...c, channel: key });
+            return map;
+          }, new Map<string, (typeof d.health.channels)[number]>())
+          .values(),
+      )
+    : [];
   // Clearing the panel is a tidy-up only: the records stay exactly as they are,
   // the rows simply stop cluttering the desk view.
   const CLEARED_KEY = "mwenendo.feed-highlights.cleared";
@@ -602,13 +613,13 @@ export function FeedStatusPanel({ part = "status" }: { part?: "status" | "histor
               Delivery channels
             </h4>
             <ul className="mt-2 max-h-56 divide-y divide-border overflow-y-auto rounded-lg border border-border">
-              {d.health.channels.length === 0 ? (
+              {uniqueChannels.length === 0 ? (
                 <li className="px-3 py-2.5 text-xs text-muted-foreground">
                   No channel has delivered yet. The assistants file items with the intelligence
                   tool; scheduled retrieval runs on every cycle as a fallback.
                 </li>
               ) : (
-                d.health.channels.map((c) => (
+                uniqueChannels.map((c) => (
                   <li
                     key={c.channel}
                     className="flex items-start justify-between gap-3 px-3 py-2.5 text-xs"

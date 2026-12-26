@@ -84,10 +84,17 @@ export const publishTopStoryDirect = createServerFn({ method: "POST" })
     if (exported.duplicate) {
       return {
         duplicate: true,
+        duplicate_kind: exported.duplicate_kind ?? ("queued" as const),
+        lead_status: exported.lead_status ?? null,
+        post_title: exported.post_title ?? null,
         outcome: "duplicate" as const,
         cluster,
-        slug: null as string | null,
+        slug: exported.slug ?? null,
       };
+    }
+
+    if (!exported.lead_id) {
+      throw new Error("The story could not be prepared for writing.");
     }
 
     const { data: fetchedRow, error: fetchRowError } = await db
