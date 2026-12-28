@@ -50,18 +50,28 @@ export const clearMarketChart = createServerFn({ method: "POST" })
     const { data: posterSigned } = posterError
       ? { data: null }
       : await store.createSignedUrl(posterPath, YEAR);
-    const videoUrl = cleanNewsMediaUrl(signed.signedUrl);
-    const posterUrl = posterSigned?.signedUrl ? cleanNewsMediaUrl(posterSigned.signedUrl) : null;
+    const rawVideoUrl = cleanNewsMediaUrl(signed.signedUrl);
+    const { newsMediaUrl } = await import("./media-url");
+    const videoUrl = /^https:\/\//i.test(rawVideoUrl) ? rawVideoUrl : newsMediaUrl(data.video_path);
+    const rawPosterUrl = posterSigned?.signedUrl ? cleanNewsMediaUrl(posterSigned.signedUrl) : null;
+    const posterUrl =
+      rawPosterUrl && /^https:\/\//i.test(rawPosterUrl)
+        ? rawPosterUrl
+        : posterSigned?.signedUrl
+          ? newsMediaUrl(posterPath)
+          : null;
     const { clearMarketChartForSocial } = await import("./market-social.server");
     const { loadSettings } = await import("./pipeline.server");
     const { config } = await loadSettings();
     const ids = await clearMarketChartForSocial(db, config, data.chart, { videoUrl, posterUrl });
     // Signed as the editor, so the queue records who cleared it; the database ignores this for anyone it does not let sign off.
-    if (ids.length)
-      await db
+    if (ids.length) {
+      const { error: approveError } = await db
         .from("newsroom_social_queue")
         .update({ approval_state: "approved" } as never)
         .in("id", ids);
+      if (approveError) throw new Error("The chart's social posts could not be marked cleared.");
+    }
     const now = new Date().toISOString();
     const kept = {
       title: data.chart.title,
@@ -78,15 +88,18 @@ export const clearMarketChart = createServerFn({ method: "POST" })
       .select("id")
       .eq("id", data.chart.id)
       .maybeSingle();
-    if (saved)
-      await db
+    if (saved) {
+      const { error: saveError } = await db
         .from("market_charts")
         .update(kept as never)
         .eq("id", data.chart.id);
-    else if (data.project)
-      await db
+      if (saveError) throw new Error("The cleared chart could not be saved.");
+    } else if (data.project) {
+      const { error: saveError } = await db
         .from("market_charts")
         .insert([{ id: data.chart.id, created_by: context.userId, ...kept }] as never);
+      if (saveError) throw new Error("The cleared chart could not be saved.");
+    }
     // A live listicle of this chart plays the newly cleared video straight away.
     const { refreshChartArticle } = await import("./market-listicle.server");
     await refreshChartArticle(db, data.chart.id).catch(() => undefined);

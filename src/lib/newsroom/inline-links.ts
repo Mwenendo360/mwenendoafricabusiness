@@ -393,14 +393,20 @@ export function ensureInlineSourceLinks(
     }
   }
 
-  // 2. Otherwise link the first unlinked mention of the source's own name.
+  // 2. Otherwise link the first unlinked mention of the source's own name
+  //    from the second prose paragraph onward (intro must never attribute sources).
+  const firstBreak = body.search(/\n{2,}/);
+  const hasLaterParagraphs = firstBreak >= 0 && body.slice(firstBreak).trim().length > 0;
+  const searchOffset = hasLaterParagraphs ? firstBreak : 0;
   for (const e of list) {
     if (alreadyLinked.has(e.url)) continue;
     const label = outletLabel(e.domain || hostOf(e.url));
     const re = new RegExp(`(?<!\\[)\\b${escapeRe(label)}\\b(?!\\]\\()`, "i");
-    const m = body.match(re);
+    const tail = body.slice(searchOffset);
+    const m = tail.match(re);
     if (m && m.index !== undefined) {
-      body = `${body.slice(0, m.index)}[${m[0]}](${e.url})${body.slice(m.index + m[0].length)}`;
+      const at = searchOffset + m.index;
+      body = `${body.slice(0, at)}[${m[0]}](${e.url})${body.slice(at + m[0].length)}`;
       alreadyLinked.add(e.url);
     }
   }

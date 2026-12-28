@@ -17,6 +17,7 @@ import { firestoreAdmin, isFirestoreQuotaCooldownActive } from "@/lib/firebase/d
 import {
   aiJson,
   backgroundTriageAi,
+  bingNews,
   heuristicsFirst,
   clusterKeyFor,
   domainOf,
@@ -165,18 +166,29 @@ async function scanSource(
       }));
 
   try {
-    let items: Candidate[] = [];
+    let rawItems: FeedItem[] = [];
     if (["rss", "atom", "json"].includes(src.kind) && src.url) {
-      items = collect(await fetchFeed(src.url));
+      rawItems = await fetchFeed(src.url);
     }
-    if (!items.length) {
-      const raw = await googleNews({
+    if (!rawItems.length) {
+      rawItems = await googleNews({
         query: `site:${src.domain}`,
         region,
         withinHours: Math.max(hours, 12),
       });
-      items = collect(raw);
     }
+    const hasDirect = rawItems.some((it) => !isAggregatorUrl(it.url));
+    if (!hasDirect) {
+      const bingItems = await bingNews({ query: `site:${src.domain}`, limit: 12, gate: false });
+      const matching = bingItems.filter((it) => {
+        const d = domainOf(it.url);
+        return Boolean(d && (d === src.domain || d.endsWith(`.${src.domain}`)));
+      });
+      if (matching.length) rawItems = [...matching, ...rawItems];
+    }
+    // Place direct publisher links ahead of aggregator wrappers so cluster leads keep real URLs.
+    rawItems.sort((a, b) => Number(isAggregatorUrl(a.url)) - Number(isAggregatorUrl(b.url)));
+    const items = collect(rawItems);
     return {
       outcome: {
         id: src.id,
@@ -353,6 +365,24 @@ function scoreCluster(c: Cluster, hours: number): number {
 
   const official = local && OFFICIAL_PATTERNS.test(text) ? 14 : 0;
   const depth = Math.min(c.items.length, 8) * 2;
+  const hasDirectArticle = c.items.some((it) => {
+    if (!it.url || isAggregatorUrl(it.url)) return false;
+    try {
+      return new URL(it.url).pathname.replace(/\/+$/, "").length > 1;
+    } catch {
+      return false;
+    }
+  });
+  const bestSnippetLen = Math.max(
+    0,
+    ...c.items.map((it) => String(it.snippet ?? "").trim().length),
+  );
+  const readability =
+    hasDirectArticle && bestSnippetLen >= 60
+      ? 15
+      : !hasDirectArticle && bestSnippetLen < 40
+        ? -18
+        : 0;
   return (
     freshness +
     credibility +
@@ -364,7 +394,8 @@ function scoreCluster(c: Cluster, hours: number): number {
     depth +
     business +
     offBeat +
-    noAfricanAngle
+    noAfricanAngle +
+    readability
   );
 }
 
@@ -764,6 +795,7 @@ export async function runWideNetDiscovery(
             url: i.url,
             source: i.source ?? i.outletDomain,
             published_at: i.publishedAt,
+            ...(i.snippet ? { snippet: i.snippet.slice(0, 600) } : {}),
             corroboration: true,
           }));
         return { lead, cluster, existingSignals, additions };
@@ -939,7 +971,10 @@ For each item return:
       keep && holdSeconds > 0 && !fastTrack
         ? new Date(Date.now() + holdSeconds * 1000).toISOString()
         : null;
-    const primary = c.items[0];
+    const primary =
+      c.items.find((i) => !isAggregatorUrl(i.url) && String(i.snippet ?? "").trim().length >= 60) ??
+      c.items.find((i) => !isAggregatorUrl(i.url)) ??
+      c.items[0];
 
     if (keep) {
       shortlisted++;
@@ -993,6 +1028,7 @@ For each item return:
           url: it.url,
           source: it.source ?? it.outletDomain,
           published_at: it.publishedAt,
+          ...(it.snippet ? { snippet: it.snippet.slice(0, 600) } : {}),
         })),
       },
     });

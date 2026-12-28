@@ -46,5 +46,8 @@ describe("Firebase news-media URLs", () => {
 
     const fbStorageUrl = `https://firebasestorage.googleapis.com/v0/b/gen-lang-client-0029694266.firebasestorage.app/o/${encodeURIComponent(fbPath)}?alt=media`;
     expect(cleanNewsMediaUrl(fbStorageUrl)).toBe(proxyUrl);
+
+    const relativeProxy = `/api/public/news-image/${key}`;
+    expect(cleanNewsMediaUrl(relativeProxy)).toBe(proxyUrl);
   });
 });

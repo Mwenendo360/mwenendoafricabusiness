@@ -50,40 +50,19 @@ async function callAIJson<T>(system: string, user: string, model?: string): Prom
   return geminiJson<T>({ model: resolveStoryModel(model), system, user });
 }
 
-// ─── Jina-backed evidence search for fact verification ───────────────────
+// ─── Resilient web evidence search for fact verification ─────────────────
 type EvidenceHit = { title: string; url: string; snippet: string; domain: string };
 
 async function searchEvidence(query: string, limit = 4): Promise<EvidenceHit[]> {
-  const apiKey = process.env.JINA_API_KEY;
   try {
-    const res = await fetch(`https://s.jina.ai/?q=${encodeURIComponent(query.slice(0, 300))}`, {
-      headers: {
-        Accept: "application/json",
-        "X-Respond-With": "no-content",
-        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-      },
-    });
-    if (!res.ok) return [];
-    const body = await res.json();
-    const rawList: unknown[] = Array.isArray(body?.data) ? body.data : [];
-    const out: EvidenceHit[] = [];
-    const seen = new Set<string>();
-    for (const item of rawList) {
-      const r = item as { title?: string; url?: string; description?: string; content?: string };
-      const url = r.url;
-      const title = r.title?.trim();
-      if (!url || !title || seen.has(url)) continue;
-      seen.add(url);
-      let domain = "";
-      try {
-        domain = new URL(url).hostname.replace(/^www\./, "");
-      } catch {
-        /* ignore */
-      }
-      const snippet = (r.description ?? r.content ?? "").toString().slice(0, 400);
-      out.push({ title, url, snippet, domain });
-    }
-    return out.slice(0, limit);
+    const { webSearch } = await import("./newsroom/ai.server");
+    const hits = await webSearch(query, limit);
+    return hits.slice(0, limit).map((hit) => ({
+      title: hit.title,
+      url: hit.url,
+      snippet: hit.snippet.slice(0, 400),
+      domain: hit.domain,
+    }));
   } catch {
     return [];
   }

@@ -4,8 +4,8 @@ import { auth, firebaseConfig } from "@/lib/firebase/client";
 import { uploadClientMediaChunk } from "@/lib/media-upload.functions";
 import { displayNewsMediaUrl, newsMediaUrl } from "@/lib/newsroom/media-url";
 
-const CHUNK_RAW_BYTES = 324_000; // Multiple of 3 -> clean 432,000-char base64 slices (< 450k)
-const MAX_FALLBACK_BYTES = 15 * 1024 * 1024;
+const CHUNK_RAW_BYTES = 351_000; // Multiple of 3 -> clean 468,000-char base64 slices (< 480k rule limit)
+const MAX_FALLBACK_BYTES = 26 * 1024 * 1024;
 
 function storageInstance() {
   const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
@@ -55,14 +55,13 @@ export async function uploadToFirebaseStorage(
     if (bytes.byteLength > MAX_FALLBACK_BYTES) {
       const msg = storageErr instanceof Error ? storageErr.message : String(storageErr);
       throw new Error(
-        `Upload failed (${msg}). Files larger than 15 MB require Firebase Storage rules access.`,
+        `Upload failed (${msg}). Files larger than 26 MB require direct Firebase Storage access.`,
       );
     }
     const totalChunks = Math.max(1, Math.ceil(bytes.byteLength / CHUNK_RAW_BYTES));
-    let finalUrl = displayNewsMediaUrl(newsMediaUrl(cleanPath));
-    for (let idx = 0; idx < totalChunks; idx += 1) {
+    const sendChunk = async (idx: number) => {
       const slice = bytes.subarray(idx * CHUNK_RAW_BYTES, (idx + 1) * CHUNK_RAW_BYTES);
-      const res = await uploadClientMediaChunk({
+      return uploadClientMediaChunk({
         data: {
           path: cleanPath,
           content_type: contentType || "application/octet-stream",
@@ -72,8 +71,18 @@ export async function uploadToFirebaseStorage(
           data_b64: bytesToBase64(slice),
         },
       });
-      finalUrl = res.url;
+    };
+    let finalUrl = displayNewsMediaUrl(newsMediaUrl(cleanPath));
+    // Send chunks 0..totalChunks-2 in small parallel batches; send the last chunk alone so the manifest is written last.
+    const lastIdx = totalChunks - 1;
+    for (let start = 0; start < lastIdx; start += 3) {
+      const batch = Array.from({ length: Math.min(3, lastIdx - start) }, (_, offset) =>
+        sendChunk(start + offset),
+      );
+      await Promise.all(batch);
     }
+    const lastRes = await sendChunk(lastIdx);
+    finalUrl = lastRes.url;
     return { path: cleanPath, url: finalUrl };
   }
 }

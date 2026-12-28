@@ -699,4 +699,60 @@ describe("db.server quota efficiency & caching", () => {
     expect(fields["created_at_ts"]).toBeUndefined();
     expect(fields["status"]).toEqual({ stringValue: "published" });
   });
+
+  it("omits forbidden timestamp fields when upserting newsroom_media_chunks and newsroom_media_objects", async () => {
+    const writes: Array<{ url: string; fieldKeys: string[] }> = [];
+    const fetchMock = vi.fn(async (url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { fields?: Record<string, unknown> };
+      writes.push({
+        url: String(url),
+        fieldKeys: Object.keys(body.fields ?? {}).sort(),
+      });
+      return new Response(
+        JSON.stringify({
+          name: "projects/test/databases/(default)/documents/newsroom_media_chunks/obj_0",
+          fields: body.fields ?? {},
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const db = createFirestoreDbClient({ idToken: "tok-admin", userId: "admin-1" });
+    await db.from("newsroom_media_chunks").upsert(
+      {
+        id: "m_abc_0",
+        object_id: "m_abc",
+        chunk_index: 0,
+        data_b64: "AAAA",
+      },
+      { onConflict: "id" },
+    );
+    await db.from("newsroom_media_objects").upsert(
+      {
+        id: "m_abc",
+        path: "admin-1/market/c1/chart-1.mp4",
+        bucket: "news-media",
+        content_type: "video/mp4",
+        byte_length: 100,
+        storage_backend: "firestore_chunks",
+        download_token: null,
+        chunk_count: 1,
+        updated_at: "2026-12-27T00:00:00.000Z",
+      },
+      { onConflict: "id" },
+    );
+
+    expect(writes[0]?.fieldKeys).toEqual(["chunk_index", "data_b64", "object_id"]);
+    expect(writes[1]?.fieldKeys).toEqual([
+      "bucket",
+      "byte_length",
+      "chunk_count",
+      "content_type",
+      "download_token",
+      "path",
+      "storage_backend",
+      "updated_at",
+    ]);
+  });
 });

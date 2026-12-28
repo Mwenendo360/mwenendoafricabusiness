@@ -1,3 +1,5 @@
+import { NEWS_SITE_ORIGIN } from "@/lib/social-url";
+
 // Server-only Publer HTTP helpers. Never import from client code.
 const PUBLER_BASE = "https://app.publer.com/api/v1";
 
@@ -73,7 +75,7 @@ export async function resolveFetchableUrl(sourceUrl: string): Promise<string> {
     const { data } = await firestoreAdmin.storage
       .from(NEWS_MEDIA_BUCKET)
       .createSignedUrl(path, 600);
-    return data?.signedUrl ?? sourceUrl;
+    return data?.signedUrl && /^https?:\/\//i.test(data.signedUrl) ? data.signedUrl : sourceUrl;
   } catch {
     return sourceUrl;
   }
@@ -112,9 +114,11 @@ export async function publerUploadMedia(
         const ext = type.includes("png") ? "png" : type.includes("webp") ? "webp" : "jpg";
         const form = new FormData();
         form.append("file", new Blob([bytes], { type }), `mwenendo-card.${ext}`);
+        const headers = publerHeaders();
+        delete headers["Content-Type"]; // let fetch set the multipart boundary
         const res = await fetch(`${PUBLER_BASE}/media`, {
           method: "POST",
-          headers: authHeaders(false),
+          headers,
           body: form,
         });
         const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;

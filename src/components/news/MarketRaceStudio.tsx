@@ -116,9 +116,11 @@ export type MarketStudioChart = {
 export function MarketRaceEditor({
   initial,
   onChanged,
+  onStageChange,
 }: {
   initial?: MarketStudioChart;
   onChanged?: () => void;
+  onStageChange?: (stage: "draft" | "cleared" | "published") => void;
 }) {
   const first = initial?.project;
   const [data, setData] = useState<MarketDataset>(first?.dataset ?? AFRICAN_GDP);
@@ -609,7 +611,7 @@ export function MarketRaceEditor({
       canvas: output,
       durationMs: seconds * 1000,
       fps,
-      bitrate: 6_000_000,
+      bitrate: 2_400_000,
       voice,
       drawFrame: (ms) => {
         if (!mounted.current) throw new Error("Export cancelled.");
@@ -687,9 +689,12 @@ export function MarketRaceEditor({
       const { uploadToFirebaseStorage } = await import("@/lib/firebase/storage");
       try {
         await uploadToFirebaseStorage(path, made.blob, made.mime);
-      } catch {
+      } catch (uploadErr) {
+        const reason = uploadErr instanceof Error ? uploadErr.message.trim() : "";
         throw new Error(
-          "The video could not be uploaded. Check your connection and clear the chart again.",
+          reason
+            ? `The video could not be uploaded: ${reason}`
+            : "The video could not be uploaded. Check your connection and clear the chart again.",
         );
       }
       const project = projectSchema.safeParse({
@@ -714,6 +719,7 @@ export function MarketRaceEditor({
         },
       });
       onChanged?.();
+      onStageChange?.("cleared");
       if (mounted.current) {
         setStage("cleared");
         setAirAt(null);
@@ -751,14 +757,24 @@ export function MarketRaceEditor({
       if (mounted.current) setAirBusy(false);
     }
   };
-  /** Publish now: sends the cleared chart to the social pages and YouTube. */
+  /** Publish now: sends the cleared chart (or retries unsent pages) to the social pages and YouTube. */
+  const unsentPages = useMemo(() => podcastOutstanding(pages), [pages]);
+  const retryablePages = useMemo(
+    () => unsentPages.filter((p) => p.state !== "held"),
+    [unsentPages],
+  );
   const publishChart = async () => {
-    if (stage !== "cleared" || !chartId.current) return;
+    if (
+      !chartId.current ||
+      (stage !== "cleared" && !(stage === "published" && retryablePages.length > 0))
+    )
+      return;
     setSending("publish");
     setError("");
     try {
       const r = await publishFn({ data: { id: chartId.current } });
       onChanged?.();
+      onStageChange?.("published");
       if (!mounted.current) return;
       setStage("published");
       setPages(r.pages);
@@ -1283,7 +1299,7 @@ export function MarketRaceEditor({
             {dims.width} × {dims.height} · MP4 where supported, otherwise WebM
           </p>
           <Button
-            className="w-full"
+            className="w-full bg-brand text-brand-foreground hover:bg-brand/90"
             disabled={exporting || !fontReady || !validRange}
             onClick={() => void exportVideo()}
           >
@@ -1323,7 +1339,12 @@ export function MarketRaceEditor({
                 </span>
               )}
               {stage === "cleared" && (
-                <Button size="sm" disabled={sending !== null} onClick={() => void publishChart()}>
+                <Button
+                  size="sm"
+                  className="bg-brand text-brand-foreground hover:bg-brand/90"
+                  disabled={sending !== null}
+                  onClick={() => void publishChart()}
+                >
                   {sending === "publish" ? (
                     <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
                   ) : (
@@ -1336,6 +1357,21 @@ export function MarketRaceEditor({
                 <span className="inline-flex h-8 items-center rounded-md bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-600">
                   Published
                 </span>
+              )}
+              {stage === "published" && retryablePages.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={sending !== null}
+                  onClick={() => void publishChart()}
+                >
+                  {sending === "publish" ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Send className="mr-1.5 h-3.5 w-3.5" />
+                  )}{" "}
+                  Send to {retryablePages.map((p) => p.label).join(", ")}
+                </Button>
               )}
             </div>
             <p className="text-[11px] leading-relaxed text-muted-foreground">

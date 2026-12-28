@@ -1516,6 +1516,14 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
       if (Array.isArray(fields["surfaces"])) {
         fields["surfaces"] = fields["surfaces"].slice(0, 4).map((s) => String(s).slice(0, 120));
       }
+    } else if (this.table === "newsroom_media_chunks") {
+      // firestore.rules enforces hasOnly(['object_id', 'chunk_index', 'data_b64']).
+      delete fields["created_at"];
+      delete fields["updated_at"];
+    } else if (this.table === "newsroom_media_objects") {
+      // firestore.rules forbids created_at on newsroom_media_objects.
+      delete fields["created_at"];
+      fields["updated_at"] = fields["updated_at"] ?? nowIso;
     } else {
       fields["created_at"] = fields["created_at"] ?? nowIso;
       fields["updated_at"] = nowIso;
@@ -1740,7 +1748,7 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
 const MEDIA_OBJECTS_COLLECTION = "newsroom_media_objects";
 const MEDIA_CHUNKS_COLLECTION = "newsroom_media_chunks";
 const MEDIA_CHUNK_B64_LIMIT = 440_000;
-const FIRESTORE_MEDIA_MAX_BYTES = 15 * 1024 * 1024;
+const FIRESTORE_MEDIA_MAX_BYTES = 26 * 1024 * 1024;
 
 export function mediaObjectId(path: string): string {
   const cleanPath = path.replace(/^\/+/, "");

@@ -3,7 +3,7 @@
 // chart. A chart is started here by an editor and nothing goes out until an
 // editor clears it and presses Publish now; a repeat schedule is the editor's
 // own instruction to send a published chart again.
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
@@ -12,6 +12,7 @@ import {
   CopyPlus,
   Download,
   ListOrdered,
+  Loader2,
   Pencil,
   Plus,
   RefreshCw,
@@ -75,10 +76,12 @@ function SavedChart({
   chart,
   asNew,
   onChanged,
+  onStageChange,
 }: {
   chart: MarketDeskChart;
   asNew: boolean;
   onChanged: () => void;
+  onStageChange: (stage: MarketStage) => void;
 }) {
   const load = useServerFn(loadMarketChart);
   const query = useQuery({
@@ -98,6 +101,7 @@ function SavedChart({
   return (
     <MarketRaceEditor
       onChanged={onChanged}
+      onStageChange={onStageChange}
       initial={{
         id: asNew ? null : chart.id,
         project: query.data.project,
@@ -174,9 +178,19 @@ export function MarketChartQueue() {
     onError: onErr,
   });
 
-  const charts = query.data?.charts ?? [];
-  const counts: Record<MarketStage, number> = { draft: 0, cleared: 0, published: 0 };
-  for (const c of charts) counts[c.stage]++;
+  const charts = useMemo(() => query.data?.charts ?? [], [query.data]);
+  const counts = useMemo(() => {
+    const c: Record<MarketStage, number> = { draft: 0, cleared: 0, published: 0 };
+    for (const chart of charts) c[chart.stage]++;
+    return c;
+  }, [charts]);
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!query.data || opened.current) return;
+    opened.current = true;
+    const first = (["cleared", "draft", "published"] as const).find((id) => counts[id] > 0);
+    if (first) setSection(first);
+  }, [query.data, counts]);
   const shown = charts.filter((c) => c.stage === section);
 
   return (
@@ -270,8 +284,9 @@ export function MarketChartQueue() {
                   <p className="text-sm font-semibold leading-snug">{c.title}</p>
                   {c.stage === "draft" && (
                     <p className="text-[11px] text-muted-foreground">
-                      {c.updatedAt ? `Saved ${when(c.updatedAt)}. ` : ""}Open it to check the chart
-                      and clear it: clearing makes the video.
+                      {c.social.length > 0
+                        ? "Its clearance lapsed or a page needs clearing. Open it to clear it again."
+                        : `${c.updatedAt ? `Saved ${when(c.updatedAt)}. ` : ""}Open it to check the chart and clear it: clearing makes the video.`}
                     </p>
                   )}
                   {c.stage === "published" && c.publishedAt && (
@@ -337,12 +352,39 @@ export function MarketChartQueue() {
                     </p>
                   )}
                   {c.stage === "cleared" && (
-                    <AirTimeControl
-                      name={c.title}
-                      airAt={c.airAt}
-                      busy={airM.isPending}
-                      onSet={(airAt) => airM.mutate({ id: c.id, airAt })}
-                    />
+                    <div
+                      className="mt-1.5 space-y-2 rounded-lg border border-border bg-muted/30 p-2.5"
+                      role="group"
+                      aria-label={`Clear and publish ${c.title}`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex h-8 items-center rounded-md bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-600">
+                          Cleared to publish
+                        </span>
+                        <Button
+                          size="sm"
+                          className="bg-brand text-brand-foreground hover:bg-brand/90"
+                          disabled={publishM.isPending}
+                          onClick={() => publishM.mutate(c.id)}
+                        >
+                          {publishM.isPending && publishM.variables === c.id ? (
+                            <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Send className="mr-1.5 h-3.5 w-3.5" />
+                          )}{" "}
+                          Publish now
+                        </Button>
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-muted-foreground">
+                        Publish now sends the chart to Facebook, X, LinkedIn and YouTube.
+                      </p>
+                      <AirTimeControl
+                        name={c.title}
+                        airAt={c.airAt}
+                        busy={airM.isPending}
+                        onSet={(airAt) => airM.mutate({ id: c.id, airAt })}
+                      />
+                    </div>
                   )}
                   {c.stage === "published" && c.repeat && (
                     <p className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-foreground">
@@ -376,15 +418,6 @@ export function MarketChartQueue() {
                       onClick={() => setStudio({ chart: c, asNew: false })}
                     >
                       <Pencil className="mr-1.5 h-3.5 w-3.5" /> Open
-                    </Button>
-                  )}
-                  {c.stage === "cleared" && (
-                    <Button
-                      size="sm"
-                      disabled={publishM.isPending}
-                      onClick={() => publishM.mutate(c.id)}
-                    >
-                      <Send className="mr-1.5 h-3.5 w-3.5" /> Publish now
                     </Button>
                   )}
                   {c.stage === "published" &&
@@ -470,13 +503,23 @@ export function MarketChartQueue() {
             </DialogDescription>
           </DialogHeader>
           {studio === "new" ? (
-            <MarketRaceEditor onChanged={refresh} />
+            <MarketRaceEditor
+              onChanged={refresh}
+              onStageChange={(next) => {
+                opened.current = true;
+                setSection(next);
+              }}
+            />
           ) : studio ? (
             <SavedChart
               key={`${studio.chart.id}-${studio.asNew}`}
               chart={studio.chart}
               asNew={studio.asNew}
               onChanged={refresh}
+              onStageChange={(next) => {
+                opened.current = true;
+                setSection(next);
+              }}
             />
           ) : null}
         </DialogContent>

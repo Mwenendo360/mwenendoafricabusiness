@@ -994,8 +994,44 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                     {stage.blurb}
                   </p>
                   <div className="max-h-[520px] space-y-2 overflow-y-auto pr-1">
+                    {stage.id === "prepare" &&
+                      (byStage[stage.id]?.length ?? 0) > 0 &&
+                      ((cfg.operating_mode ?? "autonomous") === "manual" ||
+                        (cfg.writer_mode ?? "internal") !== "internal") && (
+                        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-800 dark:text-amber-300">
+                          <p className="font-semibold">
+                            {(cfg.operating_mode ?? "autonomous") === "manual"
+                              ? "Auto-reading & writing paused (manual mode)"
+                              : "Auto-writing paused (external agent mode)"}
+                          </p>
+                          <p className="mt-0.5 leading-snug opacity-90">
+                            Leads wait here instead of reading source articles, gathering
+                            corroboration, drafting to editorial standards and publishing
+                            automatically.
+                          </p>
+                          <button
+                            onClick={async () => {
+                              try {
+                                await saveM.mutateAsync({
+                                  enabled: true,
+                                  emergency_stop: false,
+                                  config: { operating_mode: "autonomous", writer_mode: "internal" },
+                                });
+                                await runFullTick(true);
+                              } catch {
+                                /* error toast handled by saveM / runFullTick */
+                              }
+                            }}
+                            disabled={saveM.isPending || runningTickNow}
+                            className="mt-1.5 inline-flex items-center gap-1 rounded-md border border-amber-600/40 bg-card px-2 py-1 text-[10px] font-semibold text-foreground hover:bg-muted disabled:opacity-50"
+                          >
+                            <PenSquare className="h-3 w-3" />
+                            Enable autonomous read, write &amp; publish
+                          </button>
+                        </div>
+                      )}
                     {stage.id === "write_verify" &&
-                      (cfg.writer_mode ?? "agent") !== "internal" &&
+                      (cfg.writer_mode ?? "internal") !== "internal" &&
                       (byStage[stage.id]?.length ?? 0) > 0 && (
                         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-800 dark:text-amber-300">
                           <p className="font-semibold">Auto-writing is paused (agent mode)</p>
@@ -1041,6 +1077,15 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                             )}
                             <span>· T{l.source_tier}</span>
                           </div>
+                          {stage.id === "prepare" && (
+                            <p className="mt-1 text-[10px] text-muted-foreground">
+                              {l.status === "fact_checking"
+                                ? `Sources read${l.domain ? ` (${l.domain})` : ""} · verifying facts & preparing editorial draft`
+                                : l.status === "researching"
+                                  ? `Reading full article${l.domain ? ` from ${l.domain}` : ""} & corroborating sources`
+                                  : `Ready to read full article${l.domain ? ` (${l.domain})` : ""}, verify facts, write & publish`}
+                            </p>
+                          )}
                           {isWriteVerify(l.status) && (
                             <WriteVerifyCountdown
                               deadline={
@@ -1075,7 +1120,9 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                               >
                                 <PenLine className="h-3 w-3" /> Write it myself
                               </button>
-                              {(l.status === "writing" || l.status === "written") && (
+                              {["writing", "written", "scored", "needs_review", "failed"].includes(
+                                l.status,
+                              ) && (
                                 <button
                                   onClick={() => writeAiM.mutate(l.id)}
                                   disabled={writeAiM.isPending}
@@ -1090,6 +1137,27 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                                   Write now with AI
                                 </button>
                               )}
+                              {stage.id === "prepare" &&
+                                [
+                                  "discovered",
+                                  "shortlisted",
+                                  "researching",
+                                  "fact_checking",
+                                ].includes(l.status) && (
+                                  <button
+                                    onClick={() => writeAiM.mutate(l.id)}
+                                    disabled={writeAiM.isPending}
+                                    className="inline-flex items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2 py-1 text-[10px] font-semibold text-primary hover:bg-primary/20 disabled:opacity-50"
+                                    title="Read the source article, verify corroboration, write in house style and publish with AI"
+                                  >
+                                    {writeAiM.isPending && writeAiM.variables === l.id ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                      <PenSquare className="h-3 w-3" />
+                                    )}
+                                    Write now with AI
+                                  </button>
+                                )}
                               <button
                                 onClick={() => {
                                   if (confirm("Delete this story from the pipeline?"))
@@ -1481,7 +1549,7 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                       </Row>
                       <Row label="Who writes the articles">
                         <select
-                          value={cfg.writer_mode ?? "agent"}
+                          value={cfg.writer_mode ?? "internal"}
                           onChange={(e) =>
                             patchConfig({
                               writer_mode: e.target.value as NewsroomConfig["writer_mode"],

@@ -103,6 +103,8 @@ const DIRECTIVE_TITLE_PATTERNS: RegExp[] = [
   /^mwenendo\s*:\s*(?:strict\s+|article\s+|editorial\s+|content\s+|publishing\s+|formatting\s+|image\s+|source\s+|style\s+|house\s+)/i,
   /^(?:internal\s+memo|note\s+to\s+editors?|editorial\s+(?:guideline|policy|standards?|instructions?|note|brief)|style\s+guide|house\s+style|publishing\s+standards?|workflow\s+(?:guide|description|instructions?)|operating\s+cadence|task\s+description|prompt|instruction)\s*[:\-]/i,
   /^(?:apply\s+the\s+following|write\s+an?\s+article\s+about|generate\s+an?\s+(?:article|story|report|image)|fix\s+the\s+errors|never\s+publish\s+prompts|update\s+the\s+newsroom)\b/i,
+  /^(?:missing\s+(?:full\s+)?details|no\s+(?:full\s+)?(?:text|details|report)\s+(?:available|found)|source\s+(?:text|article)\s+(?:missing|unavailable))\s*[:\-]/i,
+  /\bheadline\s+lacks\s+(?:supporting\s+)?(?:text|details|evidence|context|report)\b/i,
 ];
 
 /** Signals that accumulate to identify operational guidelines / workflow docs without false positives on real stories. */
@@ -181,6 +183,27 @@ const OPERATIONAL_SIGNALS: Rule[] = [
     category: "ai_meta_output",
     pattern:
       /\bnote\s*:\s*please\s+(?:verify|review|replace|add|check|attach)\s+(?:all\s+|the\s+)?(?:links|sources|facts|figures|images|brackets|placeholders)\b/i,
+  },
+  {
+    id: "missing_source_meta",
+    label: "meta-commentary about missing or unreadable source text",
+    category: "empty_or_superficial",
+    pattern:
+      /\b(?:no readable (?:article|report|source|full) text|without (?:any )?readable (?:report|article|text)|unreadable (?:title|headline|source|article)|headline stub alone|missing full details|awaits published proof and primary records)\b/i,
+  },
+  {
+    id: "feed_redirect_meta",
+    label: "commentary about a feed redirect or headline-only listing",
+    category: "empty_or_superficial",
+    pattern:
+      /\b(?:feed-redirect link|redirect link rather than opening the original article|single retrieved headline listing|retrieved public listing provides only|supplied (?:record|listing|excerpt|web address) (?:contains|provides) only|absent from the supplied record)\b/i,
+  },
+  {
+    id: "sourcing_lecture_heading",
+    label: "self-referential sourcing or unverified-stub heading",
+    category: "empty_or_superficial",
+    pattern:
+      /(?:^|\n)\s*(?:#{1,6}\s+|\*\*)(?:what remains unverified\??|why primary evidence matters|why source text matters)\b/i,
   },
 ];
 

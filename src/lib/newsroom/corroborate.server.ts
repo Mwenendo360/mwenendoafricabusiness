@@ -9,6 +9,7 @@
 // source-access policy first.
 
 import { googleNews, webSearch, scrapePage, domainOf, type FeedItem } from "./ai.server";
+import { isGoogleNewsLink, resolveGoogleNewsUrls } from "./gnews-resolve.server";
 import { tokenise } from "./dedupe";
 import { sameStory, storySignature, type MatchVerdict } from "./corroboration";
 import {
@@ -173,6 +174,23 @@ export async function corroborateStory(input: CorroborateInput): Promise<{
       published_at: w.publishedAt ?? null,
     })),
   ];
+
+  // Unwrap Google News wrapper URLs before source policy drops them as transport links.
+  const gnewsToResolve = raw
+    .map((r) => r.url)
+    .filter((u) => Boolean(u) && isGoogleNewsLink(u))
+    .slice(0, 10);
+  if (gnewsToResolve.length) {
+    const resolvedMap = await resolveGoogleNewsUrls(gnewsToResolve, {
+      concurrency: 5,
+      timeoutMs: 3_500,
+      deadline: Date.now() + 4_000,
+    }).catch(() => new Map<string, string | null>());
+    for (const r of raw) {
+      const next = resolvedMap.get(r.url);
+      if (next) r.url = next;
+    }
+  }
 
   const selectedDomain = input.url ? domainOf(input.url) : "";
   const seen = new Set<string>([selectedDomain].filter(Boolean));

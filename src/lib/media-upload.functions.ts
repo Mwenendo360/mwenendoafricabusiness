@@ -21,10 +21,10 @@ export const uploadClientMediaChunk = createServerFn({ method: "POST" })
           .number()
           .int()
           .min(0)
-          .max(15 * 1024 * 1024),
+          .max(26 * 1024 * 1024),
         chunk_index: z.number().int().min(0).max(79),
         total_chunks: z.number().int().min(1).max(80),
-        data_b64: z.string().min(1).max(460_000),
+        data_b64: z.string().min(1).max(476_000),
       })
       .parse(d),
   )

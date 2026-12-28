@@ -93,6 +93,12 @@ import { labelledFormat } from "./format-label";
 import { formatArticleBody } from "./format";
 import { analyseVisualOpportunities } from "./infographics.server";
 import { guessTopic } from "./heuristics";
+import { isGoogleNewsLink, resolveGoogleNewsUrls } from "./gnews-resolve.server";
+import {
+  highlightsCiteSource,
+  introCitesSource,
+  oversizedSubheadings,
+} from "./structure-guard";
 
 // Lead-level content type (from the AI triage) → editorial content type.
 const CONTENT_TYPE_BY_LEAD: Record<string, ContentTypeValue> = {
@@ -134,6 +140,7 @@ type Lead = {
   monitor_until: string | null;
   attempts: number;
   corrections?: unknown;
+  publish_payload?: Record<string, any> | null;
 };
 
 type LeadSignal = Record<string, unknown>;
@@ -411,44 +418,80 @@ function withStageTimeout<T>(p: Promise<T>, ms: number, message: string): Promis
 /** How many independent sources the research desk will carry into writing. */
 const MAX_EVIDENCE = 8;
 
-async function researchLead(lead: Lead, cfg: NewsroomConfig) {
+/** True when a URL points only to a site root/homepage rather than a specific article. */
+export function isBareHomepageUrl(url: string | null | undefined): boolean {
+  if (!url) return true;
+  try {
+    const parsed = new URL(url);
+    return parsed.pathname.replace(/\/+$/, "").length <= 1;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * True when an excerpt carries genuine readable reporting text beyond repeating
+ * its own headline, publisher name, or timestamp. Prevents headline-only stubs
+ * from turning into meta-articles complaining about missing source details.
+ */
+export function hasSubstantiveSourceExcerpt(
+  excerpt: string | null | undefined,
+  sourceTitle?: string | null,
+  leadTitle?: string | null,
+): boolean {
+  let clean = String(excerpt ?? "")
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/\b\d{4}-\d{2}-\d{2}t\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?z?\b/gi, " ")
+    .replace(/\b(?:mon|tue|wed|thu|fri|sat|sun),?\s+\d{1,2}\s+[a-z]{3,9}\s+\d{4}\s+\d{2}:\d{2}(?::\d{2})?\s*(?:gmt|utc|eat)?\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return false;
+  const stripPhrase = (phrase?: string | null) => {
+    const p = String(phrase ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (p.length >= 10) {
+      clean = clean.toLowerCase().includes(p.toLowerCase())
+        ? clean.replace(new RegExp(p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "ig"), " ")
+        : clean;
+    }
+  };
+  stripPhrase(sourceTitle);
+  stripPhrase(leadTitle);
+  clean = clean
+    .replace(/[\s·—–|:-]+/g, " ")
+    .trim();
+  const words = clean.split(/\s+/).filter((w) => /[a-z0-9]/i.test(w));
+  return clean.length >= 120 && words.length >= 20;
+}
+
+async function researchLead(
+  lead: Lead,
+  cfg: NewsroomConfig,
+  partialOut?: {
+    evidence: Array<{
+      title: string;
+      url: string;
+      domain: string;
+      tier: number;
+      excerpt: string;
+      credible?: boolean;
+    }>;
+  },
+) {
+  const researchStarted = Date.now();
   const sources = await loadSources();
   const extraSnippets = new Map<string, string>();
-  const query = `${lead.title} ${lead.topic}`.slice(0, 220);
-  // Bounded opening sweep: whichever provider is slow, the desk moves on with
-  // what it has rather than spending the whole window waiting.
-  const bounded = <T>(p: Promise<T[]>, ms = 12_000): Promise<T[]> =>
-    Promise.race([
-      p.catch(() => [] as T[]),
-      new Promise<T[]>((resolve) => setTimeout(() => resolve([]), ms)),
-    ]);
-  // Registry-first sweep: ask the newsroom's own approved sources (official
-  // institutions and top-tier outlets relevant to this topic) alongside the
-  // general search, and let their results lead the candidate list.
-  const registrySources = pickRegistrySources(lead, sources);
-  const registryQuery = registrySources.length
-    ? `${lead.title.slice(0, 120)} (${registrySources.map((s) => `site:${s.domain}`).join(" OR ")})`
-    : "";
-  const [search, more, registryHits] = await Promise.all([
-    bounded(webSearch(query, 10)),
-    bounded(
-      googleNews({
-        query: lead.title.slice(0, 180),
-        region: lead.region ?? "WORLD",
-        withinHours: 72,
-      }),
-    ),
-    registryQuery
-      ? bounded(
-          googleNews({
-            query: registryQuery.slice(0, 400),
-            region: lead.region ?? "WORLD",
-            withinHours: 168,
-          }),
-          10_000,
-        )
-      : Promise.resolve([]),
-  ]);
+  const setBestSnippet = (domain: string | null | undefined, text: string | null | undefined) => {
+    const key = String(domain ?? "")
+      .replace(/^www\./, "")
+      .toLowerCase()
+      .trim();
+    const clean = String(text ?? "").trim();
+    if (!key || !clean) return;
+    const prev = extraSnippets.get(key) ?? "";
+    if (!prev || clean.length > prev.length) extraSnippets.set(key, clean);
+  };
 
   // Signals are stored as JSON and are not always an array (older leads hold an
   // object). Normalise before spreading, or the whole write stage crashes.
@@ -459,18 +502,134 @@ async function researchLead(lead: Lead, cfg: NewsroomConfig) {
     snippet?: string;
   }>;
 
+  const cleanTopic = String(lead.topic ?? "").replace(/-/g, " ").trim();
+  const query = `${lead.title} ${cleanTopic}`.trim().slice(0, 220);
+  const leadKeywords = tokenise(lead.title).slice(0, 7).join(" ");
+  const filed = [...manualSubmittedSources(lead), ...feedSubmittedSources(lead)];
+  const hintDomains = Array.from(
+    new Set(
+      [
+        lead.domain ? String(lead.domain).replace(/^www\./, "").toLowerCase().trim() : "",
+        lead.url ? domainOf(lead.url) : "",
+        ...leadSignals.flatMap((s) => {
+          const urlDom = s?.url ? domainOf(String(s.url)) : "";
+          const outDom = outletFor(
+            { url: String(s?.url ?? ""), source: String(s?.source ?? "") },
+            sources,
+          )?.domain;
+          return [urlDom, outDom ?? ""];
+        }),
+        ...filed.map((m) => domainOf(m.url)),
+      ].filter((d): d is string => Boolean(d) && !isAggregatorUrl(`https://${d}`)),
+    ),
+  ).slice(0, 4);
+
+  // Bounded opening sweep: whichever provider is slow, the desk moves on with
+  // what it has rather than spending the whole window waiting.
+  const bounded = <T>(p: Promise<T[]>, ms = 9_000): Promise<T[]> =>
+    Promise.race([
+      p.catch(() => [] as T[]),
+      new Promise<T[]>((resolve) => setTimeout(() => resolve([]), ms)),
+    ]);
+  // Registry-first sweep: ask the newsroom's own approved sources (official
+  // institutions and top-tier outlets relevant to this topic) alongside the
+  // general search, and let their results lead the candidate list.
+  const registrySources = pickRegistrySources(lead, sources);
+  const registryDomains = registrySources
+    .map((s) => s.domain)
+    .filter((d) => !hintDomains.includes(d))
+    .slice(0, 5);
+  const baseTitle = leadKeywords || lead.title.slice(0, 100);
+  const hintQuery = hintDomains.length
+    ? `${baseTitle} (${hintDomains.map((d) => `site:${d}`).join(" OR ")})`.slice(0, 320)
+    : "";
+  const registryWebQuery = registryDomains.length
+    ? `${baseTitle} (${registryDomains.map((d) => `site:${d}`).join(" OR ")})`.slice(0, 320)
+    : "";
+  const registryQuery = registrySources.length
+    ? `${lead.title.slice(0, 120)} (${registrySources.map((s) => `site:${s.domain}`).join(" OR ")})`
+    : "";
+
+  const [search, hintHits, registryWebHits, more, registryHits] = await Promise.all([
+    bounded(webSearch(query, 10), 9_000),
+    hintQuery ? bounded(webSearch(hintQuery, 10), 8_500) : Promise.resolve([]),
+    registryWebQuery ? bounded(webSearch(registryWebQuery, 10), 8_500) : Promise.resolve([]),
+    bounded(
+      googleNews({
+        query: lead.title.slice(0, 180),
+        region: lead.region ?? "WORLD",
+        withinHours: 72,
+      }),
+      8_500,
+    ),
+    registryQuery
+      ? bounded(
+          googleNews({
+            query: registryQuery.slice(0, 400),
+            region: lead.region ?? "WORLD",
+            withinHours: 168,
+          }),
+          8_500,
+        )
+      : Promise.resolve([]),
+  ]);
+
+  const gnMatchedDomains = new Set<string>();
+  for (const m of [...registryHits, ...more]) {
+    const o = outletFor(m, sources);
+    if (o && !isAggregatorUrl(`https://${o.domain}`)) gnMatchedDomains.add(o.domain);
+  }
+
+  // Decode Google News wrapper links (lead.url, signals, Google News RSS hits)
+  // into direct publisher article URLs so scraping can read the real story.
+  const rawGnewsUrls = [
+    ...(lead.url && isGoogleNewsLink(lead.url) ? [lead.url] : []),
+    ...leadSignals
+      .map((s) => (typeof s?.url === "string" ? s.url : ""))
+      .filter((u) => Boolean(u) && isGoogleNewsLink(u)),
+    ...registryHits.map((m) => m.url).filter((u) => isGoogleNewsLink(u)),
+    ...more.map((m) => m.url).filter((u) => isGoogleNewsLink(u)),
+  ].slice(0, 10);
+  const resolvedGnews = rawGnewsUrls.length
+    ? await resolveGoogleNewsUrls(rawGnewsUrls, {
+        concurrency: 5,
+        timeoutMs: 3_500,
+        deadline: Date.now() + 4_200,
+      }).catch(() => new Map<string, string | null>())
+    : new Map<string, string | null>();
+  const unwrapUrl = (u: string | null | undefined): string => {
+    const raw = String(u ?? "").trim();
+    if (!raw) return "";
+    return resolvedGnews.get(raw) ?? raw;
+  };
+  const resolvedLeadUrl = unwrapUrl(lead.url);
+
   const candidates = [
+    ...(resolvedLeadUrl &&
+    /^https?:\/\//i.test(resolvedLeadUrl) &&
+    !isAggregatorUrl(resolvedLeadUrl) &&
+    !isBareHomepageUrl(resolvedLeadUrl)
+      ? [
+          {
+            title: lead.title,
+            url: resolvedLeadUrl,
+            source: lead.domain ?? domainOf(resolvedLeadUrl),
+          },
+        ]
+      : []),
     ...leadSignals
       .filter((s) => s && typeof s.url === "string" && /^https?:\/\//i.test(s.url))
       .map((s) => ({
         title: String(s.title ?? ""),
-        url: String(s.url),
+        url: unwrapUrl(String(s.url)),
         source: String(s.source ?? ""),
       })),
-    // Approved-registry results come before the general web sweep.
-    ...registryHits.map((m) => ({ title: m.title, url: m.url, source: m.source })),
+    // Hint-scoped and approved-registry web results resolve direct publisher URLs.
+    ...hintHits.map((s) => ({ title: s.title, url: s.url, source: s.domain })),
+    ...registryWebHits.map((s) => ({ title: s.title, url: s.url, source: s.domain })),
+    ...registryHits.map((m) => ({ title: m.title, url: unwrapUrl(m.url), source: m.source })),
     ...search.map((s) => ({ title: s.title, url: s.url, source: s.domain })),
-    ...more.map((m) => ({ title: m.title, url: m.url, source: m.source })),
+    ...more.map((m) => ({ title: m.title, url: unwrapUrl(m.url), source: m.source })),
   ];
 
   const seen = new Set<string>();
@@ -493,6 +652,7 @@ async function researchLead(lead: Lead, cfg: NewsroomConfig) {
     const domain = domainOf(m.url) || "source";
     if (seen.has(domain)) continue;
     seen.add(domain);
+    setBestSnippet(domain, m.snippet);
     const outlet = outletFor({ url: m.url, source: domain }, sources);
     approved.push({
       title: m.title || domain,
@@ -508,13 +668,13 @@ async function researchLead(lead: Lead, cfg: NewsroomConfig) {
   for (const c of candidates) {
     const outlet = outletFor(c, sources);
     if (!outlet || seen.has(outlet.domain)) continue;
-    // Never keep an aggregator link — the writer and fact-checker must read the
-    // publisher's own page.
-    const url = isAggregatorUrl(c.url) ? `https://${outlet.domain}` : c.url;
+    // Never fabricate a bare homepage link for an aggregator redirect — the
+    // writer and fact-checker must read the publisher's actual article page.
+    if (isAggregatorUrl(c.url) || isBareHomepageUrl(c.url)) continue;
     seen.add(outlet.domain);
     approved.push({
       title: c.title,
-      url,
+      url: c.url,
       domain: outlet.domain,
       tier: outlet.tier,
       excerpt: "",
@@ -528,20 +688,23 @@ async function researchLead(lead: Lead, cfg: NewsroomConfig) {
   // a context/explainer treatment always has something real to stand on. Two
   // successive sweeps: the topic in its region, then the strongest entities in
   // the headline with no time window at all.
-  if (approved.length < Math.max(3, cfg.require_min_independent_sources)) {
+  if (
+    approved.length < Math.max(3, cfg.require_min_independent_sources) &&
+    Date.now() - researchStarted < 14_000
+  ) {
     const entities = tokenise(lead.title).slice(0, 5).join(" ");
     // The widening sweep is a bonus, not a requirement: it is capped so a slow
     // search provider can never consume the research window on its own.
     const sweep = <T>(p: Promise<T[]>): Promise<T[]> =>
       Promise.race([
         p.catch(() => [] as T[]),
-        new Promise<T[]>((resolve) => setTimeout(() => resolve([]), 10_000)),
+        new Promise<T[]>((resolve) => setTimeout(() => resolve([]), 7_000)),
       ]);
     const broader = await Promise.all([
-      sweep(webSearch(`${lead.topic} ${lead.region ?? ""} explainer background`.trim(), 10)),
+      sweep(webSearch(`${cleanTopic} ${lead.region ?? ""} explainer background`.trim(), 10)),
       sweep(
         googleNews({
-          query: lead.topic.slice(0, 180),
+          query: cleanTopic.slice(0, 180) || lead.topic.slice(0, 180),
           region: lead.region ?? "WORLD",
           withinHours: 240,
         }),
@@ -552,6 +715,19 @@ async function researchLead(lead: Lead, cfg: NewsroomConfig) {
         : Promise.resolve([]),
     ]);
 
+    const broaderGn = [...broader[1], ...broader[3]]
+      .map((m) => m.url)
+      .filter((u) => isGoogleNewsLink(u))
+      .slice(0, 6);
+    const broaderResolved = broaderGn.length
+      ? await resolveGoogleNewsUrls(broaderGn, {
+          concurrency: 4,
+          timeoutMs: 3_000,
+          deadline: Date.now() + 3_500,
+        }).catch(() => new Map<string, string | null>())
+      : new Map<string, string | null>();
+    const unwrapBroader = (u: string) => broaderResolved.get(u) ?? u;
+
     for (const c of [
       ...broader[0].map((s) => ({
         title: s.title,
@@ -561,7 +737,7 @@ async function researchLead(lead: Lead, cfg: NewsroomConfig) {
       })),
       ...broader[1].map((m) => ({
         title: m.title,
-        url: m.url,
+        url: unwrapBroader(m.url),
         source: m.source,
         snippet: m.snippet,
       })),
@@ -573,18 +749,19 @@ async function researchLead(lead: Lead, cfg: NewsroomConfig) {
       })),
       ...broader[3].map((m) => ({
         title: m.title,
-        url: m.url,
+        url: unwrapBroader(m.url),
         source: m.source,
         snippet: m.snippet,
       })),
     ]) {
       const outlet = outletFor(c, sources);
       if (!outlet || seen.has(outlet.domain)) continue;
+      if (isAggregatorUrl(c.url) || isBareHomepageUrl(c.url)) continue;
       seen.add(outlet.domain);
-      if (c.snippet) extraSnippets.set(outlet.domain, String(c.snippet));
+      setBestSnippet(outlet.domain, c.snippet);
       approved.push({
         title: c.title,
-        url: isAggregatorUrl(c.url) ? `https://${outlet.domain}` : c.url,
+        url: c.url,
         domain: outlet.domain,
         tier: outlet.tier,
         excerpt: "",
@@ -595,23 +772,22 @@ async function researchLead(lead: Lead, cfg: NewsroomConfig) {
   }
 
   // Pull real page text for the strongest sources, and confirm the links work.
-  const snippetByDomain = new Map<string, string>(extraSnippets);
-  for (const m of registryHits) {
+  for (const m of [...registryHits, ...more]) {
     const o = outletFor(m, sources);
-    if (o && m.snippet && !snippetByDomain.has(o.domain)) snippetByDomain.set(o.domain, m.snippet);
+    if (o && m.snippet) setBestSnippet(o.domain, m.snippet);
   }
-  for (const s of search) if (s.snippet) snippetByDomain.set(s.domain, s.snippet);
-  for (const m of more) {
-    const o = outletFor(m, sources);
-    if (o && m.snippet && !snippetByDomain.has(o.domain)) snippetByDomain.set(o.domain, m.snippet);
+  for (const s of [...hintHits, ...registryWebHits, ...search]) {
+    if (s.snippet) setBestSnippet(s.domain, s.snippet);
   }
   // Snippets that already travelled with the lead (cluster sources, intake
   // notes) are real reporting text: keep them as a fallback excerpt.
   for (const s of leadSignals) {
-    if (!s?.url || !s.snippet) continue;
-    const d = domainOf(String(s.url));
-    if (d && !snippetByDomain.has(d)) snippetByDomain.set(d, String(s.snippet));
+    if (!s?.snippet) continue;
+    const o = outletFor({ url: String(s.url ?? ""), source: String(s.source ?? "") }, sources);
+    const d = o?.domain || (s.url ? domainOf(String(s.url)) : "");
+    if (d) setBestSnippet(d, String(s.snippet));
   }
+  const snippetByDomain = extraSnippets;
 
   // Reading the sources is the slowest part of the desk, and it used to blow
   // the 35-second research window routinely, sending healthy leads back to the
@@ -621,7 +797,7 @@ async function researchLead(lead: Lead, cfg: NewsroomConfig) {
   //      page that returns its own article text is, by definition, live.
   //   2. A hard per-source cap, so one slow publisher can never hold up the
   //      whole desk; that source falls back to its search summary.
-  const PER_SOURCE_MS = 9_000;
+  const PER_SOURCE_MS = 10_000;
   const capped = <T>(p: Promise<T>, fallback: T): Promise<T> =>
     Promise.race([
       p.catch(() => fallback),
@@ -630,42 +806,63 @@ async function researchLead(lead: Lead, cfg: NewsroomConfig) {
 
   await Promise.all(
     approved.slice(0, MAX_EVIDENCE).map(async (a) => {
-      const text = await capped(scrapePage(a.url, 5000), null);
-      const scraped = (text ?? "").slice(0, 5000);
-      // Only pay for a liveness check when nothing came back.
-      const live = scraped.length > 0 ? true : await capped(urlIsLive(a.url), false);
-
-      // Fall back to the feed/search summary so the writer and fact-checker
-      // always have quotable material even when a publisher blocks scraping.
-      a.excerpt =
-        scraped || [a.title, snippetByDomain.get(a.domain) ?? ""].filter(Boolean).join(" — ");
-      if (!live && !a.excerpt.trim()) a.tier = 9; // mark dead and unusable
+      const skipScrape = isAggregatorUrl(a.url) || isBareHomepageUrl(a.url);
+      const text = skipScrape ? null : await capped(scrapePage(a.url, 5000), null);
+      const scraped = (text ?? "").trim().slice(0, 5000);
+      const snippet = (snippetByDomain.get(a.domain) ?? "").trim();
+      // Never stuff the bare headline into `excerpt`: a title alone is not
+      // readable reporting text and causes the writer to emit meta-fillers.
+      a.excerpt = scraped || snippet;
+      if (!hasSubstantiveSourceExcerpt(a.excerpt, a.title, lead.title)) {
+        a.tier = 9; // headline-only or unreadable stub
+      } else if (partialOut) {
+        partialOut.evidence.push({ ...a });
+      }
     }),
   );
 
   let usable = approved.filter((a) => a.tier !== 9);
 
-  // A blocked, moved or homepage-only filing link must not end the research
-  // cycle. When the normal sweep leaves no readable source, search specifically
-  // for the filed report and recover its exact article URL. Keep this narrow:
-  // the result must be from an enabled outlet and substantially match the filed
-  // headline, otherwise an unrelated article could be mistaken for evidence.
-  if (usable.length === 0) {
-    const filed = [...feedSubmittedSources(lead), ...manualSubmittedSources(lead)];
+  // When the initial sweep left no source with substantive readable text (for
+  // example because every lead URL was a Google News feed redirect or blocked
+  // scraping), search specifically for the exact article on an enabled outlet.
+  if (usable.length === 0 && Date.now() - researchStarted < 25_000) {
     const sourceHint = filed.map((item) => item.source || domainOf(item.url)).find(Boolean);
     const exactQuery = [`"${lead.title.slice(0, 170)}"`, sourceHint].filter(Boolean).join(" ");
-    const exactResults = await bounded(webSearch(exactQuery, 10), 6_000);
+    const recoveryDomains = Array.from(new Set([...hintDomains, ...gnMatchedDomains])).slice(0, 5);
+    const scopedKeywordQuery =
+      recoveryDomains.length && leadKeywords
+        ? `${leadKeywords} (${recoveryDomains.map((d) => `site:${d}`).join(" OR ")})`.slice(0, 320)
+        : "";
+    const [exactResults, scopedResults, keywordResults] = await Promise.all([
+      bounded(webSearch(exactQuery, 10), 6_000),
+      scopedKeywordQuery ? bounded(webSearch(scopedKeywordQuery, 10), 6_000) : Promise.resolve([]),
+      leadKeywords ? bounded(webSearch(leadKeywords, 10), 6_000) : Promise.resolve([]),
+    ]);
+    const usableDomains = new Set(usable.map((u) => u.domain));
     const leadTokens = new Set(tokenise(lead.title));
-    const matching = exactResults
+    const seenUrls = new Set<string>();
+    const combinedResults = [...scopedResults, ...exactResults, ...keywordResults].filter((r) => {
+      if (!r.url || seenUrls.has(r.url)) return false;
+      seenUrls.add(r.url);
+      return true;
+    });
+    const matching = combinedResults
       .map((result) => ({ result, outlet: outletFor(result, sources) }))
       .filter(({ result, outlet }) => {
-        if (!outlet || seen.has(outlet.domain) || isAggregatorUrl(result.url)) return false;
+        if (
+          !outlet ||
+          usableDomains.has(outlet.domain) ||
+          isAggregatorUrl(result.url) ||
+          isBareHomepageUrl(result.url)
+        )
+          return false;
         const overlap = tokenise(result.title).filter((word) => leadTokens.has(word)).length;
         return (
-          similarity(lead.title, result.title) >= 0.4 || overlap >= Math.min(3, leadTokens.size)
+          similarity(lead.title, result.title) >= 0.35 || overlap >= Math.min(3, leadTokens.size)
         );
       })
-      .slice(0, 3);
+      .slice(0, 4);
 
     const recovered = await Promise.all(
       matching.map(async ({ result, outlet }) => {
@@ -675,7 +872,7 @@ async function researchLead(lead: Lead, cfg: NewsroomConfig) {
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 6_000)),
         ]);
         const excerpt = (text ?? result.snippet ?? "").trim().slice(0, 5000);
-        if (!excerpt) return null;
+        if (!hasSubstantiveSourceExcerpt(excerpt, result.title, lead.title)) return null;
         return {
           title: result.title,
           url: result.url,
@@ -688,9 +885,19 @@ async function researchLead(lead: Lead, cfg: NewsroomConfig) {
     );
 
     for (const source of recovered) {
-      if (!source || seen.has(source.domain)) continue;
-      seen.add(source.domain);
-      approved.push(source);
+      if (!source || usableDomains.has(source.domain)) continue;
+      usableDomains.add(source.domain);
+      const existingStub = approved.find((a) => a.domain === source.domain && a.tier === 9);
+      if (existingStub) {
+        existingStub.title = source.title;
+        existingStub.url = source.url;
+        existingStub.tier = source.tier;
+        existingStub.excerpt = source.excerpt;
+        existingStub.credible = true;
+      } else {
+        seen.add(source.domain);
+        approved.push(source);
+      }
     }
     usable = approved.filter((source) => source.tier !== 9);
   }
@@ -699,21 +906,24 @@ async function researchLead(lead: Lead, cfg: NewsroomConfig) {
   // never counts towards independent corroboration — consequential claims must
   // still be cross-checked against approved outlets.
   const socialEvidence = socialPostEvidence(lead);
+  const socialSubstantive = Boolean(
+    socialEvidence && hasSubstantiveSourceExcerpt(socialEvidence.excerpt, lead.title, lead.title),
+  );
   const thin = usable.length > 0 && usable.length < cfg.require_min_independent_sources;
   const evidence = socialEvidence ? [socialEvidence, ...usable] : usable;
   return {
     evidence,
-    // A lead with at least one live, approved source is workable — it just has to
-    // run as a clearly-labelled context/explainer piece instead of hard news.
-    ok: usable.length > 0 || Boolean(socialEvidence),
+    // Require at least one source with substantive readable reporting text
+    // beyond the headline — never write an article from a bare title or redirect.
+    ok: usable.length > 0 || socialSubstantive,
     thin: socialEvidence ? usable.length < cfg.require_min_independent_sources : thin,
     reason: usable.length
       ? thin
         ? `Thin sourcing (${usable.length} independent source${usable.length === 1 ? "" : "s"}) — interpretive treatment only`
         : ""
-      : socialEvidence
+      : socialSubstantive
         ? "Only the original social post is sourced — interpretive, clearly-attributed treatment only"
-        : "No reachable approved sources for this lead",
+        : "No readable article text or substantive source snippet available — headline-only leads cannot be written",
   };
 }
 
@@ -1278,6 +1488,7 @@ House style: ${cfg.writing_style}
 
 Hard rules:
 - Use ONLY facts in the supplied excerpts. Never invent quotes, numbers, names, dates or events. If an excerpt does not record it, leave it out.
+- NO META-ARTICLES OR EMPTY FILLER: Never write an article complaining that a source only provides a headline, lacks readable text, points to a feed-redirect link, or cannot be verified. Never pad a draft with generic lectures on journalism or primary sourcing. If the evidence is thin, report only what is genuinely supported and relevant to readers.
 - ATTRIBUTION IS LITERAL AND CONTEXTUAL: credit an outlet only with wording its own excerpt carries, and attribute each detail inside the paragraph where that information is introduced.
 - Make the source name a clickable markdown link to its exact supplied URL. Vary natural constructions such as "As reported by [Source]...", "In a report by [Source]...", "[Source] states that...", "Recent reporting by [Source] shows..." and "According to [Source]...". Use "according to" at most twice and do not repeat a source once it is established.
 - Preserve this contextual attribution and its links through summaries, rewrites, translations, updates and repackaging. Never move citations to the end.
@@ -1565,6 +1776,61 @@ export async function ensureCompliantHeadline(
     : fixed;
 }
 
+function shortenSubheadingWords(heading: string, maxWords = 4): string {
+  const words = heading.replace(/[*_`#]/g, "").trim().split(/\s+/).filter(Boolean);
+  if (words.length <= maxWords) return words.join(" ");
+  const hasQ = /\?\s*$/.test(heading);
+  const sliced = words
+    .slice(0, maxWords)
+    .join(" ")
+    .replace(/[,;:\-–]+$/g, "")
+    .trim();
+  return hasQ && !/\?$/.test(sliced) ? `${sliced}?` : sliced;
+}
+
+function sanitiseHighlightsForStandards(standfirst: string): string {
+  const lines = String(standfirst ?? "")
+    .split(/\n+/)
+    .map((l) =>
+      l
+        .replace(/\[([^\]]+)\]\(https?:\/\/[^)\s]+\)/gi, "$1")
+        .replace(
+          /\s*(?:,\s*)?(?:according\s+to|reported\s+by|as\s+reported\s+by|citing|via|data\s+from|figures\s+from)\s+[^.!?\n]+/gi,
+          "",
+        )
+        .trim(),
+    )
+    .filter(Boolean)
+    .slice(0, 3);
+  return lines.join("\n");
+}
+
+function stripIntroSourceAttribution(bodyMd: string): string {
+  const blocks = String(bodyMd ?? "").split(/\n{2,}/);
+  const firstProseIdx = blocks.findIndex(
+    (b) => b.trim() && !/^(?:#{1,6}\s|>|\||!\[|\[\[)/.test(b.trim()),
+  );
+  if (firstProseIdx < 0) return bodyMd;
+  let first = blocks[firstProseIdx]!;
+  // Keep paragraph 1 focused on the news event; move attribution from paragraph 2 onward.
+  if (introCitesSource(bodyMd)) {
+    first = first
+      .replace(/\[([^\]]+)\]\(https?:\/\/[^)\s]+\)/gi, "$1")
+      .replace(
+        /^(?:according\s+to|in\s+a\s+(?:report|statement|filing|release|briefing|note)\s+(?:by|from)|as\s+reported\s+by|citing|data\s+from|figures\s+from)\s+[^,]+,\s*/i,
+        "",
+      )
+      .replace(
+        /,\s*(?:according\s+to|as\s+reported\s+by|citing|data\s+from|figures\s+from)\s+[^.!?]+/gi,
+        "",
+      )
+      .replace(/^[a-z]/, (c) => c.toUpperCase())
+      .trim();
+    blocks[firstProseIdx] = first;
+  }
+  return blocks.join("\n\n").trim();
+}
+
 async function enforceHouseStyleOnDraft<
   T extends { headline: string; standfirst: string; body_md: string },
 >(draft: T, contentType?: string | null): Promise<T> {
@@ -1574,8 +1840,39 @@ async function enforceHouseStyleOnDraft<
 
   cleaned = {
     ...cleaned,
+    standfirst: sanitiseHighlightsForStandards(cleaned.standfirst),
     body_md: await rewriteTemplateSubheadings(cleaned.headline, cleaned.body_md),
   };
+
+  // Ensure every subheading obeys the hard 4-word editorial limit.
+  if (oversizedSubheadings(cleaned.body_md, 4).length > 0) {
+    cleaned = {
+      ...cleaned,
+      body_md: String(cleaned.body_md)
+        .split("\n")
+        .map((line) => {
+          const m = /^(\s{0,3}#{2,4}\s+)(.+)$/.exec(line);
+          if (!m) return line;
+          return `${m[1]}${shortenSubheadingWords(m[2], 4)}`;
+        })
+        .join("\n"),
+    };
+  }
+
+  // Strip source attribution from highlights & paragraph 1 so editorial standards pass.
+  if (highlightsCiteSource(cleaned.standfirst)) {
+    cleaned = {
+      ...cleaned,
+      standfirst: sanitiseHighlightsForStandards(cleaned.standfirst),
+    };
+  }
+  if (introCitesSource(cleaned.body_md)) {
+    cleaned = {
+      ...cleaned,
+      body_md: stripIntroSourceAttribution(cleaned.body_md),
+    };
+  }
+
   if (!opensWithBannedDevice(cleaned.body_md)) return cleaned;
 
   const paras = String(cleaned.body_md).split(/\n{2,}/);
@@ -2661,7 +2958,11 @@ async function publishedTodayCount() {
 
 // ── Lead processing (research → publish) ───────────────────────────────────
 
-export async function processLead(lead: Lead, cfg: NewsroomConfig) {
+export async function processLead(
+  lead: Lead,
+  cfg: NewsroomConfig,
+  opts?: { deferBetweenStages?: boolean },
+) {
   const processStart = Date.now();
   // Never convert prompts, instructions, guidelines or internal newsroom copy
   // into articles just to fill the queue. Reject and flag for editorial review.
@@ -2707,16 +3008,30 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
   const hasVerifiedCheckpoint = Boolean(
     savedArticle && savedPayload?.factcheck && savedPayload?.stage === "verified",
   );
+  const hasPreparedCheckpoint = Boolean(
+    !hasDraftCheckpoint &&
+      !hasVerifiedCheckpoint &&
+      savedPayload?.stage === "prepared" &&
+      savedEvidence.some((e: any) =>
+        hasSubstantiveSourceExcerpt(e?.excerpt, e?.title, lead.title),
+      ),
+  );
 
   const wasAlreadyWriting =
-    lead.status === "writing" || lead.status === "written" || hasDraftCheckpoint || hasVerifiedCheckpoint;
+    lead.status === "writing" ||
+    lead.status === "written" ||
+    hasPreparedCheckpoint ||
+    hasDraftCheckpoint ||
+    hasVerifiedCheckpoint;
   const preVerifiedEvidence =
     savedEvidence.length > 0
       ? savedEvidence
       : wasAlreadyWriting
         ? extractVerifiedEvidence(lead)
         : [];
-  const hasPreVerifiedEvidence = preVerifiedEvidence.length > 0;
+  const hasPreVerifiedEvidence = preVerifiedEvidence.some((e: any) =>
+    hasSubstantiveSourceExcerpt(e?.excerpt, e?.title, lead.title),
+  );
 
   const nextAttempt = (Number.isFinite(Number(lead.attempts)) ? Number(lead.attempts) : 0) + 1;
   lead.attempts = nextAttempt;
@@ -2788,7 +3103,17 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
   const isEvergreen = String((lead as { origin?: string }).origin ?? "") === "evergreen";
   const researchTimeoutMs = isEvergreen
     ? 90_000
-    : Math.max(8_000, Math.min(22_000, RESEARCH_TIMEOUT_MS, leadSlaMs(cfg) * 0.4));
+    : Math.max(12_000, Math.min(34_000, RESEARCH_TIMEOUT_MS, leadSlaMs(cfg) * 0.45));
+  const partialResearch = {
+    evidence: [] as Array<{
+      title: string;
+      url: string;
+      domain: string;
+      tier: number;
+      excerpt: string;
+      credible?: boolean;
+    }>,
+  };
   const research = hasPreVerifiedEvidence
     ? {
         ok: true as const,
@@ -2869,7 +3194,8 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
             reason: "",
             evidence: await Promise.all(
               fastSources.slice(0, 8).map(async (s) => {
-                const scraped = await scrapePage(s.url, 6000).catch(() => null);
+                const skipScrape = isAggregatorUrl(s.url) || isBareHomepageUrl(s.url);
+                const scraped = skipScrape ? null : await scrapePage(s.url, 6000).catch(() => null);
                 return {
                   title: s.title || s.publisher || s.domain,
                   url: s.url,
@@ -2884,16 +3210,26 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
             ),
           }
         : await Promise.race([
-            researchLead(lead, cfg),
+            researchLead(lead, cfg, partialResearch),
             new Promise<Awaited<ReturnType<typeof researchLead>>>((resolve) => {
               setTimeout(
                 () =>
-                  resolve({
-                    evidence: [],
-                    ok: false,
-                    thin: false,
-                    reason: `Research exceeded its ${Math.round(researchTimeoutMs / 1000)}-second limit`,
-                  }),
+                  resolve(
+                    partialResearch.evidence.length > 0
+                      ? {
+                          evidence: partialResearch.evidence,
+                          ok: true,
+                          thin:
+                            partialResearch.evidence.length < cfg.require_min_independent_sources,
+                          reason: "",
+                        }
+                      : {
+                          evidence: [],
+                          ok: false,
+                          thin: false,
+                          reason: `Research exceeded its ${Math.round(researchTimeoutMs / 1000)}-second limit`,
+                        },
+                  ),
 
                 researchTimeoutMs,
               );
@@ -2978,6 +3314,51 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
       },
       research.ok ? "info" : "warn",
     );
+
+  // Hard substance gate for fast-track and feed-direct shortcuts: a Google News
+  // redirect or headline+timestamp stub must never go straight to writing.
+  if (
+    !hasPreVerifiedEvidence &&
+    !isManual &&
+    (isFastTrack || isFeedDirect) &&
+    research.ok &&
+    !research.evidence.some((e) => hasSubstantiveSourceExcerpt(e.excerpt, e.title, lead.title))
+  ) {
+    await logEvent(
+      lead.id,
+      "research",
+      "Retrieved sources lacked readable text beyond the headline — running full source recovery before writing",
+      { sources: research.evidence.map((e) => e.url) },
+      "warn",
+    );
+    const recovered = await Promise.race([
+      researchLead(lead, cfg),
+      new Promise<Awaited<ReturnType<typeof researchLead>>>((resolve) =>
+        setTimeout(
+          () =>
+            resolve({
+              evidence: [],
+              ok: false,
+              thin: false,
+              reason:
+                "No readable article text or substantive source snippet available — headline-only leads cannot be written",
+            }),
+          researchTimeoutMs,
+        ),
+      ),
+    ]);
+    if (recovered.ok && recovered.evidence.length > 0) {
+      research.evidence = recovered.evidence;
+      (research as { ok: boolean }).ok = true;
+      (research as { thin: boolean }).thin = recovered.thin;
+      (research as { reason: string }).reason = recovered.reason;
+    } else {
+      (research as { ok: boolean }).ok = false;
+      (research as { reason: string }).reason =
+        recovered.reason ||
+        "No readable article text or substantive source snippet available — headline-only leads cannot be written";
+    }
+  }
 
   // Evergreen rescue: a slow research desk must not kill a commission. Read the
   // news peg the engine attached and carry on with that as the evidence seed.
@@ -3169,7 +3550,7 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
   // written, so no draft inherits a stale office from an older report.
   let entityBrief: string | null =
     typeof savedPayload?.entityBrief === "string" ? savedPayload.entityBrief : null;
-  if (!hasDraftCheckpoint && !hasVerifiedCheckpoint) {
+  if (!hasPreparedCheckpoint && !hasDraftCheckpoint && !hasVerifiedCheckpoint) {
     try {
       const entityTimeout =
         hasPreVerifiedEvidence || isFastTrack || isFeedDirect
@@ -3203,13 +3584,31 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
     }
   }
 
-  // Verification is complete. Only now does the lead enter the writing stage,
-  // and only now does its writing countdown start.
+  // Verification is complete. Checkpoint prepared evidence so writing never
+  // has to redo research/corroboration/entity checks if the cycle ends.
+  const preparedPayload =
+    !hasDraftCheckpoint && !hasVerifiedCheckpoint
+      ? {
+          stage: "prepared",
+          evidence: research.evidence,
+          verificationBrief,
+          entityBrief,
+          prepared_at: new Date().toISOString(),
+        }
+      : null;
+  if (preparedPayload && !hasPreparedCheckpoint) {
+    lead.publish_payload = preparedPayload;
+  }
+
   if (!wasAlreadyWriting) {
     await firestoreAdmin
       .from("newsroom_leads")
       .update({
         status: "writing",
+        attempts: 0,
+        last_error: null,
+        evidence: research.evidence as never,
+        ...(preparedPayload ? { publish_payload: preparedPayload as never } : {}),
         write_deadline_at: writeVerifyDeadline(),
       } as never)
       .eq("id", lead.id);
@@ -3220,6 +3619,36 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
       { sources: research.evidence.length },
       "info",
     );
+  } else if (preparedPayload && !hasPreparedCheckpoint) {
+    await firestoreAdmin
+      .from("newsroom_leads")
+      .update({
+        attempts: 0,
+        last_error: null,
+        evidence: research.evidence as never,
+        publish_payload: preparedPayload as never,
+      } as never)
+      .eq("id", lead.id);
+  }
+
+  // Inside an autonomous tick, if preparation consumed most of the cycle window,
+  // hand off cleanly so the next tick spends the full budget strictly on drafting.
+  if (
+    opts?.deferBetweenStages &&
+    isInternalWriter(cfg) &&
+    !hasPreparedCheckpoint &&
+    !hasDraftCheckpoint &&
+    !hasVerifiedCheckpoint &&
+    Date.now() - processStart >= 16_000
+  ) {
+    await logEvent(
+      lead.id,
+      "write",
+      "Prepared and verified — handing off to next cycle for a full writing window",
+      { elapsed_ms: Date.now() - processStart, sources: research.evidence.length },
+      "info",
+    );
+    return { outcome: "prepared_for_writing" as const };
   }
 
   const corroborated = research.evidence.length >= cfg.require_min_independent_sources;
@@ -3344,7 +3773,10 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
   // sources and angle are settled, the lead is parked as an open writing task
   // and the agent (or the Manual Desk) files the finished draft. No AI
   // credit is spent on drafting in this mode.
-  if (String((cfg as { writer_mode?: string }).writer_mode ?? "agent") !== "internal") {
+  if (
+    String((cfg as { writer_mode?: string }).writer_mode ?? DEFAULT_CONFIG.writer_mode) !==
+    "internal"
+  ) {
     // Aggregator headlines are accepted when backed by a credible news source;
     // only source-less or unattributed aggregator headlines are held from WRITE.
     const { hasSubstantiveSource } = await import("./heuristics");
@@ -3451,6 +3883,37 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
           WRITE_TIMEOUT_MS,
           "Writing exceeded the per-run writing limit",
         );
+        // Reject non-journalistic drafts (prompts, guidelines, or meta-essays
+        // about missing/unreadable source text) before auditing or publishing.
+        {
+          const { checkContentAuthenticity } = await import("./content-authenticity");
+          const draftAuth = checkContentAuthenticity({
+            title: article.headline,
+            excerpt: article.standfirst,
+            body: article.body_md,
+            requireHeadline: true,
+          });
+          if (!draftAuth.ok) {
+            const authReason = `Draft rejected as non-journalistic content — flagged for editorial review. ${draftAuth.reasons[0]}`;
+            await firestoreAdmin
+              .from("newsroom_leads")
+              .update({
+                status: "needs_review",
+                needs_review: true,
+                review_reason: authReason,
+                last_error: "Non-journalistic draft rejected",
+              } as never)
+              .eq("id", lead.id);
+            await logEvent(
+              lead.id,
+              "review",
+              authReason,
+              { flags: draftAuth.flags, headline: article.headline },
+              "warn",
+            );
+            return { outcome: "needs_review" as const };
+          }
+        }
         // Checkpoint draft immediately so a timeout in fact-check/consistency
         // never throws away the completed article on the next tick.
         const draftedPayload = {
@@ -3464,7 +3927,12 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
         lead.publish_payload = draftedPayload;
         await firestoreAdmin
           .from("newsroom_leads")
-          .update({ publish_payload: draftedPayload as never } as never)
+          .update({
+            attempts: 0,
+            last_error: null,
+            write_deadline_at: writeVerifyDeadline(),
+            publish_payload: draftedPayload as never,
+          } as never)
           .eq("id", lead.id);
         await logEvent(
           lead.id,
@@ -3472,6 +3940,16 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
           `Draft written (${article.body_md.split(/\s+/).length} words)`,
           { headline: article.headline },
         );
+        if (opts?.deferBetweenStages && Date.now() - processStart >= 30_000) {
+          await logEvent(
+            lead.id,
+            "fact_check",
+            "Draft checkpoint saved — handing off to next cycle for verification and publication",
+            { elapsed_ms: Date.now() - processStart },
+            "info",
+          );
+          return { outcome: "drafted_awaiting_audit" as const };
+        }
       }
 
       // The facts were verified before writing began, so this is a final audit of
@@ -3650,7 +4128,11 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
     // was holding sound, well-sourced copy. Vetted sourcing therefore clears the
     // publication threshold on its own; contradictions and misattribution still
     // block, and unvetted sourcing is still scored the hard way.
+    const hasSubstantiveEvidence = research.evidence.some((e) =>
+      hasSubstantiveSourceExcerpt(e.excerpt, e.title, lead.title),
+    );
     const vettedSourcing =
+      hasSubstantiveEvidence &&
       research.evidence.length > 0 &&
       research.evidence.every((e) => (e as { credible?: boolean }).credible !== false);
     const cleanCheck = (fc.contradictions ?? []).length === 0 && attributionIssues.length === 0;
@@ -3734,8 +4216,29 @@ export async function processLead(lead: Lead, cfg: NewsroomConfig) {
     lead.publish_payload = verifiedPayload;
     await firestoreAdmin
       .from("newsroom_leads")
-      .update({ publish_payload: verifiedPayload as never } as never)
+      .update({
+        attempts: 0,
+        last_error: null,
+        publish_payload: verifiedPayload as never,
+      } as never)
       .eq("id", lead.id);
+    if (opts?.deferBetweenStages && !blocked && Date.now() - processStart >= 34_000) {
+      await firestoreAdmin
+        .from("newsroom_leads")
+        .update({
+          status: forwardStatus(lead.status, "scored"),
+          write_deadline_at: writeVerifyDeadline(),
+        } as never)
+        .eq("id", lead.id);
+      await logEvent(
+        lead.id,
+        "publish",
+        "Verified checkpoint saved — handing off to next cycle for publication",
+        { elapsed_ms: Date.now() - processStart, confidence: total },
+        "info",
+      );
+      return { outcome: "verified_awaiting_publish" as const };
+    }
   }
 
   // Last-resort salvage: no lead is wasted. If the final treatment is clean on
@@ -4781,23 +5284,61 @@ async function recentCycleHealth(): Promise<{ timeouts: number }> {
 /**
  * Any lead that has burned all its attempts is escalated to the review queue
  * with its error visible, instead of sitting unrunnable in a stage bucket.
+ * Leads that already hold a completed drafted/verified article are rescued back
+ * to "scored" with a fresh retry budget rather than being killed.
  */
 async function flagExhaustedLeads(): Promise<number> {
-  const { data } = await firestoreAdmin
+  const { data: candidates } = await firestoreAdmin
     .from("newsroom_leads")
-    .update({
-      status: "failed",
-      needs_review: true,
-      review_reason: "Pipeline exhausted all retries — needs an editor",
-    } as never)
+    .select("id, status, publish_payload")
     .in("status", ["discovered", "shortlisted", "researching", "fact_checking", "scored", "failed"])
     .eq("needs_review", false)
     .gte("attempts", 3)
-    .select("id");
-  for (const row of (data ?? []) as Array<{ id: string }>) {
+    .limit(100);
+  const rows = (candidates ?? []) as Array<{
+    id: string;
+    status: string;
+    publish_payload?: Record<string, any> | null;
+  }>;
+  let flagged = 0;
+  for (const row of rows) {
+    const hasArticle = Boolean(
+      row.publish_payload?.article &&
+        typeof row.publish_payload.article === "object" &&
+        typeof row.publish_payload.article.body_md === "string" &&
+        row.publish_payload.article.body_md.trim().length > 0,
+    );
+    if (hasArticle) {
+      await firestoreAdmin
+        .from("newsroom_leads")
+        .update({
+          status: forwardStatus(row.status, "scored"),
+          attempts: 0,
+          needs_review: false,
+          last_error: null,
+        } as never)
+        .eq("id", row.id);
+      await logEvent(
+        row.id,
+        "recovery",
+        "Rescued completed draft from exhausted retry count",
+        {},
+        "info",
+      );
+      continue;
+    }
+    await firestoreAdmin
+      .from("newsroom_leads")
+      .update({
+        status: "failed",
+        needs_review: true,
+        review_reason: "Pipeline exhausted all retries — needs an editor",
+      } as never)
+      .eq("id", row.id);
     await logEvent(row.id, "error", "Escalated to review after exhausting retries", {}, "error");
+    flagged += 1;
   }
-  return (data ?? []).length;
+  return flagged;
 }
 
 /** How many times the engine may resurrect a parked lead by itself. */
@@ -4811,8 +5352,65 @@ const PARKED_RECOVERY_MS = 10 * 60_000;
  * MAX_AUTO_RECOVERIES times. Editor holds, recalls and genuine editorial
  * rejections are never touched, so verification stays mandatory.
  */
+/** Decide whether a parked lead represents a transient operational failure
+ *  that may be retried automatically (never overrides editorial blocks). */
+export function shouldRecoverParkedLead(
+  row: {
+    recalled_at?: string | null;
+    review_reason?: string | null;
+    last_error?: string | null;
+    updated_at?: string | null;
+    signals?: unknown;
+  },
+  nowMs = Date.now(),
+): { recover: boolean; knownSignalsCrash: boolean; nextRecovery: number } {
+  if (row.recalled_at) return { recover: false, knownSignalsCrash: false, nextRecovery: 0 };
+  const reason = (row.review_reason ?? "").toLowerCase();
+  const error = (row.last_error ?? "").toLowerCase();
+  const knownSignalsCrash = error.includes("signals") && error.includes("not iterable");
+  const isCycleWindowTimeout =
+    reason.includes("automated processing window") ||
+    reason.includes("processing window ended") ||
+    error.includes("automated processing window ended");
+  const transientFailure =
+    knownSignalsCrash ||
+    isCycleWindowTimeout ||
+    reason.includes("pipeline failed") ||
+    reason.includes("processing limit") ||
+    (Boolean(error) &&
+      (error.includes("timed out") ||
+        error.includes("exceeded") ||
+        error.includes("interrupted") ||
+        error.includes("credits exhausted")));
+  // Confidence, contradiction, authenticity and attribution failures are
+  // editorial decisions. Retrying those unchanged only loops and must never
+  // weaken mandatory verification.
+  const editorialBlock =
+    reason.includes("held by editor") ||
+    reason.includes("editorial review") ||
+    reason.includes("authenticity") ||
+    reason.includes("contradict") ||
+    reason.includes("attribution") ||
+    reason.includes("confidence") ||
+    reason.includes("publishability") ||
+    reason.includes("duplicate coverage");
+  if (!transientFailure || editorialBlock) {
+    return { recover: false, knownSignalsCrash, nextRecovery: 0 };
+  }
+  const waitMs = knownSignalsCrash ? 0 : isCycleWindowTimeout ? 2 * 60_000 : PARKED_RECOVERY_MS;
+  const updatedMs = row.updated_at ? Date.parse(row.updated_at) : 0;
+  if (waitMs > 0 && Number.isFinite(updatedMs) && nowMs - updatedMs < waitMs) {
+    return { recover: false, knownSignalsCrash, nextRecovery: 0 };
+  }
+  const used = autoRecoveryCount(row.signals);
+  if (!knownSignalsCrash && used >= MAX_AUTO_RECOVERIES) {
+    return { recover: false, knownSignalsCrash, nextRecovery: used };
+  }
+  const nextRecovery = knownSignalsCrash ? Math.min(used + 1, MAX_AUTO_RECOVERIES) : used + 1;
+  return { recover: true, knownSignalsCrash, nextRecovery };
+}
+
 export async function recoverParkedLeads(): Promise<number> {
-  const cutoff = new Date(Date.now() - PARKED_RECOVERY_MS).toISOString();
   const { data } = await firestoreAdmin
     .from("newsroom_leads")
     .select("id, signals, review_reason, last_error, recalled_at, status, updated_at")
@@ -4830,35 +5428,11 @@ export async function recoverParkedLeads(): Promise<number> {
     status: string;
   }>;
   let recovered = 0;
+  const nowMs = Date.now();
   for (const row of rows) {
-    if (row.recalled_at) continue;
-    const reason = (row.review_reason ?? "").toLowerCase();
-    const error = (row.last_error ?? "").toLowerCase();
-    const knownSignalsCrash = error.includes("signals") && error.includes("not iterable");
-    const transientFailure =
-      Boolean(error) &&
-      (reason.includes("pipeline failed") ||
-        reason.includes("processing limit") ||
-        error.includes("timed out") ||
-        error.includes("exceeded") ||
-        error.includes("interrupted") ||
-        error.includes("credits exhausted") ||
-        knownSignalsCrash);
-    // Confidence, contradiction and attribution failures are editorial
-    // decisions. Retrying those unchanged only creates an endless loop and must
-    // never weaken mandatory verification.
-    if (
-      !transientFailure ||
-      reason.includes("held by editor") ||
-      reason.includes("editorial review")
-    )
-      continue;
-    if (!knownSignalsCrash && Date.parse(row.updated_at) >= Date.parse(cutoff)) continue;
-    const used = autoRecoveryCount(row.signals);
-    // A known fixed crash gets one clean run even if the old broken recovery
-    // path had already consumed its allowance.
-    if (!knownSignalsCrash && used >= MAX_AUTO_RECOVERIES) continue;
-    const nextRecovery = knownSignalsCrash ? Math.min(used + 1, MAX_AUTO_RECOVERIES) : used + 1;
+    const decision = shouldRecoverParkedLead(row, nowMs);
+    if (!decision.recover) continue;
+    const { nextRecovery } = decision;
     await firestoreAdmin
       .from("newsroom_leads")
       .update({
@@ -5135,7 +5709,9 @@ export async function enforceWriteVerifyLimit(): Promise<Record<string, number>>
   try {
     const settings = await loadSettings();
     agentWriter =
-      String((settings.config as { writer_mode?: string }).writer_mode ?? "agent") !== "internal";
+      String(
+        (settings.config as { writer_mode?: string }).writer_mode ?? DEFAULT_CONFIG.writer_mode,
+      ) !== "internal";
   } catch {
     /* default to the agent window: it is the safer, non-destructive choice */
   }
@@ -5319,7 +5895,9 @@ export async function dropStaleNews(): Promise<number> {
   try {
     const settings = await loadSettings();
     agentWriterMode =
-      String((settings.config as { writer_mode?: string }).writer_mode ?? "agent") !== "internal";
+      String(
+        (settings.config as { writer_mode?: string }).writer_mode ?? DEFAULT_CONFIG.writer_mode,
+      ) !== "internal";
   } catch {
     /* default to exempting agent work rather than dropping healthy leads */
   }
@@ -5648,8 +6226,10 @@ let cycleInFlightUntil = 0;
 /** True only when the built-in AI writer is configured to draft and publish autonomously. */
 export function isInternalWriter(cfg: Partial<NewsroomConfig> | null | undefined): boolean {
   return (
-    String((cfg as { writer_mode?: string } | null | undefined)?.writer_mode ?? "agent") ===
-    "internal"
+    String(
+      (cfg as { writer_mode?: string } | null | undefined)?.writer_mode ??
+        DEFAULT_CONFIG.writer_mode,
+    ) === "internal"
   );
 }
 
@@ -6240,7 +6820,7 @@ export async function newsroomTick(
         runnable.map(async (lead) => {
           try {
             const res = await withStageTimeout(
-              processLead(lead, cfg),
+              processLead(lead, cfg, { deferBetweenStages: true }),
               leadWindow,
               "Automated processing window ended",
             );
@@ -6252,10 +6832,13 @@ export async function newsroomTick(
             // requeued, retried from scratch, or marked failed.
             const { data: nowRow } = await firestoreAdmin
               .from("newsroom_leads")
-              .select("status")
+              .select("status, publish_payload")
               .eq("id", lead.id)
               .maybeSingle();
             const stage = (nowRow as { status?: string } | null)?.status ?? "";
+            const latestPayload =
+              (nowRow as { publish_payload?: unknown } | null)?.publish_payload ??
+              lead.publish_payload;
             if (["publishing", "published", "monitoring"].includes(stage)) {
               await firestoreAdmin
                 .from("newsroom_leads")
@@ -6279,7 +6862,7 @@ export async function newsroomTick(
               await firestoreAdmin
                 .from("newsroom_leads")
                 .update({
-                  status: requeuePrepOrForward(lead.status),
+                  status: requeuePrepOrForward(stage || lead.status),
                   needs_review: false,
                   last_error: msg,
                 } as never)
@@ -6289,22 +6872,50 @@ export async function newsroomTick(
               return;
             }
             if (e instanceof StageBudgetError) {
+              const hasCheckpoint = Boolean(
+                latestPayload &&
+                  typeof latestPayload === "object" &&
+                  ["prepared", "drafted", "verified"].includes(
+                    String((latestPayload as Record<string, unknown>)["stage"] ?? ""),
+                  ),
+              );
+              if (hasCheckpoint) {
+                await firestoreAdmin
+                  .from("newsroom_leads")
+                  .update({
+                    status: requeuePrepOrForward(stage || lead.status),
+                    needs_review: false,
+                    attempts: 0,
+                    last_error: null,
+                  } as never)
+                  .eq("id", lead.id);
+                await logEvent(
+                  lead.id,
+                  "recovery",
+                  "Cycle window closed — resuming next cycle from saved checkpoint",
+                  {},
+                  "info",
+                );
+                deferred++;
+                outcomes.push("requeued");
+                return;
+              }
               // Never restart the same lead from research indefinitely. If its
-              // bounded automation window ends before a publishable package exists,
-              // send the current work to the review desk with a clear disposition.
+              // bounded automation window ends before a checkpoint exists, park
+              // it with last_error preserved so recoverParkedLeads can retry it.
               await firestoreAdmin
                 .from("newsroom_leads")
                 .update({
                   status: "needs_review",
                   needs_review: true,
-                  review_reason: "Automated processing window ended — editorial decision required",
-                  last_error: null,
+                  review_reason: "Automated processing window ended — retrying automatically",
+                  last_error: msg,
                 } as never)
                 .eq("id", lead.id);
               await logEvent(
                 lead.id,
                 "review",
-                "Automation window closed — moved to editorial review instead of restarting research",
+                "Automation window closed — paused for automatic retry instead of restarting research",
                 {},
                 "warn",
               );

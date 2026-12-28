@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Row = Record<string, unknown>;
-const state = vi.hoisted(() => ({ tables: {} as Record<string, Row[]> }));
+const state = vi.hoisted(() => ({
+  tables: {} as Record<string, Row[]>,
+  signedUrlOverride: null as string | null,
+  failUpdateTable: null as string | null,
+}));
 const db = vi.hoisted(() => ({
   from: (table: string) => {
     const all = () => (state.tables[table] ??= []);
@@ -13,6 +17,9 @@ const db = vi.hoisted(() => ({
       return q;
     };
     const settle = () => {
+      if (patch && state.failUpdateTable === table) {
+        return { data: null, error: { message: "write blocked" } };
+      }
       if (patch) for (const row of rows) Object.assign(row, patch);
       if (remove) state.tables[table] = all().filter((row) => !rows.includes(row));
       return { data: rows.map((row) => ({ ...row })), error: null };
@@ -60,7 +67,7 @@ const db = vi.hoisted(() => ({
   storage: {
     from: () => ({
       createSignedUrl: async (path: string) => ({
-        data: { signedUrl: `https://media.example/${path}` },
+        data: { signedUrl: state.signedUrlOverride ?? `https://media.example/${path}` },
         error: null,
       }),
       upload: async () => ({ error: null }),
@@ -122,6 +129,8 @@ const posts = () => state.tables["newsroom_social_queue"] ?? [];
 describe("Animated market charts are cleared by an editor before they are published to the social pages", () => {
   beforeEach(() => {
     state.tables = { newsroom_social_queue: [] };
+    state.signedUrlOverride = null;
+    state.failUpdateTable = null;
     vi.stubEnv("BUFFER_API_KEY", "test-key");
   });
   afterEach(() => {
@@ -291,12 +300,37 @@ describe("Animated market charts are cleared by an editor before they are publis
     expect(result.pages).toEqual([]);
     expect(sent).toHaveLength(0);
   });
+
+  it("An editor clearing a chart whose stored video returns a relative proxy path still gets cleared HTTPS posts", async () => {
+    state.signedUrlOverride = "/api/public/news-image/editor-chart-proxy";
+    const result = await clearMarketChart(made() as never);
+    expect(result.videoUrl).toBe(
+      "https://mwenendoafrica.business/api/public/news-image/editor-chart-proxy",
+    );
+    expect(posts()).toHaveLength(4);
+    for (const row of posts()) {
+      expect(row["approval_state"]).toBe("approved");
+      expect((row["card_spec"] as Row)["videoUrl"]).toBe(
+        "https://mwenendoafrica.business/api/public/news-image/editor-chart-proxy",
+      );
+    }
+  });
+
+  it("Clearing a chart reports an error when saving the cleared chart record fails", async () => {
+    state.tables["market_charts"] = [{ id: CHART, title: chart.title, status: "draft" }];
+    state.failUpdateTable = "market_charts";
+    await expect(clearMarketChart(made() as never)).rejects.toThrow(
+      "The cleared chart could not be saved.",
+    );
+  });
 });
 
 describe("A chart video links to its listicle article in the comments", () => {
   const ARTICLE = "77777777-7777-4777-8777-777777777777";
   const STORY = "https://mwenendoafrica.business/news/africas-largest-economies-ranked";
   const withListicle = (status: string) => {
+    state.failUpdateTable = null;
+    state.signedUrlOverride = null;
     state.tables = {
       newsroom_social_queue: [],
       market_charts: [{ id: CHART, title: chart.title, status: "draft", article_id: ARTICLE }],

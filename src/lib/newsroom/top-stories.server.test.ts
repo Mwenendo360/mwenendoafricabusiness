@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   fetchFeed: vi.fn(),
   googleNews: vi.fn(),
+  bingNews: vi.fn(),
   loadSourceRegistry: vi.fn(),
   from: vi.fn(),
 }));
@@ -21,6 +22,7 @@ vi.mock("./ai.server", async (importOriginal) => {
     ...actual,
     fetchFeed: mocks.fetchFeed,
     googleNews: mocks.googleNews,
+    bingNews: mocks.bingNews,
   };
 });
 
@@ -52,6 +54,7 @@ describe("discoverTopStories publish-ready gate", () => {
     vi.clearAllMocks();
     mocks.loadSourceRegistry.mockResolvedValue({ publishers: [], social: [] });
     mocks.googleNews.mockResolvedValue([]);
+    mocks.bingNews.mockResolvedValue([]);
   });
 
   it("accepts credible aggregator headlines, prefers 2+ independent credible sources first, and still rejects uncredited or short stories", async () => {

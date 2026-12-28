@@ -673,45 +673,165 @@ export function domainOf(url: string): string {
   }
 }
 
-export async function webSearch(query: string, limit = 8): Promise<WebResult[]> {
-  const key = process.env.JINA_API_KEY;
+let jinaSearchOpenUntil = 0;
+
+function unwrapFeedRedirectUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl.trim());
+    if (u.hostname.endsWith("bing.com") && u.pathname.includes("apiclick")) {
+      const target = u.searchParams.get("url");
+      if (target && /^https?:\/\//i.test(target)) return target;
+    }
+  } catch {
+    // keep rawUrl
+  }
+  return rawUrl;
+}
+
+const RSS_HEADERS: Record<string, string> = {
+  "User-Agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+  "Accept-Language": "en-US,en;q=0.9",
+  Accept: "application/rss+xml,application/xml,text/xml,*/*",
+};
+
+export async function bingNews(opts: {
+  query: string;
+  limit?: number;
+  gate?: boolean;
+}): Promise<FeedItem[]> {
+  const q = opts.query.trim().slice(0, 380);
+  if (!q) return [];
   try {
     const res = await fetchWithTimeout(
-      `https://s.jina.ai/?q=${encodeURIComponent(query.slice(0, 380))}`,
-      {
-        headers: {
-          Accept: "application/json",
-          "X-Respond-With": "no-content",
-          ...(key ? { Authorization: `Bearer ${key}` } : {}),
-        },
-      },
+      `https://www.bing.com/news/search?q=${encodeURIComponent(q)}&format=rss`,
+      { headers: RSS_HEADERS },
+      10_000,
     );
     if (!res.ok) return [];
-    const json = (await res.json()) as any;
-    const rows = Array.isArray(json?.data) ? (json.data as any[]) : [];
+    const items = parseRss(await res.text());
+    const limit = opts.limit ?? 12;
+    if (opts.gate === false) return items.slice(0, limit);
+    const gated = await filterAllowed(items, (r) => r.url);
+    return gated.kept.slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+async function bingWebSearch(query: string, limit = 8): Promise<WebResult[]> {
+  const q = query.trim().slice(0, 380);
+  if (!q) return [];
+  const siteFilters = Array.from(
+    q.matchAll(/\bsite:([a-z0-9.-]+\.[a-z]{2,})/gi),
+    (m) => m[1].replace(/^www\./, "").toLowerCase(),
+  );
+  try {
+    const res = await fetchWithTimeout(
+      `https://www.bing.com/search?q=${encodeURIComponent(q)}&format=rss`,
+      { headers: RSS_HEADERS },
+      10_000,
+    );
+    if (!res.ok) return [];
+    const items = parseRss(await res.text());
     const seen = new Set<string>();
     const out: WebResult[] = [];
-    for (const r of rows) {
-      const url: string = r?.url ?? r?.link ?? "";
-      if (!url || seen.has(url)) continue;
-      seen.add(url);
+    for (const item of items) {
+      if (!item.url || seen.has(item.url) || isAggregatorUrl(item.url)) continue;
+      const dom = domainOf(item.url);
+      if (
+        siteFilters.length &&
+        !siteFilters.some((sf) => dom === sf || dom.endsWith(`.${sf}`))
+      ) {
+        continue;
+      }
+      seen.add(item.url);
       out.push({
-        title: String(r?.title ?? "").trim(),
-        url,
-        snippet: String(r?.description ?? r?.content ?? "")
-          .trim()
-          .slice(0, 400),
-        domain: domainOf(url),
-        publishedAt: r?.date ?? r?.publishedDate ?? null,
+        title: item.title,
+        url: item.url,
+        snippet: item.snippet.slice(0, 400),
+        domain: dom,
+        publishedAt: item.publishedAt,
       });
     }
-    // Source control: disabled and unregistered publishers never reach the
-    // newsroom, not even as a search snippet.
     const gated = await filterAllowed(out, (r) => r.url);
     return gated.kept.slice(0, limit);
   } catch {
     return [];
   }
+}
+
+export async function webSearch(query: string, limit = 8): Promise<WebResult[]> {
+  const key = process.env.JINA_API_KEY;
+  if (Date.now() >= jinaSearchOpenUntil) {
+    try {
+      const res = await fetchWithTimeout(
+        `https://s.jina.ai/?q=${encodeURIComponent(query.slice(0, 380))}`,
+        {
+          headers: {
+            Accept: "application/json",
+            "X-Respond-With": "no-content",
+            ...(key ? { Authorization: `Bearer ${key}` } : {}),
+          },
+        },
+        9_000,
+      );
+      if (res.status === 401 || res.status === 402 || res.status === 403) {
+        jinaSearchOpenUntil = Date.now() + (key ? 5 * 60_000 : 15 * 60_000);
+      } else if (res.status === 429) {
+        const retrySecs = Number(res.headers.get("retry-after")) || 120;
+        jinaSearchOpenUntil = Date.now() + Math.max(retrySecs * 1000, 120_000);
+      } else if (res.ok) {
+        const json = (await res.json()) as any;
+        const rows = Array.isArray(json?.data) ? (json.data as any[]) : [];
+        const seen = new Set<string>();
+        const out: WebResult[] = [];
+        for (const r of rows) {
+          const url: string = r?.url ?? r?.link ?? "";
+          if (!url || seen.has(url)) continue;
+          seen.add(url);
+          out.push({
+            title: String(r?.title ?? "").trim(),
+            url,
+            snippet: String(r?.description ?? r?.content ?? "")
+              .trim()
+              .slice(0, 400),
+            domain: domainOf(url),
+            publishedAt: r?.date ?? r?.publishedDate ?? null,
+          });
+        }
+        // Source control: disabled and unregistered publishers never reach the
+        // newsroom, not even as a search snippet.
+        const gated = await filterAllowed(out, (r) => r.url);
+        if (gated.kept.length > 0) return gated.kept.slice(0, limit);
+      }
+    } catch {
+      // fall through to Bing News RSS
+    }
+  }
+
+  // Fallback 1: Bing News RSS returns direct publisher article URLs + 150-205 char summaries.
+  const newsHits = await bingNews({ query, limit: Math.max(limit * 2, 16), gate: false });
+  if (newsHits.length) {
+    const seen = new Set<string>();
+    const out: WebResult[] = [];
+    for (const item of newsHits) {
+      if (!item.url || seen.has(item.url) || isAggregatorUrl(item.url)) continue;
+      seen.add(item.url);
+      out.push({
+        title: item.title,
+        url: item.url,
+        snippet: item.snippet.slice(0, 400),
+        domain: domainOf(item.url),
+        publishedAt: item.publishedAt,
+      });
+    }
+    const gated = await filterAllowed(out, (r) => r.url);
+    if (gated.kept.length > 0) return gated.kept.slice(0, limit);
+  }
+
+  // Fallback 2: Bing Web RSS reaches institutional press releases and primary portals.
+  return bingWebSearch(query, limit);
 }
 
 /**
@@ -726,20 +846,18 @@ async function fetchPageText(url: string, maxChars: number): Promise<string | nu
       {
         redirect: "follow",
         headers: {
-          "User-Agent": "Mozilla/5.0 (compatible; MwenendoBot/1.0; +https://mwenendoafrica.business)",
-          Accept: "text/html,application/xhtml+xml",
+          "User-Agent":
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Accept-Language": "en-US,en;q=0.9",
         },
       },
-      12_000,
+      7_000,
     );
     if (!res.ok) return null;
     const html = await res.text();
-    const body = html
-      .replace(/<script[\s\S]*?<\/script>/gi, " ")
-      .replace(/<style[\s\S]*?<\/style>/gi, " ")
-      .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
-      .replace(/<[^>]+>/g, " ");
-    const text = decodeEntities(body).replace(/\s+/g, " ").trim();
+    const { extractHtmlArticleText } = await import("./extract.server");
+    const { text } = extractHtmlArticleText(html);
     return text.length > 400 ? text.slice(0, maxChars) : null;
   } catch {
     return null;
@@ -752,16 +870,27 @@ async function fetchPageText(url: string, maxChars: number): Promise<string | nu
  * provider never stops the newsroom from reading a page.
  */
 export async function scrapePage(url: string, maxChars = 6000): Promise<string | null> {
+  let targetUrl = url;
+  try {
+    const { isGoogleNewsLink, resolveGoogleNewsUrl } = await import("./gnews-resolve.server");
+    if (isGoogleNewsLink(targetUrl)) {
+      const resolved = await resolveGoogleNewsUrl(targetUrl, 4_000);
+      if (!resolved) return null;
+      targetUrl = resolved;
+    }
+  } catch {
+    // proceed with original URL if resolver is unavailable
+  }
   // A disabled source must not be fetched, scraped or analysed for any purpose.
-  if (!(await sourceAllowed(url))) return null;
+  if (!(await sourceAllowed(targetUrl))) return null;
   try {
     const { extractUrl } = await import("./extract.server");
-    const r = await extractUrl(url, { maxChars });
+    const r = await extractUrl(targetUrl, { maxChars });
     if (r?.text) return r.text.slice(0, maxChars);
   } catch {
     // fall through to the local reader below
   }
-  return fetchPageText(url, maxChars);
+  return fetchPageText(targetUrl, maxChars);
 }
 
 /** Cheap liveness check so we never cite a dead link. */
@@ -795,6 +924,14 @@ const LOCALES: Record<string, { hl: string; gl: string; ceid: string }> = {
 function decodeEntities(s: string): string {
   return s
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&#(\d+);/g, (_, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
+    })
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
@@ -831,10 +968,10 @@ export function parseRss(xml: string): FeedItem[] {
       const m = raw.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, "i"));
       return m ? decodeEntities(m[1]) : "";
     };
-    let link = pick("link");
+    let link = unwrapFeedRedirectUrl(pick("link"));
     if (!link) {
       const m = raw.match(/<link[^>]*href="([^"]+)"/i);
-      link = m ? m[1] : "";
+      link = m ? unwrapFeedRedirectUrl(decodeEntities(m[1])) : "";
     }
     const title = pick("title");
     if (!title || !link) continue;
@@ -867,7 +1004,7 @@ export function parseRss(xml: string): FeedItem[] {
     out.push({
       title,
       url: resolved,
-      source: pick("source") || domainOf(resolved) || domainOf(link),
+      source: pick("source") || pick("News:Source") || domainOf(resolved) || domainOf(link),
       publishedAt: pick("pubDate") || pick("updated") || pick("published") || null,
       snippet: pick("description").slice(0, 400),
       sourceUrl: sourceAttr,

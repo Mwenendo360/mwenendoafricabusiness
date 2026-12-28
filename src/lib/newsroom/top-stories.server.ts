@@ -15,7 +15,14 @@
 //    retrieved, stories after dedupe, and the real reason for an empty result.
 
 import { firestoreAdmin } from "@/lib/firebase/db.server";
-import { clusterKeyFor, domainOf, fetchFeed, googleNews, type FeedItem } from "./ai.server";
+import {
+  bingNews,
+  clusterKeyFor,
+  domainOf,
+  fetchFeed,
+  googleNews,
+  type FeedItem,
+} from "./ai.server";
 import { similarity, tokenise } from "./dedupe";
 import { FAST_TRACK_MIN_SOURCES, independentCredibleSources } from "./fasttrack";
 import { isAggregatorHost, isAggregatorName } from "./heuristics";
@@ -577,6 +584,8 @@ async function jinaSearch(query: string, limit: number): Promise<ProviderResult>
         }
         return { hits: [], error: lastError };
       }
+      if (res.status === 401 || res.status === 402 || res.status === 403)
+        return { hits: [], error: `Jina responded ${res.status}`, fatal: true };
       if (!res.ok) return { hits: [], error: `Jina responded ${res.status}` };
       const body: any = await res.json();
       const list: any[] = Array.isArray(body?.data) ? body.data : [];
@@ -599,6 +608,26 @@ async function jinaSearch(query: string, limit: number): Promise<ProviderResult>
     }
   }
   return { hits: [], error: lastError };
+}
+
+/** Fallback 1: Bing News RSS. Returns direct publisher URLs and readable summaries. */
+async function bingNewsSearch(query: string, limit: number): Promise<ProviderResult> {
+  try {
+    const feed = await bingNews({ query, limit, gate: false });
+    return {
+      hits: feed
+        .slice(0, limit)
+        .map((f) => ({
+          title: (f.title ?? "").trim(),
+          url: (f.url ?? "").trim(),
+          snippet: (f.snippet ?? "").trim().slice(0, 320),
+          publishedAt: f.publishedAt ?? null,
+        }))
+        .filter((h) => h.title && h.url),
+    };
+  } catch (e) {
+    return { hits: [], error: e instanceof Error ? e.message : "Bing News unavailable" };
+  }
 }
 
 /** Fallback 2: Google News RSS. No key, no quota, always the last resort. */
@@ -642,6 +671,7 @@ async function webSearch(opts: {
 
   const chain: Array<{ name: string; run: () => Promise<ProviderResult> }> = [
     { name: "jina", run: () => jinaSearch(opts.query, opts.limit) },
+    { name: "bingnews", run: () => bingNewsSearch(opts.query, opts.limit) },
     {
       name: "googlenews",
       run: () => googleNewsSearch(opts.query, opts.region, opts.hours, opts.limit),

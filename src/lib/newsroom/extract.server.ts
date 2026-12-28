@@ -226,20 +226,119 @@ export function isUsableExtract(raw: RawExtract | null): { ok: boolean; reason?:
 
 // ── Shared helpers ─────────────────────────────────────────────────────────
 
-function htmlToText(html: string): { title: string | null; text: string } {
+function extractJsonLdArticleBody(html: string): string | null {
+  const blocks = html.matchAll(
+    /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi,
+  );
+  let best = "";
+  const visit = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (typeof obj.articleBody === "string" && obj.articleBody.length > best.length) {
+      best = obj.articleBody;
+    }
+    if (obj["@graph"]) visit(obj["@graph"]);
+    if (obj.mainEntity) visit(obj.mainEntity);
+  };
+  for (const m of blocks) {
+    try {
+      visit(JSON.parse(m[1]));
+    } catch {
+      const fallback = m[1].match(/"articleBody"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+      if (fallback?.[1] && fallback[1].length > best.length) {
+        best = fallback[1].replace(/\\n/g, "\n").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+      }
+    }
+  }
+  const clean = decodeEntities(best).replace(/\s+/g, " ").trim();
+  return clean.length >= MIN_TEXT_CHARS ? clean : null;
+}
+
+function stripTagsToText(fragment: string): string {
+  return decodeEntities(fragment.replace(/<[^>]+>/g, " "))
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function extractHtmlArticleText(html: string): { title: string | null; text: string } {
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  const body = html
+  const title = titleMatch ? decodeEntities(titleMatch[1]).replace(/\s+/g, " ").trim() : null;
+
+  const jsonLdBody = extractJsonLdArticleBody(html);
+  if (jsonLdBody) {
+    return { title, text: title ? `${title}\n\n${jsonLdBody}` : jsonLdBody };
+  }
+
+  const cleanHtml = html
+    .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
-    .replace(/<[^>]+>/g, " ");
-  const text = decodeEntities(body).replace(/\s+/g, " ").trim();
-  return { title: titleMatch ? decodeEntities(titleMatch[1]).trim() : null, text };
+    .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
+    .replace(/<template[\s\S]*?<\/template>/gi, " ")
+    .replace(/<iframe[\s\S]*?<\/iframe>/gi, " ");
+
+  const withoutChrome = cleanHtml
+    .replace(/<nav[\s\S]*?<\/nav>/gi, " ")
+    .replace(/<footer[\s\S]*?<\/footer>/gi, " ")
+    .replace(/<aside[\s\S]*?<\/aside>/gi, " ")
+    .replace(/<form[\s\S]*?<\/form>/gi, " ");
+
+  // Prefer the longest <article> or <main> container's paragraph prose.
+  const articleBlocks = [
+    ...[...withoutChrome.matchAll(/<article\b[^>]*>([\s\S]*?)<\/article>/gi)].map((m) => m[1]),
+    ...[...withoutChrome.matchAll(/<main\b[^>]*>([\s\S]*?)<\/main>/gi)].map((m) => m[1]),
+  ];
+  let bestScoped = "";
+  for (const block of articleBlocks) {
+    const paras = [...block.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)]
+      .map((m) => stripTagsToText(m[1]))
+      .filter((p) => p.length >= 35);
+    const candidate = paras.length >= 3 ? paras.join("\n\n") : stripTagsToText(block);
+    if (candidate.length > bestScoped.length) bestScoped = candidate;
+  }
+  if (bestScoped.length >= MIN_TEXT_CHARS) {
+    return { title, text: title ? `${title}\n\n${bestScoped}` : bestScoped };
+  }
+
+  // Fallback for CMS pages without <article>/<main> semantic wrappers: join long <p> paragraphs.
+  const allParas = [...withoutChrome.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)]
+    .map((m) => stripTagsToText(m[1]))
+    .filter((p) => p.length >= 45);
+  const paraJoined = allParas.join("\n\n");
+  if (paraJoined.length >= MIN_TEXT_CHARS && paraJoined.split(/\s+/).length >= 60) {
+    return { title, text: title ? `${title}\n\n${paraJoined}` : paraJoined };
+  }
+
+  const deheadered = stripTagsToText(
+    withoutChrome.replace(/<header[\s\S]*?<\/header>/gi, " "),
+  );
+  if (deheadered.length >= MIN_TEXT_CHARS) {
+    return { title, text: deheadered };
+  }
+
+  return { title, text: stripTagsToText(cleanHtml) };
+}
+
+function htmlToText(html: string): { title: string | null; text: string } {
+  return extractHtmlArticleText(html);
 }
 
 function decodeEntities(s: string): string {
   return s
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&#(\d+);/g, (_, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
+    })
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
@@ -272,8 +371,8 @@ const PROVIDERS: ProviderDef[] = [
     label: "Jina Reader",
     rank: 0,
     concurrency: 4,
-    timeoutMs: 20_000,
-    maxAttempts: 2,
+    timeoutMs: process.env["JINA_API_KEY"] ? 8_000 : 4_500,
+    maxAttempts: process.env["JINA_API_KEY"] ? 2 : 1,
     // Jina Reader works keyless; an API key just raises the rate limit.
     configured: () => true,
     run: async (url, maxChars, signal) => {
@@ -286,6 +385,12 @@ const PROVIDERS: ProviderDef[] = [
       const res = await fetch(`https://r.jina.ai/${url}`, { signal, headers });
       if (res.status === 429)
         throw new ProviderError("rate limited (429)", true, retryAfterMs(res));
+      if (res.status === 401 || res.status === 402 || res.status === 403)
+        throw new ProviderError(
+          `auth/access blocked (${res.status})`,
+          true,
+          key ? 300_000 : 900_000,
+        );
       if (!res.ok) throw new ProviderError(`HTTP ${res.status}`);
       const body = await res.text();
       const titleLine = body.match(/^Title:\s*(.+)$/m);
@@ -309,7 +414,7 @@ const PROVIDERS: ProviderDef[] = [
     label: "Crawl4AI",
     rank: 2,
     concurrency: 4,
-    timeoutMs: 25_000,
+    timeoutMs: 8_000,
     // One outer attempt: the provider itself retries blocked reads with a
     // browser profile before giving up.
     maxAttempts: 1,
@@ -478,7 +583,9 @@ export async function extractUrl(
   opts: { maxChars?: number; force?: boolean } = {},
 ): Promise<ExtractResult | null> {
   const maxChars = opts.maxChars ?? 8000;
-  const key = normalizeUrl(rawUrl);
+  const trimmedRaw = rawUrl.trim();
+  const key = normalizeUrl(trimmedRaw);
+  const fetchUrl = /^https?:\/\//i.test(trimmedRaw) ? trimmedRaw : key;
   if (!key) return null;
 
   if (!opts.force) {
@@ -503,12 +610,12 @@ export async function extractUrl(
 
     for (let i = 0; i < chain.length; i++) {
       const p = chain[i];
-      const { raw, ms, reason } = await tryProvider(p, key, maxChars);
+      const { raw, ms, reason } = await tryProvider(p, fetchUrl, maxChars);
       attempts.push({ provider: p.id, ok: Boolean(raw), ms, ...(reason ? { reason } : {}) });
       if (raw) {
         totalExtractions++;
         const result: ExtractResult = {
-          url: key,
+          url: fetchUrl,
           provider: p.id,
           title: raw.title ?? null,
           text: raw.text,
@@ -520,7 +627,7 @@ export async function extractUrl(
         return result;
       }
       const next = chain[i + 1];
-      if (next) logFailover(key, p.id, next.id, reason ?? "failed");
+      if (next) logFailover(fetchUrl, p.id, next.id, reason ?? "failed");
     }
     return null;
   })();

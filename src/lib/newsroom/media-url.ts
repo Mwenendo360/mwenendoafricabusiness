@@ -98,14 +98,18 @@ export function newsMediaDownloadUrl(url: string, title: string, fallback = "mwe
  * the clean proxy URL. Anything else is returned untouched.
  */
 export function cleanNewsMediaUrl(url: string): string {
+  const trimmed = url.trim();
+  if (trimmed.startsWith(PROXY_PREFIX)) {
+    return `${NEWS_SITE_ORIGIN}${trimmed}`;
+  }
   try {
-    const u = new URL(url);
+    const u = new URL(trimmed);
     const fbMatch = u.pathname.match(/^\/v0\/b\/[^/]+\/o\/(.+)$/);
-    if (!fbMatch) return url;
+    if (!fbMatch) return trimmed;
     const path = decodeURIComponent(fbMatch[1]!).replace(/^\/+/, "");
-    return PATH_RE.test(path) ? newsMediaUrl(path) : url;
+    return PATH_RE.test(path) ? newsMediaUrl(path) : trimmed;
   } catch {
-    return url;
+    return trimmed;
   }
 }
 

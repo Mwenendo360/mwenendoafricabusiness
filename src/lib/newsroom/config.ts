@@ -558,7 +558,7 @@ export const DEFAULT_CONFIG: NewsroomConfig = {
   min_leads_per_cycle: 5,
   max_leads_per_cycle: 3,
   learning_enabled: true,
-  writer_mode: "agent",
+  writer_mode: "internal",
   image_mode: "agent",
   triage_mode: "agent",
 
