@@ -109,15 +109,44 @@ function isThinkingModel(model: string): boolean {
   );
 }
 
+export type GeminiThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh";
+
+function supportsMinimalThinking(model: string): boolean {
+  const m = model.toLowerCase();
+  return m.includes("helium") || m.includes("3.5-flash-lite");
+}
+
+function normalizeThinkingLevel(
+  model: string,
+  level?: GeminiThinkingLevel,
+): GeminiThinkingLevel | undefined {
+  if (!level) return undefined;
+  if (level === "minimal" && !supportsMinimalThinking(model)) return "low";
+  if (level === "xhigh") {
+    const m = model.toLowerCase();
+    if (!m.includes("helium") && !m.includes("hydrogen") && !m.includes("neon")) return "high";
+  }
+  return level;
+}
+
 function buildGenerationConfig(
   model: string,
   maxTokens?: number,
-): { max_output_tokens: number } | undefined {
-  if (!maxTokens || maxTokens <= 0) return undefined;
-  // On thinking models, max_output_tokens includes reasoning tokens; sending
-  // tight caps causes status="incomplete" with empty output_text.
-  if (isThinkingModel(model) && maxTokens < 8_192) return undefined;
-  return { max_output_tokens: maxTokens };
+  thinkingLevel?: GeminiThinkingLevel,
+): { max_output_tokens?: number; thinking_level?: GeminiThinkingLevel } | undefined {
+  const out: { max_output_tokens?: number; thinking_level?: GeminiThinkingLevel } = {};
+  if (maxTokens && maxTokens > 0) {
+    // On thinking models, max_output_tokens includes reasoning tokens; sending
+    // tight caps causes status="incomplete" with empty output_text.
+    if (!isThinkingModel(model) || maxTokens >= 8_192) {
+      out.max_output_tokens = maxTokens;
+    }
+  }
+  const normalizedThinking = normalizeThinkingLevel(model, thinkingLevel);
+  if (normalizedThinking && isThinkingModel(model)) {
+    out.thinking_level = normalizedThinking;
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 function extractInteractionText(interaction: {
@@ -167,8 +196,9 @@ export function isCapacityOrQuotaError(status: number, message = ""): boolean {
 
 export function noteModelRateLimited(model: string, message = ""): void {
   if (!model || model === GEMINI_MODELS.lite) return;
-  const isDailyOrZeroQuota =
-    /per day|requests per day|limit:\s*0|check your billing/i.test(message);
+  const isDailyOrZeroQuota = /per day|requests per day|limit:\s*0|check your billing/i.test(
+    message,
+  );
   const isTemporaryHighDemand =
     /high demand|spikes in demand|503|service unavailable|overloaded/i.test(message);
   const ttlMs = isDailyOrZeroQuota ? 60 * 60_000 : isTemporaryHighDemand ? 3 * 60_000 : 10 * 60_000;
@@ -182,6 +212,10 @@ export function resolveFallbackModel(requested: string): string {
     return GEMINI_MODELS.text;
   }
   return GEMINI_MODELS.lite;
+}
+
+export function clearModelRateLimits(): void {
+  rateLimitedModels.clear();
 }
 
 export function clearModelRateLimitsForTest(): void {
@@ -216,9 +250,15 @@ export function classifyGeminiError(err: unknown): GeminiApiError {
       "Gemini rate limit or quota reached. Please try again in a moment or check your billing tier.",
     );
   }
-  if (status === 402 || status === 403 || /PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
+  if (status === 402 || /prepayment credits/i.test(msg)) {
     return new GeminiApiError(
-      status === 402 ? 402 : 403,
+      402,
+      "Your Gemini API key's prepayment credits are depleted. Top up credits in Google AI Studio or switch to a free-tier API key in Settings > Secrets.",
+    );
+  }
+  if (status === 403 || /PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
+    return new GeminiApiError(
+      403,
       "Please check your Gemini API key or billing tier in Settings > Secrets.",
     );
   }
@@ -272,13 +312,14 @@ export async function geminiText(opts: {
   image?: InlineImageInput;
   model?: string;
   maxTokens?: number;
+  thinkingLevel?: GeminiThinkingLevel;
   timeoutMs?: number;
 }): Promise<string> {
   const requestedModel = opts.model ?? GEMINI_MODELS.text;
   let model = resolveFallbackModel(requestedModel);
   const attemptText = async (targetModel: string): Promise<string> => {
     const ai = getGeminiClient();
-    const generationConfig = buildGenerationConfig(targetModel, opts.maxTokens);
+    const generationConfig = buildGenerationConfig(targetModel, opts.maxTokens, opts.thinkingLevel);
     const reqOpts =
       opts.timeoutMs || targetModel !== GEMINI_MODELS.lite
         ? {
@@ -375,13 +416,14 @@ export async function geminiJsonWithUsage<T>(opts: {
   schema?: Record<string, unknown>;
   model?: string;
   maxTokens?: number;
+  thinkingLevel?: GeminiThinkingLevel;
   timeoutMs?: number;
 }): Promise<{ data: T; promptTokens: number; completionTokens: number; model: string }> {
   const requestedModel = opts.model ?? GEMINI_MODELS.text;
   let model = resolveFallbackModel(requestedModel);
   const runOnce = async (targetModel: string) => {
     const ai = getGeminiClient();
-    const generationConfig = buildGenerationConfig(targetModel, opts.maxTokens);
+    const generationConfig = buildGenerationConfig(targetModel, opts.maxTokens, opts.thinkingLevel);
     const reqOpts =
       opts.timeoutMs || targetModel !== GEMINI_MODELS.lite
         ? {
@@ -464,6 +506,7 @@ export async function geminiJson<T>(opts: {
   schema?: Record<string, unknown>;
   model?: string;
   maxTokens?: number;
+  thinkingLevel?: GeminiThinkingLevel;
   timeoutMs?: number;
 }): Promise<T> {
   const res = await geminiJsonWithUsage<T>(opts);
@@ -476,13 +519,14 @@ export async function geminiMultimodalJson<T>(opts: {
   schema?: Record<string, unknown>;
   model?: string;
   maxTokens?: number;
+  thinkingLevel?: GeminiThinkingLevel;
   timeoutMs?: number;
 }): Promise<T> {
   const requestedModel = opts.model ?? GEMINI_MODELS.pro;
   let model = resolveFallbackModel(requestedModel);
   const runOnce = async (targetModel: string): Promise<T> => {
     const ai = getGeminiClient();
-    const generationConfig = buildGenerationConfig(targetModel, opts.maxTokens);
+    const generationConfig = buildGenerationConfig(targetModel, opts.maxTokens, opts.thinkingLevel);
     const reqOpts =
       opts.timeoutMs || targetModel !== GEMINI_MODELS.lite
         ? {

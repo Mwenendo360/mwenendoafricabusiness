@@ -620,24 +620,68 @@ export function IntakePanel({ onDone }: { onDone?: () => void }) {
 
         {results.length > 0 && (
           <div className="mt-4 space-y-2">
-            {results.map((r, i) => (
-              <div key={r.lead_id ?? i} className="rounded-lg border border-border bg-surface p-3">
-                <div className="flex items-start justify-between gap-3">
-                  <p className="text-xs font-semibold">{r.title}</p>
-                  <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-bold uppercase text-primary">
-                    {r.status.replace(/_/g, " ")}
-                  </span>
+            {results.map((r, i) => {
+              const deferred = r.status === "processing_deferred";
+              const failed = r.status === "failed";
+              return (
+                <div
+                  key={r.lead_id ?? i}
+                  className={`rounded-lg border p-3 ${
+                    deferred
+                      ? "border-amber-500/40 bg-amber-500/5"
+                      : failed
+                        ? "border-destructive/40 bg-destructive/5"
+                        : "border-border bg-surface"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <p className="text-xs font-semibold">{r.title}</p>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                        deferred
+                          ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                          : failed
+                            ? "bg-destructive/15 text-destructive"
+                            : "bg-primary/10 text-primary"
+                      }`}
+                    >
+                      {r.status.replace(/_/g, " ")}
+                    </span>
+                  </div>
+                  {r.angle && (
+                    <p className="mt-1 text-[11px] italic text-muted-foreground">{r.angle}</p>
+                  )}
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {r.original_coverage ? "Original Mwenendo coverage · " : ""}
+                    {r.urls.length} source{r.urls.length === 1 ? "" : "s"}
+                  </p>
+                  {(deferred || failed) && (
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/20 bg-background/70 px-2.5 py-2 text-[11px]">
+                      <p className="text-foreground/90">
+                        {r.error
+                          ? r.error
+                          : "The lead was saved, but immediate writing did not finish in this run. It stays queued for the next newsroom cycle."}
+                      </p>
+                      {deferred && (
+                        <button
+                          type="button"
+                          onClick={() => draftM.mutate()}
+                          disabled={draftM.isPending || !canSubmit}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-primary-foreground disabled:opacity-50"
+                        >
+                          {draftM.isPending ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <PenSquare className="h-3 w-3" />
+                          )}
+                          Write draft directly
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
-                {r.angle && (
-                  <p className="mt-1 text-[11px] italic text-muted-foreground">{r.angle}</p>
-                )}
-                <p className="mt-1 text-[11px] text-muted-foreground">
-                  {r.original_coverage ? "Original Mwenendo coverage · " : ""}
-                  {r.urls.length} source{r.urls.length === 1 ? "" : "s"}
-                  {r.error ? ` · ${r.error}` : ""}
-                </p>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

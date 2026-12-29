@@ -43,11 +43,11 @@ function resolveStoryModel(model?: string): string {
 }
 
 async function callAI(system: string, user: string, model?: string) {
-  return geminiText({ model: resolveStoryModel(model), system, user });
+  return geminiText({ model: resolveStoryModel(model), system, user, thinkingLevel: "low" });
 }
 
 async function callAIJson<T>(system: string, user: string, model?: string): Promise<T> {
-  return geminiJson<T>({ model: resolveStoryModel(model), system, user });
+  return geminiJson<T>({ model: resolveStoryModel(model), system, user, thinkingLevel: "low" });
 }
 
 // ─── Resilient web evidence search for fact verification ─────────────────
@@ -465,7 +465,7 @@ Also review every URL in the supplied Sources list:
     const initial = await callAIJson<FC>(
       extractSys,
       `Draft:\n${story.body_md}\n\nSources supplied:\n${JSON.stringify(story.sources_json ?? [])}\n\nReturn JSON: { "claims": [{ "claim", "risk", "verification", "status", "confidence", "source_urls": [string] }], "sources_review": [{ "url", "status", "note" }], "summary" }.`,
-      GEMINI_MODELS.pro,
+      GEMINI_MODELS.text,
     );
 
     const claims = Array.isArray(initial.claims) ? initial.claims : [];
@@ -575,7 +575,7 @@ Return ONLY the verified claims you were given, in the same order, with updated 
       verified = await callAIJson<{ claims: VerifiedClaim[] }>(
         verifySys,
         `Verify these claims against the supplied evidence and return JSON: { "claims": [{ "idx", "status", "risk", "confidence", "verification", "source_urls": [string], "evidence": [{ "url", "domain", "quote" }] }] }\n\n${JSON.stringify(groundedPayload)}`,
-        GEMINI_MODELS.pro,
+        GEMINI_MODELS.text,
       );
     } catch {
       verified = { claims: [] };

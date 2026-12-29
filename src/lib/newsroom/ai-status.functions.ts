@@ -49,3 +49,39 @@ export const getAiStatus = createServerFn({ method: "GET" })
       resumesAt: state.resumesAt,
     };
   });
+
+export const recheckAiStatus = createServerFn({ method: "POST" })
+  .middleware([requireFirebaseAuth])
+  .handler(async (): Promise<AiStatus> => {
+    const [{ resetAiBreaker, overBudget }, { GEMINI_MODELS, geminiText, classifyGeminiError }] =
+      await Promise.all([import("./ai.server"), import("@/lib/gemini/server")]);
+
+    resetAiBreaker();
+    try {
+      await geminiText({
+        model: GEMINI_MODELS.lite,
+        system: "Reply with OK.",
+        user: "OK",
+        timeoutMs: 12_000,
+      });
+    } catch (err) {
+      const classified = classifyGeminiError(err);
+      return {
+        available: false,
+        reason: classified.message,
+        status: classified.status,
+        resumesAt: null,
+      };
+    }
+
+    const capped = await overBudget().catch(() => false);
+    if (capped) {
+      return {
+        available: false,
+        reason: "The daily AI spending limit has been reached. AI writing resumes tomorrow.",
+        status: 402,
+        resumesAt: null,
+      };
+    }
+    return { available: true, reason: "", status: 0, resumesAt: null };
+  });

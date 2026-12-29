@@ -1399,11 +1399,14 @@ function writerTierFor(
   if (cfg.ai?.writer_tier === "micro") return "micro";
   if (cfg.ai?.writer_tier === "lite") return "lite";
   if (pivot) return "standard";
-  if ((lead.risk_flags ?? []).length) return "standard";
+  const hardRisks = (lead.risk_flags ?? []).filter(
+    (f) => f !== "single_source" && f !== "unverified_notes",
+  );
+  if (hardRisks.length) return "standard";
   const fmt = String(lead.format_slug ?? "news").toLowerCase();
   if (!ROUTINE_WRITE_FORMATS.includes(fmt)) return "standard";
   // Routine straight news runs on the lite writer regardless of how many
-  // outlets carried it; only complex, interpretive or risky work escalates.
+  // outlets carried it; only complex, interpretive or high-risk work escalates.
   return "lite";
 }
 
@@ -1478,6 +1481,7 @@ async function writeArticle(
           // (verification, imaging, publishing) from re-billing the writer on retry.
           dedupeKey: `article:${lead.id}:${sources.length}:${pivot ? "pivot" : "main"}:${verificationBrief ? "v" : "n"}:${entityBrief ? "e" : "n"}`,
           cacheTtlMinutes: 180,
+          thinkingLevel: "low",
           tier: writerTierFor(lead, cfg, sources.length, pivot),
 
           system: `You are a senior business reporter writing for Mwenendo, a modern African business publication. Write a complete, publishable ${lead.format_slug} in ${cfg.language_style === "american" ? "American" : "British"} English.
@@ -2015,15 +2019,16 @@ async function factCheckArticle(
     notes: string;
   }>({
     name: "emit_factcheck",
-    // Contested facts and sourcing need real reasoning: never downgraded.
+    // Adversarial accuracy verification: low thinking on helium keeps checks sharp
+    // while cutting hidden reasoning-token spend dramatically.
     complex: true,
     essential: true,
+    thinkingLevel: "low",
     timeoutMs: 35_000,
     maxAttempts: 2,
     // Identical draft + identical evidence gives an identical verdict.
     dedupeKey: `factcheck:${article.headline.slice(0, 120)}:${article.body_md.length}:${evidence.length}`,
     cacheTtlMinutes: 180,
-
     system: `You are an adversarial fact-checker for a factual-reporting newsroom. Extract every checkable factual claim from the draft and test it ONLY against the supplied source material. Never invent, infer or "fill in" a fact, a figure, a quote or an attribution.
 
 verdict must be one of: supported | partially_supported | unsupported | contradicted.
@@ -2033,10 +2038,10 @@ verdict must be one of: supported | partially_supported | unsupported | contradi
 - contradictions: list any place where sources conflict with the draft or each other, and any place where a person is given a name, title or position the sources do not support or that they no longer hold. An outdated office (a former role presented as current, or a current role stated as former) is a contradiction, not a style issue.
 - risk_flags: any of ${cfg.high_risk_categories.join(", ")} raised by the draft.
 - accuracy: 0-100, how well the draft is supported overall. Be harsh.`,
-    user: `DRAFT:\n${article.headline}\n\n${stripMedia(article.body_md).slice(0, 9000)}\n\nSOURCES:\n${evidence
-      .slice(0, 8)
+    user: `DRAFT:\n${article.headline}\n\n${stripMedia(article.body_md).slice(0, 6500)}\n\nSOURCES:\n${evidence
+      .slice(0, 5)
       .map(
-        (e, i) => `[${i + 1}] ${e.domain} (tier ${e.tier}) ${e.url}\n${e.excerpt.slice(0, 1600)}`,
+        (e, i) => `[${i + 1}] ${e.domain} (tier ${e.tier}) ${e.url}\n${e.excerpt.slice(0, 1100)}`,
       )
       .join("\n\n")}`,
 

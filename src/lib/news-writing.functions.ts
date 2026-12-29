@@ -207,6 +207,7 @@ ${await styleGuideText(data.tone, data.styleGuide)}`;
 
     const raw = await geminiJson<z.infer<typeof HeadlinesSchema>>({
       model: GEMINI_MODELS.text,
+      thinkingLevel: "minimal",
       system,
       user: `Brief:\n${data.brief}\n\nReturn exactly ${data.count} variants as JSON: { "headlines": [{ "headline": string, "lead": string }] }.`,
       schema: {
@@ -347,6 +348,7 @@ ${await styleGuideText(data.tone, data.styleGuide, format)}`;
 
     const raw = await geminiJson<z.infer<typeof ArticleSchema>>({
       model: GEMINI_MODELS.text,
+      thinkingLevel: "low",
       system,
       user: `${userParts}\n\nReturn JSON: { "headline": string, "lead": string, "body": string }.`,
       schema: {
@@ -859,6 +861,7 @@ ${await styleGuideText(data.tone, data.styleGuide, data.kind)}`;
 
     const raw = await geminiJson<z.infer<typeof VideoArticleSchema>>({
       model: GEMINI_MODELS.text,
+      thinkingLevel: "low",
       system,
       user: `${userParts}\n\nReturn JSON: { "headline": string, "lead": string, "body": string, "summary": string, "key_points": [string] }.`,
       schema: {
@@ -1042,6 +1045,7 @@ ${await styleGuideText(data.tone, data.styleGuide, data.kind)}`;
 
     const raw = await geminiJson<z.infer<typeof SocialArticleSchema>>({
       model: GEMINI_MODELS.text,
+      thinkingLevel: "low",
       system,
       user: `${userParts}\n\nReturn JSON: { "headline": string, "lead": string, "body": string, "summary": string, "key_points": [string] }.`,
       schema: {
@@ -1853,6 +1857,7 @@ ${await styleGuideText(data.tone, data.styleGuide, data.kind)}`;
 
     const raw = await geminiMultimodalJson<z.infer<typeof UploadArticleSchema>>({
       model: GEMINI_MODELS.text,
+      thinkingLevel: "low",
       system,
       parts: content,
       schema: {

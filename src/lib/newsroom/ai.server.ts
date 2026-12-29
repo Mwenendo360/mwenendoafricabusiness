@@ -5,7 +5,9 @@ import { firestoreAdmin, isFirestoreQuotaCooldownActive } from "@/lib/firebase/d
 import {
   GEMINI_MODELS,
   GeminiApiError,
+  type GeminiThinkingLevel,
   classifyGeminiError,
+  clearModelRateLimits,
   geminiJsonWithUsage,
   hasGeminiApiKey,
   noteModelRateLimited,
@@ -45,8 +47,8 @@ export const AI_MODELS = {
 export type AiTier = keyof typeof AI_MODELS;
 
 /** Input budgets per tier — trims prompt bloat before it becomes spend. */
-const MAX_INPUT_CHARS: Record<AiTier, number> = { micro: 5_000, lite: 7_000, standard: 18_000 };
-const DEFAULT_MAX_TOKENS: Record<AiTier, number> = { micro: 700, lite: 2_500, standard: 3_200 };
+const MAX_INPUT_CHARS: Record<AiTier, number> = { micro: 4_000, lite: 6_000, standard: 12_000 };
+const DEFAULT_MAX_TOKENS: Record<AiTier, number> = { micro: 600, lite: 2_000, standard: 2_800 };
 
 /** One step down the cost ladder. */
 const CHEAPER: Record<AiTier, AiTier> = { standard: "lite", lite: "micro", micro: "micro" };
@@ -372,9 +374,15 @@ export function aiBreakerState(): {
   return { open: false, reason: "", status: 0, resumesAt: null };
 }
 
+export function resetAiBreaker(): void {
+  breaker = null;
+  clearModelRateLimits();
+}
+
 function tripBreaker(status: number, reason: string) {
-  // Credits/policy denials hold for 30 minutes; the next cycle probes once.
-  breaker = { until: Date.now() + 30 * 60_000, reason, status };
+  // 402 recovers quickly (2 min) once credits are added; 403 holds 10 min.
+  const holdMs = status === 402 ? 2 * 60_000 : 10 * 60_000;
+  breaker = { until: Date.now() + holdMs, reason, status };
 }
 
 /** Raised when the provider is refusing calls (credits/policy) or unreachable. */
@@ -421,6 +429,7 @@ export async function aiStructured(opts: {
       system: opts.system,
       user: opts.user,
       schema: opts.schema,
+      thinkingLevel: "low",
       timeoutMs: AI_TIMEOUT_MS,
     });
     result = res.data;
@@ -502,6 +511,8 @@ export async function aiJson<T>(opts: {
    * Bypasses daily spend/call caps so free-tier writing always runs without paid credits.
    */
   freeTier?: boolean;
+  /** Override Gemini thinking level (defaults to minimal/low/medium based on tier). */
+  thinkingLevel?: GeminiThinkingLevel;
   /** Per-attempt Gemini request timeout in ms (defaults to AI_TIMEOUT_MS). */
   timeoutMs?: number;
   /** Max retry attempts on transient 429/5xx errors (defaults to 3). */
@@ -510,6 +521,13 @@ export async function aiJson<T>(opts: {
   if (!hasGeminiApiKey()) throw new Error("GEMINI_API_KEY is not configured");
 
   const tier: AiTier = selectTier(opts);
+  const effectiveThinking: GeminiThinkingLevel =
+    opts.thinkingLevel ??
+    (opts.routine || tier === "micro" || tier === "lite"
+      ? "minimal"
+      : opts.complex
+        ? "medium"
+        : "low");
   const rawModel = opts.model ?? AI_MODELS[tier];
   const baseModel = rawModel.startsWith("google/")
     ? tier === "micro" || tier === "lite"
@@ -578,6 +596,7 @@ export async function aiJson<T>(opts: {
         user,
         schema: opts.schema,
         maxTokens,
+        thinkingLevel: effectiveThinking,
         timeoutMs: attemptTimeoutMs,
       });
 

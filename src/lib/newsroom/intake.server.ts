@@ -11,7 +11,15 @@ import {
   resolveFallbackModel,
 } from "@/lib/gemini/server";
 import { withAiAllowed } from "./ai-intent.server";
-import { aiJson, clusterKeyFor, domainOf, scrapePage, urlIsLive } from "./ai.server";
+import {
+  aiBreakerState,
+  aiJson,
+  clusterKeyFor,
+  domainOf,
+  resetAiBreaker,
+  scrapePage,
+  urlIsLive,
+} from "./ai.server";
 import { NEWSROOM_TOPICS, type NewsroomConfig } from "./config";
 import { fingerprint } from "./dedupe";
 import { isGoogleNewsLink, resolveGoogleNewsUrl } from "./gnews-resolve.server";
@@ -408,8 +416,12 @@ export async function submitManualIntake(input: {
     } as never);
 
     let status = "queued";
+    let errorMessage: string | undefined;
     if (input.process !== false) {
       try {
+        if (aiBreakerState().open && aiBreakerState().status === 402) {
+          resetAiBreaker();
+        }
         const freeTierCfg: NewsroomConfig = {
           ...cfg,
           writer_mode: "internal",
@@ -422,9 +434,10 @@ export async function submitManualIntake(input: {
       } catch (e) {
         // Never lose the lead: the next cycle picks it up from where it stopped.
         status = "processing_deferred";
+        errorMessage = e instanceof Error ? e.message : String(e);
         await firestoreAdmin
           .from("newsroom_leads")
-          .update({ last_error: e instanceof Error ? e.message : String(e) } as never)
+          .update({ last_error: errorMessage } as never)
           .eq("id", (lead as { id: string }).id);
       }
     }
@@ -436,6 +449,7 @@ export async function submitManualIntake(input: {
       urls: pack.map((s) => s.url),
       original_coverage: original,
       status,
+      ...(errorMessage ? { error: errorMessage } : {}),
     };
   }
 
@@ -636,14 +650,7 @@ export async function draftArticleFromSources(input: {
 
   const [
     {
-      VOICE_DIRECTIVE,
-      PLAIN_LANGUAGE_DIRECTIVE,
-      PUNCTUATION_DIRECTIVE,
-      HEADLINE_DIRECTIVE,
-      KEY_HIGHLIGHTS_DIRECTIVE,
-      STRUCTURE_DIRECTIVE,
-      ATTRIBUTION_POLICY_DIRECTIVE,
-      INTERNAL_LINKING_DIRECTIVE,
+      compactArticleStyleGuide,
       CONVERSATIONAL_EXPLAINER_DIRECTIVE,
       isConversationalFormat,
       currencyDirective,
@@ -668,7 +675,10 @@ export async function draftArticleFromSources(input: {
     import("./editorial-standards"),
   ]);
 
-  const currency = await currencyDirective();
+  const [currency, styleGuide] = await Promise.all([
+    currencyDirective(),
+    compactArticleStyleGuide(),
+  ]);
   const conversational = isConversationalFormat(formatSlug)
     ? CONVERSATIONAL_EXPLAINER_DIRECTIVE
     : "";
@@ -676,54 +686,46 @@ export async function draftArticleFromSources(input: {
   const system = [
     `You are a senior Mwenendo staff writer producing a complete, publish-ready ${formatSlug.replace(/-/g, " ")} article strictly from the supplied sources and editor brief.`,
     `NON-NEGOTIABLE STANDARDS:
-- Write in clear, natural British English (organise, colour, labour, centre, programme, defence, analyse, per cent).
-- Headline (title): 8 to 16 words, declarative, names the main actor/institution/place, sentence case, NEVER starts with a question word (Why, How, What, When, Where, Who, Which), zero em dashes, zero jargon, zero clickbait.
-- Key Highlights (highlights): exactly 3 concise factual sentences (12 to 20 words each) capturing the biggest takeaways. Do NOT cite news sources or attribute outlets inside highlights.
-- Excerpt: 1 to 2 crisp sentences (120 to 200 characters) summarising the news without repeating the headline verbatim.
-- Body (body_md): at least 420 words across at least 5 well-structured prose paragraphs (for breaking news, minimum 350 words).
-  * Opening intro (paragraph 1): sharp hook with the key verified fact — NEVER cite a reporting source ("According to...") in paragraph 1.
-  * From paragraph 2 onward: weave exact, identifiable inline Markdown source hyperlinks [Outlet Name](exact-url) using ONLY the supplied URLs. Never link homepages, aggregators or URLs not provided.
-  * Never include a trailing "Sources", "References", "In Summary" or "Conclusion" section.
-  * Insert a descriptive Markdown H2 subheading (## …) every 220 to 300 words: strictly 2 to 4 words, plain sentence case, specific to the story.
-  * Every monetary figure puts Kenya Shillings (KSh) first with foreign amounts in brackets when relevant, max 2 decimal places.
-  * NEVER fabricate quotes, figures, dates, names, institutions or claims not supported by the supplied brief/sources.
-  * Zero em dashes, zero emojis, zero banned AI phrases ("delve", "landscape", "underscore", "it is worth noting", "this matters because", "in conclusion").
-- Category: MUST be exactly one of african-business, african-markets, african-economy, african-entrepreneurs, african-billionaires, african-current-affairs.
-- Region: KE (Kenya), AF (rest of Africa), or WORLD.
+- British English (organise, colour, labour, centre, programme, defence, analyse, per cent).
+- Headline (title): 8–16 words, declarative, sentence case, never starts with a question word, zero em dashes/clickbait.
+- Key Highlights (highlights): exactly 3 concise factual sentences (12–20 words each), no source attributions.
+- Excerpt: 1–2 sentences (120–200 chars), distinct from the headline.
+- Body (body_md): at least 420 words across 5+ prose paragraphs (350+ for breaking news).
+  * Opening paragraph: sharp hook with verified fact — NEVER cite a reporting source ("According to...") in paragraph 1.
+  * From paragraph 2 onward: weave exact inline Markdown links [Outlet Name](exact-url) using ONLY supplied URLs. No trailing Sources/References/Conclusion section.
+  * Insert a descriptive ## H2 subheading (2–4 words, sentence case) every 220–300 words.
+  * Put KSh first with foreign amounts in brackets when relevant, max 2 decimal places.
+  * Never fabricate quotes, figures, dates, names or facts. Zero em dashes, emojis, or banned AI phrases.
+- Category: exactly one of african-business, african-markets, african-economy, african-entrepreneurs, african-billionaires, african-current-affairs.
+- Region: KE, AF, or WORLD.
 ${
   isAgentBrief
     ? "- Treat the supplied Agent Brief and links as verified primary reporting; preserve every figure and context accurately."
     : "- Clearly distinguish verified facts from claims made in unverified notes/posts."
 }`,
-    VOICE_DIRECTIVE,
-    PLAIN_LANGUAGE_DIRECTIVE,
-    PUNCTUATION_DIRECTIVE,
-    HEADLINE_DIRECTIVE,
-    KEY_HIGHLIGHTS_DIRECTIVE,
-    STRUCTURE_DIRECTIVE,
-    ATTRIBUTION_POLICY_DIRECTIVE,
-    INTERNAL_LINKING_DIRECTIVE,
+    styleGuide,
     currency,
     conversational,
   ]
     .filter(Boolean)
     .join("\n\n");
 
+  const trimmedPack = pack.slice(0, 5);
   const user = [
     input.note?.trim() ? `EDITOR'S BRIEF / ANGLE:\n${input.note.trim()}` : null,
     `FORMAT: ${formatSlug}${input.breaking ? " (breaking / developing)" : ""}`,
     notes
       ? `${metaLines(input.meta)}${
           isAgentBrief ? "VERIFIED BRIEF:" : "SUBMITTED NOTES / BRIEF / TRANSCRIPT:"
-        }\n${notes.slice(0, 12000)}`
+        }\n${notes.slice(0, 8000)}`
       : null,
-    pack.length
-      ? `SUPPLIED SOURCE ARTICLES (${pack.length}):\n${pack
+    trimmedPack.length
+      ? `SUPPLIED SOURCE ARTICLES (${trimmedPack.length}):\n${trimmedPack
           .map(
             (s, i) =>
               `[${i + 1}] ${s.source} — ${s.title}\nURL: ${s.url}\n${
                 s.excerpt
-                  ? s.excerpt.slice(0, 4000)
+                  ? s.excerpt.slice(0, 1800)
                   : "(Full page text unavailable — cite conservatively only if supported by other notes.)"
               }`,
           )
@@ -750,6 +752,7 @@ ${
       system,
       user,
       maxTokens: 4_096,
+      thinkingLevel: "low",
       timeoutMs: 60_000,
       schema: {
         type: "object",

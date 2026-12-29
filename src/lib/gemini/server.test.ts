@@ -199,4 +199,55 @@ describe("gemini server helpers", () => {
     expect(res.data.headline).toBe("Resilient Draft");
     expect(isModelRateLimited("gemini-4-hydrogen")).toBe(true);
   });
+
+  it("reports depleted prepayment credits clearly on 402 errors", async () => {
+    createMock.mockRejectedValueOnce(
+      Object.assign(new Error("402 Your prepayment credits are depleted."), { status: 402 }),
+    );
+
+    await expect(
+      geminiJsonWithUsage<{ headline: string }>({
+        model: GEMINI_MODELS.text,
+        system: "Return JSON.",
+        user: "Draft.",
+      }),
+    ).rejects.toMatchObject({
+      status: 402,
+      message: expect.stringMatching(/prepayment credits are depleted/i),
+    });
+  });
+
+  it("forwards thinking_level and safely upgrades minimal to low on gemini-4 models", async () => {
+    createMock
+      .mockResolvedValueOnce({
+        status: "completed",
+        output_text: '{"ok":true}',
+        usage: { total_input_tokens: 10, total_output_tokens: 5 },
+      })
+      .mockResolvedValueOnce({
+        status: "completed",
+        output_text: '{"ok":true}',
+        usage: { total_input_tokens: 10, total_output_tokens: 5 },
+      });
+
+    await geminiJsonWithUsage<{ ok: boolean }>({
+      model: GEMINI_MODELS.text,
+      system: "Return JSON.",
+      user: "Ping.",
+      thinkingLevel: "minimal",
+    });
+    await geminiJsonWithUsage<{ ok: boolean }>({
+      model: GEMINI_MODELS.hydrogen,
+      system: "Return JSON.",
+      user: "Ping.",
+      thinkingLevel: "minimal",
+    });
+
+    expect((createMock.mock.calls[0]?.[0] as Record<string, unknown>)["generation_config"]).toEqual(
+      { thinking_level: "minimal" },
+    );
+    expect((createMock.mock.calls[1]?.[0] as Record<string, unknown>)["generation_config"]).toEqual(
+      { thinking_level: "low" },
+    );
+  });
 });
