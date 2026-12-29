@@ -497,6 +497,11 @@ export async function aiJson<T>(opts: {
    * is spent, so the newsroom degrades in cost rather than in output.
    */
   essential?: boolean;
+  /**
+   * Free-tier editor tool call (gemini-helium / gemini-3.5-flash-lite).
+   * Bypasses daily spend/call caps so free-tier writing always runs without paid credits.
+   */
+  freeTier?: boolean;
   /** Per-attempt Gemini request timeout in ms (defaults to AI_TIMEOUT_MS). */
   timeoutMs?: number;
   /** Max retry attempts on transient 429/5xx errors (defaults to 3). */
@@ -545,7 +550,7 @@ export async function aiJson<T>(opts: {
     }
   }
 
-  if (costCfg.enabled && (await overBudget())) {
+  if (!opts.freeTier && costCfg.enabled && (await overBudget())) {
     const stopEverything = costCfg.over_budget_mode === "stop";
     if (stopEverything || !opts.essential) {
       void recordUsage({ name: opts.name, tier, model, skipped: 1 });

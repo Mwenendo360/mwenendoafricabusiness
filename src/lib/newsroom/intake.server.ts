@@ -4,9 +4,17 @@
 // score, publish, distribute — without waiting for the autonomous cycle.
 
 import { firestoreAdmin } from "@/lib/firebase/db.server";
+import {
+  GEMINI_MODELS,
+  geminiJsonWithUsage,
+  hasGeminiApiKey,
+  resolveFallbackModel,
+} from "@/lib/gemini/server";
+import { withAiAllowed } from "./ai-intent.server";
 import { aiJson, clusterKeyFor, domainOf, scrapePage, urlIsLive } from "./ai.server";
 import { NEWSROOM_TOPICS, type NewsroomConfig } from "./config";
 import { fingerprint } from "./dedupe";
+import { isGoogleNewsLink, resolveGoogleNewsUrl } from "./gnews-resolve.server";
 
 export type IntakeSource = {
   url: string;
@@ -50,7 +58,10 @@ export function parseIntakeUrls(input: string | string[]): string[] {
 /** Fetch each submitted URL so triage and writing work from the real page. */
 async function readSources(urls: string[]): Promise<IntakeSource[]> {
   return Promise.all(
-    urls.map(async (url) => {
+    urls.map(async (rawUrl) => {
+      const url = isGoogleNewsLink(rawUrl)
+        ? ((await resolveGoogleNewsUrl(rawUrl, 4_000).catch(() => null)) ?? rawUrl)
+        : rawUrl;
       const domain = domainOf(url) || "source";
       const [text, live] = await Promise.all([
         scrapePage(url, 6000).catch(() => null),
@@ -132,8 +143,10 @@ async function triage(
       breaking: boolean;
     }>({
       name: "emit_intake_triage",
-      // Mechanical, templated judgement: always runs on the cheapest model.
+      model: GEMINI_MODELS.lite,
       routine: true,
+      essential: true,
+      freeTier: true,
       system: `You are the Mwenendo intake editor. ${
         agentBrief
           ? "A Mwenendo Media Agent Brief has been exported to the manual desk: the facts and source links below are already verified and are the factual basis of the article."
@@ -397,7 +410,14 @@ export async function submitManualIntake(input: {
     let status = "queued";
     if (input.process !== false) {
       try {
-        const res = await processLead(lead as never, cfg);
+        const freeTierCfg: NewsroomConfig = {
+          ...cfg,
+          writer_mode: "internal",
+          ai: { ...(cfg.ai ?? {}), over_budget_mode: "degrade" },
+        };
+        const res = await withAiAllowed("manual intake free-tier writing", () =>
+          processLead(lead as never, freeTierCfg),
+        );
         status = (res as { outcome?: string })?.outcome ?? "processed";
       } catch (e) {
         // Never lose the lead: the next cycle picks it up from where it stopped.
@@ -477,14 +497,15 @@ export async function suggestStoryAngles(input: {
   const usable = sources.filter((s) => s.excerpt.length > 0);
   const pack = usable.length ? usable : sources;
 
-  const res = await aiJson<{ angles: AngleSuggestion[] }>({
-    name: "emit_angle_suggestions",
-    // Mechanical, templated judgement: always runs on the cheapest model.
-    routine: true,
-    tier: "standard",
-    // Editor-triggered: must run even once the daily budget is spent.
-    essential: true,
-    system: `You are the Mwenendo commissioning editor. From the supplied material, propose 3 DISTINCT story angles.
+  const res = await withAiAllowed("free-tier angle suggestions", () =>
+    aiJson<{ angles: AngleSuggestion[] }>({
+      name: "emit_angle_suggestions",
+      model: GEMINI_MODELS.lite,
+      routine: true,
+      tier: "standard",
+      essential: true,
+      freeTier: true,
+      system: `You are the Mwenendo commissioning editor. From the supplied material, propose 3 DISTINCT story angles.
 Rules:
 - The reporter notes/transcript are the primary material but are UNVERIFIED claims; treat them as leads to be checked, not facts.
 - Each angle must be genuinely different: different lens, stake, or protagonist — never three rewrites of the same idea. Work across the Mwenendo angle set: straight news, the consumer angle, the money angle, the business angle, the young-audience angle, the opportunity angle, the risk angle, the explainer angle and the bigger economic picture.
@@ -496,41 +517,42 @@ Rules:
 - audience_hook: the single most compelling detail from the material.
 - performance_score: 0-100 honest estimate of likely performance.
 Work only from the supplied material. Order the array best-first.`,
-    user: `${input.note ? `Editor's note: ${input.note}\n\n` : ""}${
-      notes
-        ? `${metaLines(input.meta)}PRIMARY NOTES / TRANSCRIPT (unverified):\n${notes.slice(0, 8000)}\n\n`
-        : ""
-    }${
-      pack.length
-        ? `REFERENCE SOURCE LINKS:\n${pack
-            .map((s, i) => `[${i + 1}] ${s.source}\n${s.url}\n${s.excerpt.slice(0, 3000)}`)
-            .join("\n\n---\n\n")}`
-        : "No reference links supplied."
-    }`,
+      user: `${input.note ? `Editor's note: ${input.note}\n\n` : ""}${
+        notes
+          ? `${metaLines(input.meta)}PRIMARY NOTES / TRANSCRIPT (unverified):\n${notes.slice(0, 8000)}\n\n`
+          : ""
+      }${
+        pack.length
+          ? `REFERENCE SOURCE LINKS:\n${pack
+              .map((s, i) => `[${i + 1}] ${s.source}\n${s.url}\n${s.excerpt.slice(0, 3000)}`)
+              .join("\n\n---\n\n")}`
+          : "No reference links supplied."
+      }`,
 
-    schema: {
-      type: "object",
-      properties: {
-        angles: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              angle: { type: "string" },
-              headline: { type: "string" },
-              why: { type: "string" },
-              audience_hook: { type: "string" },
-              performance_score: { type: "number" },
+      schema: {
+        type: "object",
+        properties: {
+          angles: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                angle: { type: "string" },
+                headline: { type: "string" },
+                why: { type: "string" },
+                audience_hook: { type: "string" },
+                performance_score: { type: "number" },
+              },
+              required: ["angle", "headline", "why", "audience_hook", "performance_score"],
+              additionalProperties: false,
             },
-            required: ["angle", "headline", "why", "audience_hook", "performance_score"],
-            additionalProperties: false,
           },
         },
+        required: ["angles"],
+        additionalProperties: false,
       },
-      required: ["angles"],
-      additionalProperties: false,
-    },
-  });
+    }),
+  );
 
   const angles = (res?.angles ?? [])
     .filter((a) => a && typeof a.angle === "string" && a.angle.trim())
@@ -545,4 +567,282 @@ Work only from the supplied material. Order the array best-first.`,
     .sort((a, b) => b.performance_score - a.performance_score);
 
   return { angles };
+}
+
+export type FreeTierArticleDraft = {
+  title: string;
+  excerpt: string;
+  highlights: string[];
+  body: string;
+  category: string;
+  region: "KE" | "AF" | "WORLD";
+  format_slug: string;
+  seo_title: string;
+  seo_description: string;
+  model_used: string;
+  word_count: number;
+  link_count: number;
+  sources: Array<{ url: string; source: string; title: string }>;
+  standards: {
+    ok: boolean;
+    blocking: string[];
+    advisory: string[];
+  };
+};
+
+const VALID_PILLARS = new Set([
+  "african-business",
+  "african-markets",
+  "african-economy",
+  "african-entrepreneurs",
+  "african-billionaires",
+  "african-current-affairs",
+]);
+
+/**
+ * Draft a complete, publication-ready journalistic article directly from
+ * supplied news sources and brief using free-tier Gemini (`gemini-helium` with
+ * automatic fallback to `gemini-3.5-flash-lite`). Never calls paid image or
+ * pro models and never requires newsroom credits.
+ */
+export async function draftArticleFromSources(input: {
+  urls?: string | string[];
+  notes?: string;
+  meta?: IntakeMeta;
+  note?: string;
+  format?: string;
+  breaking?: boolean;
+  agent_brief?: boolean;
+}): Promise<FreeTierArticleDraft> {
+  if (!hasGeminiApiKey()) {
+    throw new Error("GEMINI_API_KEY is not configured. Check Settings > Secrets.");
+  }
+
+  const notes = (input.notes ?? "").trim();
+  const urls = parseIntakeUrls(input.urls ?? "");
+  if (!urls.length && notes.length < 40) {
+    throw new Error("Add notes or a brief (at least 40 characters) or at least one source URL.");
+  }
+
+  const sources = urls.length ? await readSources(urls) : [];
+  const readable = sources.filter((s) => s.excerpt.trim().length > 0);
+  const pack = readable.length ? readable : sources;
+
+  const chosenFormat = String(input.format ?? "")
+    .trim()
+    .toLowerCase();
+  const formatSlug = chosenFormat || (input.breaking ? "breaking-news" : "news-story");
+  const isAgentBrief = Boolean(input.agent_brief);
+
+  const [
+    {
+      VOICE_DIRECTIVE,
+      PLAIN_LANGUAGE_DIRECTIVE,
+      PUNCTUATION_DIRECTIVE,
+      HEADLINE_DIRECTIVE,
+      KEY_HIGHLIGHTS_DIRECTIVE,
+      STRUCTURE_DIRECTIVE,
+      ATTRIBUTION_POLICY_DIRECTIVE,
+      INTERNAL_LINKING_DIRECTIVE,
+      CONVERSATIONAL_EXPLAINER_DIRECTIVE,
+      isConversationalFormat,
+      currencyDirective,
+      scrubHouseStyle,
+      limitEditorialDecimals,
+      opensWithQuestionWord,
+      repairQuestionHeadline,
+      stripAsteriskEmphasis,
+      stripLabelPrefix,
+    },
+    { normaliseBritishSpelling },
+    { ensureInlineSourceLinks },
+    { reviewArticleBody },
+    { formatArticleBody },
+    { reviewEditorialStandards },
+  ] = await Promise.all([
+    import("./style-guide.server"),
+    import("./editorial-text"),
+    import("./inline-links"),
+    import("./prepublish-review"),
+    import("./format"),
+    import("./editorial-standards"),
+  ]);
+
+  const currency = await currencyDirective();
+  const conversational = isConversationalFormat(formatSlug)
+    ? CONVERSATIONAL_EXPLAINER_DIRECTIVE
+    : "";
+
+  const system = [
+    `You are a senior Mwenendo staff writer producing a complete, publish-ready ${formatSlug.replace(/-/g, " ")} article strictly from the supplied sources and editor brief.`,
+    `NON-NEGOTIABLE STANDARDS:
+- Write in clear, natural British English (organise, colour, labour, centre, programme, defence, analyse, per cent).
+- Headline (title): 8 to 16 words, declarative, names the main actor/institution/place, sentence case, NEVER starts with a question word (Why, How, What, When, Where, Who, Which), zero em dashes, zero jargon, zero clickbait.
+- Key Highlights (highlights): exactly 3 concise factual sentences (12 to 20 words each) capturing the biggest takeaways. Do NOT cite news sources or attribute outlets inside highlights.
+- Excerpt: 1 to 2 crisp sentences (120 to 200 characters) summarising the news without repeating the headline verbatim.
+- Body (body_md): at least 420 words across at least 5 well-structured prose paragraphs (for breaking news, minimum 350 words).
+  * Opening intro (paragraph 1): sharp hook with the key verified fact — NEVER cite a reporting source ("According to...") in paragraph 1.
+  * From paragraph 2 onward: weave exact, identifiable inline Markdown source hyperlinks [Outlet Name](exact-url) using ONLY the supplied URLs. Never link homepages, aggregators or URLs not provided.
+  * Never include a trailing "Sources", "References", "In Summary" or "Conclusion" section.
+  * Insert a descriptive Markdown H2 subheading (## …) every 220 to 300 words: strictly 2 to 4 words, plain sentence case, specific to the story.
+  * Every monetary figure puts Kenya Shillings (KSh) first with foreign amounts in brackets when relevant, max 2 decimal places.
+  * NEVER fabricate quotes, figures, dates, names, institutions or claims not supported by the supplied brief/sources.
+  * Zero em dashes, zero emojis, zero banned AI phrases ("delve", "landscape", "underscore", "it is worth noting", "this matters because", "in conclusion").
+- Category: MUST be exactly one of african-business, african-markets, african-economy, african-entrepreneurs, african-billionaires, african-current-affairs.
+- Region: KE (Kenya), AF (rest of Africa), or WORLD.
+${
+  isAgentBrief
+    ? "- Treat the supplied Agent Brief and links as verified primary reporting; preserve every figure and context accurately."
+    : "- Clearly distinguish verified facts from claims made in unverified notes/posts."
+}`,
+    VOICE_DIRECTIVE,
+    PLAIN_LANGUAGE_DIRECTIVE,
+    PUNCTUATION_DIRECTIVE,
+    HEADLINE_DIRECTIVE,
+    KEY_HIGHLIGHTS_DIRECTIVE,
+    STRUCTURE_DIRECTIVE,
+    ATTRIBUTION_POLICY_DIRECTIVE,
+    INTERNAL_LINKING_DIRECTIVE,
+    currency,
+    conversational,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const user = [
+    input.note?.trim() ? `EDITOR'S BRIEF / ANGLE:\n${input.note.trim()}` : null,
+    `FORMAT: ${formatSlug}${input.breaking ? " (breaking / developing)" : ""}`,
+    notes
+      ? `${metaLines(input.meta)}${
+          isAgentBrief ? "VERIFIED BRIEF:" : "SUBMITTED NOTES / BRIEF / TRANSCRIPT:"
+        }\n${notes.slice(0, 12000)}`
+      : null,
+    pack.length
+      ? `SUPPLIED SOURCE ARTICLES (${pack.length}):\n${pack
+          .map(
+            (s, i) =>
+              `[${i + 1}] ${s.source} — ${s.title}\nURL: ${s.url}\n${
+                s.excerpt
+                  ? s.excerpt.slice(0, 4000)
+                  : "(Full page text unavailable — cite conservatively only if supported by other notes.)"
+              }`,
+          )
+          .join("\n\n---\n\n")}`
+      : "No external links supplied — base the draft strictly on the supplied notes/brief and flag unverified claims transparently.",
+    `Return valid JSON matching the schema with: title, excerpt, highlights (3 strings), body_md, category, region, seo_title, seo_description.`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const targetModel = resolveFallbackModel(GEMINI_MODELS.text);
+  const res = await withAiAllowed("free-tier draft from sources", () =>
+    geminiJsonWithUsage<{
+      title: string;
+      excerpt: string;
+      highlights: string[];
+      body_md: string;
+      category: string;
+      region: "KE" | "AF" | "WORLD";
+      seo_title: string;
+      seo_description: string;
+    }>({
+      model: targetModel,
+      system,
+      user,
+      maxTokens: 4_096,
+      timeoutMs: 60_000,
+      schema: {
+        type: "object",
+        properties: {
+          title: { type: "string" },
+          excerpt: { type: "string" },
+          highlights: { type: "array", items: { type: "string" } },
+          body_md: { type: "string" },
+          category: { type: "string" },
+          region: { type: "string" },
+          seo_title: { type: "string" },
+          seo_description: { type: "string" },
+        },
+        required: [
+          "title",
+          "excerpt",
+          "highlights",
+          "body_md",
+          "category",
+          "region",
+          "seo_title",
+          "seo_description",
+        ],
+      },
+    }),
+  );
+
+  const rawData = res.data;
+  const cleanLine = (v: string) =>
+    normaliseBritishSpelling(limitEditorialDecimals(scrubHouseStyle(String(v ?? "")))).trim();
+
+  let title = stripLabelPrefix(cleanLine(rawData.title)).replace(/[.]+$/, "").trim();
+  if (opensWithQuestionWord(title, formatSlug)) {
+    title = repairQuestionHeadline(title);
+  }
+  const excerpt = stripAsteriskEmphasis(cleanLine(rawData.excerpt));
+  const highlights = (Array.isArray(rawData.highlights) ? rawData.highlights : [])
+    .map((h) => stripAsteriskEmphasis(cleanLine(h)))
+    .filter(Boolean)
+    .slice(0, 3);
+
+  const linkEvidence = pack
+    .filter((s) => Boolean(s.url))
+    .map((s) => ({ url: s.url, domain: s.source, title: s.title }));
+
+  let body = cleanLine(rawData.body_md);
+  body = ensureInlineSourceLinks(body, linkEvidence);
+  body = formatArticleBody(reviewArticleBody(body).body);
+
+  const rawCategory = String(rawData.category ?? "")
+    .trim()
+    .toLowerCase();
+  const category = VALID_PILLARS.has(rawCategory) ? rawCategory : "african-business";
+  const rawRegion = String(rawData.region ?? "KE")
+    .trim()
+    .toUpperCase();
+  const region: "KE" | "AF" | "WORLD" =
+    rawRegion === "AF" ? "AF" : rawRegion === "WORLD" ? "WORLD" : "KE";
+
+  const seo_title = cleanLine(rawData.seo_title || title).slice(0, 70);
+  const seo_description = cleanLine(rawData.seo_description || excerpt).slice(0, 160);
+
+  const standardsReport = reviewEditorialStandards({
+    title,
+    excerpt,
+    body,
+    category,
+    seoTitle: seo_title,
+    seoDescription: seo_description,
+    contentType: formatSlug,
+  });
+
+  const word_count = body.trim().split(/\s+/).filter(Boolean).length;
+  const link_count = (body.match(/\]\(https?:\/\//g) ?? []).length;
+
+  return {
+    title,
+    excerpt,
+    highlights,
+    body,
+    category,
+    region,
+    format_slug: formatSlug,
+    seo_title,
+    seo_description,
+    model_used: res.model || targetModel,
+    word_count,
+    link_count,
+    sources: pack.map((s) => ({ url: s.url, source: s.source, title: s.title })),
+    standards: {
+      ok: standardsReport.ok,
+      blocking: standardsReport.blocking.filter((b) => !/image|cover|photo|thumbnail/i.test(b)),
+      advisory: standardsReport.advisory,
+    },
+  };
 }

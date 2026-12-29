@@ -2,13 +2,28 @@ import { useEffect, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 
+import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
-import { Loader2, Send, Sparkles, Link2, Zap, Lightbulb, TrendingUp } from "lucide-react";
+import {
+  CheckCircle2,
+  Copy,
+  FileText,
+  Loader2,
+  PenSquare,
+  Send,
+  Sparkles,
+  Link2,
+  Zap,
+  Lightbulb,
+  TrendingUp,
+} from "lucide-react";
 import {
   submitNewsIntake,
   commissionEvergreen,
   suggestIntakeAngles,
+  draftFromSourcesNow,
 } from "@/lib/newsroom/commandcentre.functions";
+import { createPost } from "@/lib/news-posts.functions";
 import { MediaIntakePanel } from "@/components/news/MediaIntakePanel";
 import { OpinionDeskPanel } from "@/components/news/OpinionDeskPanel";
 import { isOpinionFormat } from "@/lib/newsroom/opinion-desk.functions";
@@ -51,15 +66,40 @@ type AngleSuggestion = {
   performance_score: number;
 };
 
+type FreeDraftPreview = {
+  title: string;
+  excerpt: string;
+  highlights: string[];
+  body: string;
+  category: string;
+  region: "KE" | "AF" | "WORLD";
+  format_slug: string;
+  seo_title: string;
+  seo_description: string;
+  model_used: string;
+  word_count: number;
+  link_count: number;
+  sources: Array<{ url: string; source: string; title: string }>;
+  standards: {
+    ok: boolean;
+    blocking: string[];
+    advisory: string[];
+  };
+};
+
 /**
- * Human-directed news desk: an admin pastes credible source URLs and the
- * pipeline runs immediately — research, write, fact-check, score, publish,
- * distribute.
+ * Human-directed news desk: an admin pastes credible source URLs and a brief
+ * and can either draft a complete journalistic article immediately using
+ * free-tier AI (`gemini-helium` / `gemini-3.5-flash-lite`) or queue it into
+ * the autonomous pipeline — no paid credits required.
  */
 export function IntakePanel({ onDone }: { onDone?: () => void }) {
+  const navigate = useNavigate();
   const intakeFn = useServerFn(submitNewsIntake);
   const evergreenFn = useServerFn(commissionEvergreen);
   const anglesFn = useServerFn(suggestIntakeAngles);
+  const draftFn = useServerFn(draftFromSourcesNow);
+  const createPostFn = useServerFn(createPost);
 
   const [opinionDeskSlug, setOpinionDeskSlug] = useState<string | null>(null);
   const [notes, setNotes] = useState("");
@@ -79,6 +119,7 @@ export function IntakePanel({ onDone }: { onDone?: () => void }) {
   const [results, setResults] = useState<IntakeResult[]>([]);
   const [angles, setAngles] = useState<AngleSuggestion[]>([]);
   const [chosenAngles, setChosenAngles] = useState<string[]>([]);
+  const [freeDraft, setFreeDraft] = useState<FreeDraftPreview | null>(null);
 
   const toggleAngle = (angle: string) =>
     setChosenAngles((prev) =>
@@ -164,6 +205,60 @@ export function IntakePanel({ onDone }: { onDone?: () => void }) {
     onError: (e) => toast.error(e instanceof Error ? e.message : "Could not suggest angles"),
   });
 
+  const draftM = useMutation({
+    mutationFn: () =>
+      draftFn({
+        data: {
+          urls: urls || undefined,
+          notes: notes.trim() || undefined,
+          meta: Object.keys(meta).length ? meta : undefined,
+          note: note.trim() || chosenAngles[0] || undefined,
+          format: format || undefined,
+          breaking,
+          agent_brief: agentBrief || undefined,
+        },
+      }),
+    onSuccess: (r) => {
+      const draft = r as FreeDraftPreview;
+      setFreeDraft(draft);
+      toast.success(
+        `Draft ready (${draft.word_count} words · ${draft.model_used}, no credits used)`,
+      );
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not draft article"),
+  });
+
+  const openEditorM = useMutation({
+    mutationFn: async (draft: FreeDraftPreview) => {
+      const highlightsBlock = draft.highlights.length
+        ? `## Key highlights\n\n${draft.highlights.map((h) => `- ${h}`).join("\n")}\n\n`
+        : "";
+      const created = await createPostFn({
+        data: {
+          title: draft.title.slice(0, 200),
+          excerpt: draft.excerpt.slice(0, 500) || null,
+          body: `${highlightsBlock}${draft.body}`.trim(),
+          category: draft.category as never,
+          tags: [],
+          surfaces: ["news" as never],
+          author_name: "Mwenendo",
+          content_type: draft.format_slug,
+        },
+      });
+      return created.post?.id as string | undefined;
+    },
+    onSuccess: (postId) => {
+      onDone?.();
+      if (postId) {
+        toast.success("Draft saved — opening editor");
+        void navigate({ to: "/news/edit/$id", params: { id: postId } });
+      } else {
+        toast.success("Draft saved");
+      }
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not save draft"),
+  });
+
   const evergreenM = useMutation({
     mutationFn: () => evergreenFn({ data: { limit: 1 } }),
     onSuccess: () => {
@@ -176,9 +271,14 @@ export function IntakePanel({ onDone }: { onDone?: () => void }) {
   return (
     <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
       <div className="rounded-2xl border border-border bg-card p-4 shadow-soft">
-        <div className="mb-1 flex items-center gap-2">
-          <Link2 className="h-4 w-4 text-primary" />
-          <h2 className="text-sm font-bold">News source intake</h2>
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Link2 className="h-4 w-4 text-primary" />
+            <h2 className="text-sm font-bold">News source intake</h2>
+          </div>
+          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+            <Sparkles className="h-3 w-3" /> Free AI · No credits required
+          </span>
         </div>
         {agentBrief ? (
           <div className="mb-3 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs">
@@ -384,23 +484,118 @@ export function IntakePanel({ onDone }: { onDone?: () => void }) {
                   ? `${urlCount} source${urlCount === 1 ? "" : "s"} · treated as a lead, verified before publication`
                   : "Add notes or a link"}
           </span>
-          <button
-            onClick={() => submitM.mutate()}
-            disabled={submitM.isPending || !canSubmit}
-            className="ml-auto inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-bold text-primary-foreground disabled:opacity-50"
-          >
-            {submitM.isPending ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Send className="h-3.5 w-3.5" />
-            )}
-            {submitM.isPending
-              ? "Writing…"
-              : chosenAngles.length > 1
-                ? `Write ${chosenAngles.length} articles now`
-                : "Submit & write now"}
-          </button>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => draftM.mutate()}
+              disabled={draftM.isPending || !canSubmit}
+              className="inline-flex items-center gap-2 rounded-lg border border-primary/40 bg-primary/10 px-3.5 py-2 text-xs font-bold text-primary hover:bg-primary/15 disabled:opacity-50"
+              title="Draft a complete journalistic article straight from these sources and brief using free-tier Gemini (no credits required)"
+            >
+              {draftM.isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <PenSquare className="h-3.5 w-3.5" />
+              )}
+              {draftM.isPending ? "Drafting…" : "Write article now (free AI)"}
+            </button>
+            <button
+              onClick={() => submitM.mutate()}
+              disabled={submitM.isPending || !canSubmit}
+              className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-bold text-primary-foreground disabled:opacity-50"
+            >
+              {submitM.isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )}
+              {submitM.isPending
+                ? "Writing…"
+                : chosenAngles.length > 1
+                  ? `Write ${chosenAngles.length} articles now`
+                  : "Submit & write now"}
+            </button>
+          </div>
         </div>
+
+        {freeDraft && (
+          <div className="mt-4 space-y-3 rounded-xl border border-primary/30 bg-surface p-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <p className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Free AI Draft · {freeDraft.model_used} · {freeDraft.word_count} words ·{" "}
+                  {freeDraft.link_count} inline link{freeDraft.link_count === 1 ? "" : "s"}
+                </p>
+                <h3 className="mt-1 text-base font-bold leading-snug">{freeDraft.title}</h3>
+                <p className="mt-1 text-xs text-muted-foreground">{freeDraft.excerpt}</p>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const md = [
+                      `# ${freeDraft.title}`,
+                      "",
+                      freeDraft.excerpt,
+                      "",
+                      ...(freeDraft.highlights.length
+                        ? [
+                            "## Key highlights",
+                            "",
+                            ...freeDraft.highlights.map((h) => `- ${h}`),
+                            "",
+                          ]
+                        : []),
+                      freeDraft.body,
+                    ].join("\n");
+                    await navigator.clipboard.writeText(md);
+                    toast.success("Article copied as Markdown");
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1.5 text-[11px] font-semibold hover:bg-muted"
+                >
+                  <Copy className="h-3.5 w-3.5" /> Copy markdown
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openEditorM.mutate(freeDraft)}
+                  disabled={openEditorM.isPending}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-[11px] font-bold text-primary-foreground disabled:opacity-50"
+                >
+                  {openEditorM.isPending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FileText className="h-3.5 w-3.5" />
+                  )}
+                  Save &amp; open in editor
+                </button>
+              </div>
+            </div>
+
+            {freeDraft.highlights.length > 0 && (
+              <div className="rounded-lg border border-border bg-card p-3">
+                <p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
+                  Key highlights
+                </p>
+                <ul className="mt-1.5 space-y-1 text-xs">
+                  {freeDraft.highlights.map((h, i) => (
+                    <li key={i}>• {h}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="max-h-[360px] overflow-y-auto whitespace-pre-wrap rounded-lg border border-border bg-card p-3 text-xs leading-relaxed">
+              {freeDraft.body}
+            </div>
+
+            {freeDraft.standards.blocking.length > 0 && (
+              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-800 dark:text-amber-300">
+                Check before publishing: {freeDraft.standards.blocking.join(" · ")}
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="mt-4">
           <MediaIntakePanel

@@ -55,7 +55,7 @@ const CategoryEnum = z.enum([
   "education",
 ]);
 
-// AI requests run through `@/lib/gemini/server` (`GEMINI_MODELS.text` / `GEMINI_MODELS.pro`).
+// AI requests run through `@/lib/gemini/server` (`GEMINI_MODELS.text`, free-tier with lite fallback).
 
 async function styleGuideText(
   tone: z.infer<typeof ToneEnum>,
@@ -858,7 +858,7 @@ ${await styleGuideText(data.tone, data.styleGuide, data.kind)}`;
       .join("\n\n");
 
     const raw = await geminiJson<z.infer<typeof VideoArticleSchema>>({
-      model: GEMINI_MODELS.pro,
+      model: GEMINI_MODELS.text,
       system,
       user: `${userParts}\n\nReturn JSON: { "headline": string, "lead": string, "body": string, "summary": string, "key_points": [string] }.`,
       schema: {
@@ -1041,7 +1041,7 @@ ${await styleGuideText(data.tone, data.styleGuide, data.kind)}`;
       .join("\n\n");
 
     const raw = await geminiJson<z.infer<typeof SocialArticleSchema>>({
-      model: GEMINI_MODELS.pro,
+      model: GEMINI_MODELS.text,
       system,
       user: `${userParts}\n\nReturn JSON: { "headline": string, "lead": string, "body": string, "summary": string, "key_points": [string] }.`,
       schema: {
@@ -1852,7 +1852,7 @@ ${await styleGuideText(data.tone, data.styleGuide, data.kind)}`;
     });
 
     const raw = await geminiMultimodalJson<z.infer<typeof UploadArticleSchema>>({
-      model: GEMINI_MODELS.pro,
+      model: GEMINI_MODELS.text,
       system,
       parts: content,
       schema: {

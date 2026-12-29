@@ -2873,11 +2873,54 @@ export const suggestIntakeAngles = createServerFn({ method: "POST" })
       const msg = err instanceof Error ? err.message : "Could not suggest angles";
       if (err instanceof Error && err.name === "AiBudgetExceeded") {
         throw new Error(
-          "Daily AI budget reached. Raise the cap in AI cost control, or write the angle manually.",
+          "Daily AI budget reached. Use free-tier drafting or write the angle manually.",
         );
       }
       throw new Error(msg);
     }
+  });
+
+/**
+ * Draft a complete journalistic article straight from supplied news sources and
+ * editor brief on the free Gemini tier (gemini-helium / gemini-3.5-flash-lite).
+ * Requires no paid API credits and works whether Firestore is connected or not.
+ */
+export const draftFromSourcesNow = createServerFn({ method: "POST" })
+  .middleware([requireFirebaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        urls: z.string().max(4000).optional(),
+        notes: z.string().max(20000).optional(),
+        meta: z
+          .object({
+            source_name: z.string().max(200).optional(),
+            account: z.string().max(200).optional(),
+            platform: z.string().max(100).optional(),
+            published_at: z.string().max(60).optional(),
+            captured_at: z.string().max(60).optional(),
+          })
+          .optional(),
+        note: z.string().max(600).optional(),
+        format: z.string().max(40).optional(),
+        breaking: z.boolean().optional(),
+        agent_brief: z.boolean().optional(),
+      })
+      .parse(d),
+  )
+  .handler(async ({ context, data }) => {
+    await assertAdmin(context.userId, context.claims, context.db);
+    const { draftArticleFromSources } = await import("./intake.server");
+    const res = await draftArticleFromSources({
+      urls: data.urls,
+      notes: data.notes,
+      meta: data.meta,
+      note: data.note,
+      format: data.format,
+      breaking: data.breaking,
+      agent_brief: data.agent_brief,
+    });
+    return JSON.parse(JSON.stringify(res)) as typeof res;
   });
 
 /**
