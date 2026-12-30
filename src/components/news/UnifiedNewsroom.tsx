@@ -29,7 +29,6 @@ import {
 import {
   getNewsroomOverview,
   saveNewsroomSettings,
-  runNewsroomNow,
   updateLeadStatus,
   upsertNewsroomSource,
   deleteNewsroomSource,
@@ -383,7 +382,6 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
   useCardImageWorker(true);
   const overviewFn = useServerFn(getNewsroomOverview);
   const saveFn = useServerFn(saveNewsroomSettings);
-  const runFn = useServerFn(runNewsroomNow);
 
   const leadFn = useServerFn(updateLeadStatus);
   const sourceFn = useServerFn(upsertNewsroomSource);
@@ -492,14 +490,6 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
       toast.success("Newsroom settings saved");
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Save failed"),
-  });
-  const runM = useMutation({
-    mutationFn: () => runFn({ data: { maxLeads: 3 } }),
-    onSuccess: () => {
-      invalidate();
-      toast.success("Newsroom cycle complete");
-    },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Run failed"),
   });
 
   const syncSourcesM = useMutation({
@@ -844,19 +834,6 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                 <ExternalLink className="h-3.5 w-3.5" />{" "}
                 <span className="hidden 2xl:inline">Website</span>
               </Link>
-              <button
-                onClick={() => runM.mutate()}
-                disabled={runM.isPending}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-2 text-xs font-semibold hover:bg-muted disabled:opacity-50"
-                title="Run one newsroom cycle now instead of waiting for the next scheduled one"
-              >
-                {runM.isPending ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-3.5 w-3.5" />
-                )}
-                Run cycle
-              </button>
               {isAdministrator && (
                 <button
                   onClick={() => saveM.mutate({ emergency_stop: !settings.emergency_stop })}

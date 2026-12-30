@@ -225,7 +225,7 @@ export function AutomationHealthPanel({
               className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-2 text-xs font-semibold hover:bg-muted disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isRunningTick ? "animate-spin" : ""}`} />
-              {isRunningTick ? "Running loop…" : "Run full loop now"}
+              {isRunningTick ? "Running…" : "Run now"}
             </button>
           )}
           {hasDetails && (
