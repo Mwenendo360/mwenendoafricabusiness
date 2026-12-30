@@ -101,8 +101,25 @@ const BANNED_AI_PHRASE_PATTERNS: RegExp[] = [
   /\b(?:this|that|the\s+[a-z0-9-]+)\s+matters\s+because\b/i,
   /\bfor\s+kenyans\s+and\s+businesses\b/i,
   /\bfor\s+kenyans,\s+businesses\b/i,
-  /\bit\s+is\s+worth\s+noting\s+that\b/i,
+  /\bit\s+is\s+(?:worth|important)\s+(?:noting|to\s+note)(?:\s+that)?\b/i,
   /\bonly\s+time\s+will\s+tell\b/i,
+  /\bin\s+conclusion\b/i,
+  /\bin\s+today'?s\s+(?:fast-paced|rapidly\s+changing)\s+world\b/i,
+  /\bdelve(?:\s+into|\s+deeper|\s+deep)?\b/i,
+  /\btapestry\b/i,
+  /\btestament\s+to\b/i,
+  /\bever-evolving\b/i,
+  /\bmultifaceted\b/i,
+  /\bnavigate\s+the\s+complexities\b/i,
+  /\bgame-changer\b/i,
+  /\bshed\s+light\s+on\b/i,
+  /\bpave\s+the\s+way\b/i,
+  /\btake\s+a\s+closer\s+look\b/i,
+  /\bdeep\s+dive\b/i,
+  /\bat\s+the\s+end\s+of\s+the\s+day\b/i,
+  /\bthe\s+jury\s+is\s+out\b/i,
+  /\bthe\s+mechanics\s+of\b/i,
+  /\bunderscore[sd]?\b/i,
 ];
 
 /** Detect canned AI transitional phrases prohibited by the Mwenendo desk style guide. */
@@ -398,5 +415,4 @@ export function checkStructure(input: {
   return { blocking, holding, stripped, advice };
 }
 
-export const STRUCTURE_ANTI_PATTERNS =
-  `STRUCTURE ANTI-PATTERNS (never do these): ${CONTENT_AUTHENTICITY_RULE} Never file thin briefs under 300 words or fewer than 3 prose paragraphs lacking background and context; never type 'Kicker:' in the body; never put a '# Key highlights' block in the body (highlights go only in \`excerpt\`, up to 3 single-sentence hooks of 12 to 18 words, one per line, never story summaries); never end the body with '## In Summary' or '## Summary' (In Summary is rendered from \`info_card\`); never use template subheadings such as 'What to watch next' or 'The road ahead'; keep every subheading to four words or fewer; never place a table, chart or infographic before the introduction and second paragraph; never write AI clichés like 'This matters because', 'The figure matters because', 'the X matters because', or 'For Kenyans and businesses'; never use vague attributions such as 'Recent reporting via Google News'; never cite or attribute a source in Key Highlights or the opening intro paragraph (begin source attribution from the second paragraph onward). Every money figure appears in KSh first with the foreign amount in brackets; the body links the primary source inline and at least one related Mwenendo story on https://mwenendoafrica.business.`;
+export const STRUCTURE_ANTI_PATTERNS = `STRUCTURE ANTI-PATTERNS (never do these): ${CONTENT_AUTHENTICITY_RULE} Never file thin briefs under 300 words or fewer than 3 prose paragraphs lacking background and context; never type 'Kicker:' in the body; never put a '# Key highlights' block in the body (highlights go only in \`excerpt\`, up to 3 single-sentence hooks of 12 to 18 words, one per line, never story summaries); never end the body with '## In Summary' or '## Summary' (In Summary is rendered from \`info_card\`); never use template subheadings such as 'What to watch next' or 'The road ahead'; keep every subheading to four words or fewer; never place a table, chart or infographic before the introduction and second paragraph; never write AI clichés like 'This matters because', 'The figure matters because', 'the X matters because', or 'For Kenyans and businesses'; never use vague attributions such as 'Recent reporting via Google News'; never cite or attribute a source in Key Highlights or the opening intro paragraph (begin source attribution from the second paragraph onward). Every money figure appears in KSh first with the foreign amount in brackets; the body links the primary source inline and at least one related Mwenendo story on https://mwenendoafrica.business.`;

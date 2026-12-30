@@ -322,13 +322,13 @@ STRUCTURE RULES (non-negotiable):
 - Length: ${wordTarget[format]} (hard floor: at least 300 words across at least 3 prose paragraphs; never write a thin brief under 300 words without verified background, context, and what led to the development).
 - Headline: 8 to 16 words, declarative, NEVER open with a question word (Why, How, What, When, Where, Who, Which), zero em dashes.
 - Lead field: a sharp single-sentence teaser Key Highlight (12 to 18 words) that complements the headline without repeating the opening paragraph or attributing any source.
-- Body opening intro (paragraph 1): draw the reader in with the verified news without citing any reporting source ("According to X"); begin exact, identifiable source attribution from paragraph two onward, and never use vague attributions such as "Recent reporting via Google News".
+- Inverted pyramid (mandatory): order facts from most to least important — (1) lead with core verified news (what, who, where, when) with zero source citation in paragraph 1; (2) supporting facts, figures and exact inline source attribution from paragraph 2 onward (never vague wording like "Recent reporting via Google News"); (3) significance and practical impact; (4) context and background; (5) what happens next.
 - Insert a story-specific Markdown H2 subheading (## …) every 250 to 300 words: two to four words (four words or fewer), catchy, descriptive, SEO-friendly, plain sentence case, never generic labels like "What happened?" or "The details".
 - Never insert tables, charts or infographics before the opening intro or the second paragraph; keep the first two paragraphs clean prose.
 - Include inline Markdown hyperlinks to credible primary sources (never link local media outlets; name them in plain prose) and no trailing "## Sources" or "## In Summary" block.
 - Every money amount puts Kenya Shillings (KSh) first, with the foreign figure in brackets, max two decimal places.
 - Plain Markdown only. Do not include the headline or a "Kicker:" line inside the body field.
-- Do not invent quotes, names, statistics, or sources. Zero em dashes, zero emoji, zero canned AI phrases ("this matters because", "it is important to note", "delve", "landscape", "underscore").
+- Do not invent quotes, names, statistics, or sources. Zero AI fluff, zero throat-clearing, zero em dashes, zero emoji, zero canned AI phrases ("this matters because", "it is important/worth noting", "delve", "landscape", "underscore", "crucial", "tapestry", "testament to", "in conclusion", "only time will tell").
 
 ${sourcesBlock}
 
@@ -834,14 +834,14 @@ STRUCTURE RULES (non-negotiable):
 - Length target: ${lengthTarget[data.length]}.
 - Headline: 8 to 16 words, declarative, NEVER open with a question word (Why, How, What, When, Where, Who, Which), zero em dashes.
 - Lead field: a single-sentence Key Highlight teaser (12 to 18 words) that draws the reader in without repeating the opening paragraph or citing sources.
-- Opening body intro (paragraph 1): crisp hook introducing what happened without citing a reporting source in paragraph 1; place exact, identifiable inline attribution from paragraph two onward, and never use vague attributions ("via Google News").
+- Inverted pyramid (mandatory): core verified news first (paragraph 1, zero source citation), then supporting evidence/figures and inline attribution from paragraph 2 onward (never vague wording like "via Google News"), then significance/impact, context/background, and what happens next.
 - Insert a story-specific Markdown H2 (## …) subheading every 250 to 300 words: two to four words (four words or fewer), catchy, descriptive, SEO-friendly, plain sentence case, never generic labels like "What happened?" or "The details".
 - Never place tables, charts or infographics before the introduction or the second paragraph.
 - Cite the video itself as a source with a concise inline Markdown link from paragraph two onward: [video descriptor](${data.video_url}).
 - Plain Markdown only. Do not include the headline, "Kicker:", "# Key highlights", or trailing "## Sources" / "## In Summary" in the body field.
 - Attribute claims clearly ("In the video, X says…", "the footage shows…"). Put money figures in KSh first with foreign amounts in brackets.
 - NEVER fabricate quotes, statistics, names, or facts not supported by the provided context.
-- Zero em dashes, zero emoji, zero banned AI phrases ("it is worth noting", "in conclusion", "this matters because", "delve", "landscape").
+- Zero AI fluff, zero throat-clearing, zero em dashes, zero emoji, zero banned AI phrases ("it is worth/important to note", "in conclusion", "this matters because", "delve", "landscape", "underscore", "crucial", "tapestry").
 
 Also return:
 - A 2–3 sentence summary of what the video covers (for the brief).
@@ -1016,7 +1016,7 @@ STRUCTURE RULES (non-negotiable):
 - Length target: ${lengthTarget[data.length]}.
 - Headline: 8 to 16 words, declarative, NEVER open with a question word (Why, How, What, When, Where, Who, Which), zero em dashes.
 - Lead field: a single-sentence Key Highlight teaser (12 to 18 words) without repeating the opening paragraph or attributing sources.
-- Opening body intro (paragraph 1): lead sharply with the newsworthy development without citing any source in paragraph 1; place exact inline attribution from paragraph two onward.
+- Inverted pyramid (mandatory): lead sharply with the core development in paragraph 1 (zero source citation), then supporting evidence and exact inline attribution from paragraph 2 onward, then significance/impact, context, and what happens next.
 - Insert a story-specific Markdown H2 (## …) subheading every 250 to 300 words: two to four words (four words or fewer), catchy, descriptive, SEO-friendly, plain sentence case, never generic labels.
 - Never insert tables, charts or infographics before the opening intro or second paragraph.
 - Cite the post itself inside paragraph two onward with a concise inline link: [${platform} post](${data.post_url}).
@@ -1024,7 +1024,7 @@ ${data.video_url ? `- Also cite the embedded video: [embedded video](${data.vide
 - Attribute claims clearly ("In the ${platform} post, …", "the video shows…", "the user wrote…"). Put money figures in KSh first with foreign amounts in brackets.
 - Treat social posts as claims, not verified fact. Note clearly what remains unconfirmed.
 - NEVER fabricate quotes, statistics, names, dates, or facts not supported by the provided context.
-- Plain Markdown only. Zero em dashes, zero emoji, zero banned AI phrases, no trailing "## Sources" or "## In Summary".
+- Plain Markdown only. Zero AI fluff, zero throat-clearing, zero em dashes, zero emoji, zero banned AI phrases, no trailing "## Sources" or "## In Summary".
 
 Also return:
 - A 2–3 sentence summary of what the post (and any video) shows.
@@ -1830,14 +1830,14 @@ STRUCTURE RULES (non-negotiable):
 - Length target: ${lengthTarget[data.length]}.
 - Headline: 8 to 16 words, declarative, NEVER open with a question word (Why, How, What, When, Where, Who, Which), zero em dashes.
 - Lead field: a single-sentence Key Highlight teaser (12 to 18 words) without repeating the opening paragraph or citing sources.
-- Opening body intro (paragraph 1): sharp opening hook without citing sources in paragraph 1; place exact inline attribution from paragraph two onward.
+- Inverted pyramid (mandatory): core news first (paragraph 1, zero source citation), then supporting evidence and inline attribution from paragraph 2 onward, then significance/impact, context, and what happens next.
 - Insert a story-specific Markdown H2 (## …) subheading every 250 to 300 words: two to four words (four words or fewer), catchy, descriptive, SEO-friendly, plain sentence case, never generic labels.
 - Never insert tables, charts or infographics before the opening intro or second paragraph.
 - Plain Markdown only. Do not include headline, "Kicker:", "# Key highlights", or trailing "## Sources" / "## In Summary" in the body.
 - Attribute evidence clearly from paragraph two onward ("a screenshot reviewed by Mwenendo shows…", "in the recording, X says…"). Put money figures in KSh first with foreign amounts in brackets.
 - NEVER fabricate quotes, names, numbers or dates that are not in the material.
 - Treat all claims in the material as UNVERIFIED until confirmed by reporting.
-- Zero em dashes, zero emoji, zero banned AI phrases.
+- Zero AI fluff, zero throat-clearing, zero em dashes, zero emoji, zero banned AI phrases.
 
 Also return a 2–3 sentence neutral summary and 4–8 short key_points.
 

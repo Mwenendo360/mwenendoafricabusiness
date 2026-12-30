@@ -728,7 +728,7 @@ async function renderCard(args: {
   if (!firstRaw) return null;
   const first = args.size === "1200x1416" ? await normalisePictureCardCanvas(firstRaw) : firstRaw;
   // Every Mwenendo picture carries the mark, not only the social cards: plain
-  // editorial artwork gets the logo as a discreet bottom-right watermark.
+  // editorial artwork gets the logo as a discreet top-left watermark.
   if (!args.overlay || !args.retryPrompt)
     return base64ToBytes(args.watermark === false ? first : await watermarkOfficialLogo(first));
 
@@ -820,7 +820,7 @@ async function normalisePictureCardCanvas(imageBase64: string): Promise<string> 
 /**
  * Paint the official circular logo onto a rendered image.
  * `card` sits top-left inside the picture-post category band;
- * `article-watermark` sits TOP RIGHT on standalone editorial preview images.
+ * `article-watermark` sits TOP LEFT on standalone editorial preview images.
  */
 async function drawOfficialLogo(
   imageBase64: string,
@@ -836,11 +836,8 @@ async function drawOfficialLogo(
         ? Math.round(card.width * (CARD_LOGO_SIZE / 1200))
         : Math.max(72, Math.round(card.width * 0.12));
     const margin = Math.round(card.width * 0.035);
-    // Card uses TOP LEFT; article previews use TOP RIGHT per Mwenendo style guide.
-    const left =
-      place === "card"
-        ? Math.round(card.width * (CARD_LOGO_X / 1200))
-        : card.width - margin - target;
+    // Card and article previews both place the official logo on the TOP LEFT.
+    const left = place === "card" ? Math.round(card.width * (CARD_LOGO_X / 1200)) : margin;
     const top = place === "card" ? Math.round(card.height * (CARD_LOGO_Y / 1416)) : margin;
     if (left < 0 || top < 0 || left + target > card.width || top + target > card.height)
       return imageBase64;
@@ -895,7 +892,7 @@ async function drawOfficialLogo(
   }
 }
 
-/** Top-right circular watermark for article preview images. */
+/** Top-left circular watermark for article preview images. */
 export async function watermarkOfficialLogo(imageBase64: string): Promise<string> {
   return drawOfficialLogo(imageBase64, "article-watermark");
 }

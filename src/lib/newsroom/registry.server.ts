@@ -67,6 +67,9 @@ export async function loadRegistry(
           (p.author_name && p.author_name.toLowerCase().includes(term)),
       );
     }
+    if (query.stage === "scheduled") {
+      return { total: 0, page: query.page, pageSize: REGISTRY_PAGE_SIZE, rows: [] };
+    }
     const total = posts.length;
     const from = query.page * REGISTRY_PAGE_SIZE;
     const paged = posts.slice(from, from + REGISTRY_PAGE_SIZE);
@@ -95,9 +98,7 @@ export async function loadRegistry(
   let q = firestoreAdmin.from("news_posts").select(COLS, { count: "exact" });
   if (own) q = q.eq("user_id", userId);
   if (query.stage === "published" || query.stage === "scheduled") q = q.eq("status", query.stage);
-  else if (query.stage === "ready") q = q.eq("status", "review");
-  else if (query.stage === "in_work") q = q.eq("status", "draft").eq("desk_stage", "in_work");
-  else if (query.stage === "draft") q = q.eq("status", "draft").neq("desk_stage", "in_work");
+  else q = q.in("status", ["published", "scheduled"]);
   if (query.pillar) q = q.eq("category", query.pillar);
   // Characters that mean something to the filter syntax are dropped from the search words.
   const term = query.q

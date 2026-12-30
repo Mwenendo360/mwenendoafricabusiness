@@ -61,7 +61,7 @@ describe("Mwenendo News Desk overhaul invariants", () => {
     expect(normalised.endsWith("...")).toBe(false);
   });
 
-  it("places the Mwenendo brand mark on the TOP RIGHT of article preview visuals", () => {
+  it("places the Mwenendo brand mark on the TOP LEFT of article preview visuals", () => {
     const photoPngBase64 =
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
     const logoPngBase64 =
@@ -80,7 +80,7 @@ describe("Mwenendo News Desk overhaul invariants", () => {
       `<image href="data:image/png;base64,${escapedLogo}" x="(\\d+)" y="(\\d+)"`,
     ).exec(svg);
     expect(match).toBeTruthy();
-    expect(Number(match![1])).toBeGreaterThan(1300);
+    expect(Number(match![1])).toBeLessThan(120);
     expect(Number(match![2])).toBeLessThan(120);
   });
 });

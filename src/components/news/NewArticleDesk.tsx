@@ -81,10 +81,10 @@ export function NewArticleDesk({ role, start, onStart, onSaved, onCancel }: Prop
             Stories started here are written in the background.{" "}
             <Link
               to="/newsroom"
-              search={{ section: "Desk", view: "leads" }}
+              search={{ section: "Editorial", view: "progress", tab: "leads" }}
               className="font-semibold text-primary underline"
             >
-              Follow them under Leads in progress
+              Follow them under In progress
             </Link>
             ; finished articles appear on the workflow board.
           </p>

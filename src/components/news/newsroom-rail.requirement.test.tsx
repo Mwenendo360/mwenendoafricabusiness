@@ -12,32 +12,36 @@ vi.mock("./PostEditorForm", () => ({ PostEditorForm: () => <div>Article editor</
 vi.mock("./IntakePanel", () => ({ IntakePanel: () => <div>Source tools</div> }));
 import { NewsroomRail } from "./NewsroomRail";
 import { NewArticleDesk } from "./NewArticleDesk";
-import type { NewsroomRole } from "@/lib/newsroom/roles";
+import {
+  sectionFor,
+  tabFor,
+  tabsFor,
+  viewFor,
+  viewsFor,
+  type NewsroomRole,
+} from "@/lib/newsroom/roles";
 
 afterEach(cleanup);
 const openAs = (role: NewsroomRole, onSelect = vi.fn()) => {
-  render(<NewsroomRail role={role} active="Board" onSelect={onSelect} />);
+  render(<NewsroomRail role={role} active="Editorial" onSelect={onSelect} />);
   return { rail: within(screen.getByTestId("newsroom-rail")), onSelect };
 };
 
 describe("People in the newsroom only see the tools for their role", () => {
-  it("A writer's menu offers the workflow board, the articles list and New article, and nothing else", () => {
+  it("A writer's menu offers the unified Editorial section and nothing else", () => {
     const { rail } = openAs("writer");
     expect(rail.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
       "Collapse the menu",
-      "Workflow board",
-      "Articles",
+      "Editorial",
     ]);
-    expect(rail.getAllByRole("link").map((l) => l.textContent)).toEqual(["New article"]);
+    expect(rail.queryAllByRole("link")).toEqual([]);
   });
 
-  it("An editor's menu adds the desks for intake, media and publishing but no Settings and no Team and roles", () => {
+  it("An editor's menu adds media and publishing but no Settings and no Team and roles", () => {
     const { rail } = openAs("editor");
     expect(rail.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
       "Collapse the menu",
-      "Workflow board",
-      "Articles",
-      "News desk",
+      "Editorial",
       "Picture gallery",
       "Mwenendo TV",
       "Distribution",
@@ -66,10 +70,53 @@ describe("People in the newsroom only see the tools for their role", () => {
     expect(onSelect).toHaveBeenCalledWith("Team");
   });
 
-  it("Choosing a section in the menu opens that section", () => {
+  it("Choosing Editorial in the menu opens the merged workspace", () => {
     const { rail, onSelect } = openAs("editor");
-    fireEvent.click(rail.getByRole("button", { name: "Articles" }));
-    expect(onSelect).toHaveBeenCalledWith("Articles");
+    fireEvent.click(rail.getByRole("button", { name: "Editorial" }));
+    expect(onSelect).toHaveBeenCalledWith("Editorial");
+  });
+
+  it("Role-filters Editorial views and tabs for writers vs editors", () => {
+    expect(viewsFor("Editorial", "writer").map((v) => v.id)).toEqual([
+      "write",
+      "progress",
+      "articles",
+    ]);
+    expect(tabsFor("write", "writer").map((t) => t.id)).toEqual(["blank"]);
+    expect(tabsFor("progress", "writer").map((t) => t.id)).toEqual(["board"]);
+
+    expect(viewsFor("Editorial", "editor").map((v) => v.id)).toEqual([
+      "discover",
+      "write",
+      "progress",
+      "articles",
+    ]);
+    expect(tabsFor("write", "editor").map((t) => t.id)).toEqual(["blank", "sources", "format"]);
+    expect(tabsFor("progress", "editor").map((t) => t.id)).toEqual(["board", "leads"]);
+  });
+
+  it("Maps legacy Board, Articles, and Desk links to their new merged homes", () => {
+    expect(sectionFor("editor", "Board")).toBe("Editorial");
+    expect(viewFor("Editorial", "Board", undefined, "editor")).toBe("progress");
+    expect(tabFor("progress", undefined, "Board", undefined, "editor")).toBe("board");
+
+    expect(viewFor("Editorial", "Articles", undefined, "writer")).toBe("articles");
+
+    expect(viewFor("Editorial", "Desk", "trends", "editor")).toBe("discover");
+    expect(tabFor("discover", undefined, "Desk", "trends", "editor")).toBe("trends");
+
+    expect(viewFor("Editorial", "Desk", "stories", "editor")).toBe("write");
+    expect(tabFor("write", undefined, "Desk", "stories", "editor")).toBe("format");
+
+    expect(viewFor("Editorial", "Desk", "leads", "editor")).toBe("progress");
+    expect(tabFor("progress", undefined, "Desk", "leads", "editor")).toBe("leads");
+
+    expect(sectionFor("admin", "Desk", "sources")).toBe("Settings");
+    expect(viewFor("Settings", "Desk", "sources", "admin")).toBe("sources");
+    expect(sectionFor("editor", "Desk", "sources")).toBe("Editorial");
+
+    expect(sectionFor("admin", "Desk", "status")).toBe("Settings");
+    expect(viewFor("Settings", "Desk", "status", "admin")).toBe("status");
   });
 
   it("A writer starting a new article gets the editor only, even on the address of the source tools", () => {

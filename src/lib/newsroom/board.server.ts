@@ -292,7 +292,7 @@ export async function removeDraft(userId: string, role: NewsroomRole, id: string
   return { ok: true as const };
 }
 
-/** Takes a published article off the site and returns it to In work. Editors and above only. */
+/** Takes a published or scheduled article off the site and returns it to Draft. Editors and above only. */
 export async function recallPublished(role: NewsroomRole, id: string) {
   if (!atLeast(role, "editor")) {
     throw new Error(
@@ -313,7 +313,7 @@ export async function recallPublished(role: NewsroomRole, id: string) {
       if (cur) {
         await firestoreAdmin
           .from("news_posts")
-          .update({ status: "draft", desk_stage: "in_work", published_at: null } as never)
+          .update({ status: "draft", desk_stage: "draft", published_at: null } as never)
           .eq("id", id);
         try {
           const { forgetPublicArticle } = await import("@/lib/public-news/cache.server");
@@ -332,7 +332,7 @@ export async function recallPublished(role: NewsroomRole, id: string) {
   const card = inMemoryCards.get(id);
   if (card) {
     card.status = "draft";
-    card.desk_stage = "in_work";
+    card.desk_stage = "draft";
     card.published_at = null;
     card.updated_at = new Date().toISOString();
   }

@@ -325,9 +325,7 @@ export function composeDataCollage(args: {
   if (topic.length > 2) return null;
   const seamX = imageOnLeft ? imageWidth - 5 : dataWidth;
   const logoSize = Math.round(width * 0.09);
-  const logoX = imageOnLeft
-    ? imageX + imageWidth - pad - logoSize
-    : imageX + imageWidth - pad - logoSize;
+  const logoX = imageX + pad;
 
   // Uploaded or licensed photographs carry their credit at the bottom of the
   // picture side, mirroring the data source line at the bottom of the panel.
@@ -385,7 +383,7 @@ export function composeFullFramePreview(args: {
     creditFit && creditLine
       ? `<g><rect x="${margin - 12}" y="${args.height - 57}" width="${Math.min(args.width - margin * 2 + 24, creditLine.length * creditFit.fontSize * 0.58 + 24)}" height="35" rx="4" fill="#000" fill-opacity=".62"/><text x="${margin}" y="${args.height - 33}" fill="#FFF" font-family="Montserrat, Arial, sans-serif" font-size="${creditFit.fontSize}" font-weight="600">${escapeXml(creditLine)}</text></g>`
       : "";
-  const logoX = args.width - margin - logoSize;
+  const logoX = margin;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${args.width}" height="${args.height}" viewBox="0 0 ${args.width} ${args.height}" data-mwenendo-preview="full-image" data-mwenendo-photo-ratio="1" data-mwenendo-logo-count="1">
     <image href="data:${imageMime(image)};base64,${image}" x="0" y="0" width="${args.width}" height="${args.height}" preserveAspectRatio="xMidYMid slice"/>
     ${creditSvg}
@@ -426,7 +424,7 @@ export function composeContextCollage(args: {
   const panelLeft = args.imageSide === "right" ? 0 : photoW;
   const panelPad = Math.round(panelW * template.panelPaddingRatio);
   const logoSize = Math.round(width * 0.09);
-  const logoX = photoLeft + photoW - panelPad - logoSize;
+  const logoX = photoLeft + panelPad;
   const logoY = panelPad;
   // Long roundup-style headlines must still set completely: the panel takes as
   // many lines as the safe area allows rather than rejecting the composition.

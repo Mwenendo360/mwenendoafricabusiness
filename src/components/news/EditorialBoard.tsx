@@ -61,7 +61,13 @@ function movesFor(column: BoardColumn, role: NewsroomRole): Move[] {
 }
 
 /** The newsroom workflow board: every article in Draft, In work, Ready, Scheduled or Published. */
-export function EditorialBoard({ role }: { role: NewsroomRole }) {
+export function EditorialBoard({
+  role,
+  onNewArticle,
+}: {
+  role: NewsroomRole;
+  onNewArticle?: () => void;
+}) {
   const qc = useQueryClient();
   const boardFn = useServerFn(getBoard);
   const moveFn = useServerFn(moveBoardCard);
@@ -92,7 +98,7 @@ export function EditorialBoard({ role }: { role: NewsroomRole }) {
       toast.success(
         v.kind === "remove"
           ? "Draft removed"
-          : "Article recalled from the site and returned to In work",
+          : "Article recalled from the site and returned to Draft",
       );
       qc.invalidateQueries({ queryKey: ["newsroom-board"] });
       qc.invalidateQueries({ queryKey: ["newsroom-articles"] });
@@ -111,12 +117,23 @@ export function EditorialBoard({ role }: { role: NewsroomRole }) {
     <section aria-label="Workflow board" className="space-y-3">
       <PendingEditsNotice role={role} />
       <div className="flex flex-wrap items-center gap-2">
-        <Link
-          to="/news/new"
-          className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90"
-        >
-          <Plus className="h-3.5 w-3.5" /> New article
-        </Link>
+        {onNewArticle ? (
+          <button
+            type="button"
+            onClick={onNewArticle}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90"
+          >
+            <Plus className="h-3.5 w-3.5" /> New article
+          </button>
+        ) : (
+          <Link
+            to="/newsroom"
+            search={{ section: "Editorial", view: "write", tab: "blank" }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90"
+          >
+            <Plus className="h-3.5 w-3.5" /> New article
+          </Link>
+        )}
         {staff && (
           <button
             type="button"

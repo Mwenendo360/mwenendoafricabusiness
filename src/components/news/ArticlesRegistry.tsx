@@ -11,9 +11,10 @@ import {
   Plus,
   Search,
   Trash2,
+  Undo2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { getArticleRegistry } from "@/lib/newsroom/board.functions";
+import { getArticleRegistry, recallBoardArticle } from "@/lib/newsroom/board.functions";
 import { clearPublishedPosts } from "@/lib/news-posts.functions";
 import { BOARD_COLUMNS, can, type BoardColumn, type NewsroomRole } from "@/lib/newsroom/roles";
 import type { NewsroomSearch } from "@/lib/newsroom/newsroom-search";
@@ -44,7 +45,12 @@ import {
 const pillarLabel = (slug: string | null) =>
   NEWS_CATEGORIES.find((c) => c.slug === slug)?.label ?? null;
 const when = (iso: string | null) => (iso ? formatNairobiDateTime(iso) : "");
-const isStage = (v: string | undefined): v is BoardColumn => BOARD_COLUMNS.some((c) => c.id === v);
+const LIVE_COLUMNS: ReadonlyArray<{ id: "published" | "scheduled"; label: string }> = [
+  { id: "published", label: "Published" },
+  { id: "scheduled", label: "Scheduled" },
+];
+const isLiveStage = (v: string | undefined): v is "published" | "scheduled" =>
+  v === "published" || v === "scheduled";
 
 const STAGE_TONE: Record<BoardColumn, string> = {
   draft: "bg-muted text-muted-foreground",
@@ -56,14 +62,20 @@ const STAGE_TONE: Record<BoardColumn, string> = {
 
 type Filters = {
   q: string;
-  stage: BoardColumn | "all";
+  stage: "published" | "scheduled" | "all";
   pillar: string;
   mine: boolean;
   page: number;
 };
 
 /** Every article in one table, with search and filters. A writer sees their own; editors and above see all. */
-export function ArticlesRegistry({ role }: { role: NewsroomRole }) {
+export function ArticlesRegistry({
+  role,
+  onNewArticle,
+}: {
+  role: NewsroomRole;
+  onNewArticle?: () => void;
+}) {
   const staff = can(role, "editAnyArticle");
   const isChiefOrAdmin = can(role, "approve");
   const rawSearch = useSearch({ strict: false });
@@ -72,8 +84,32 @@ export function ArticlesRegistry({ role }: { role: NewsroomRole }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const listFn = useServerFn(getArticleRegistry);
+  const recallFn = useServerFn(recallBoardArticle);
   const clearPublishedFn = useServerFn(clearPublishedPosts);
   const [clearing, setClearing] = useState(false);
+  const [recallTarget, setRecallTarget] = useState<{ id: string; title: string } | null>(null);
+  const [recallingId, setRecallingId] = useState<string | null>(null);
+
+  const handleRecall = async (target: { id: string; title: string }) => {
+    setRecallingId(target.id);
+    try {
+      await recallFn({ data: { id: target.id } });
+      setRecallTarget(null);
+      toast.success("Article recalled and moved back to Draft under In progress.");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["newsroom-articles"] }),
+        queryClient.invalidateQueries({ queryKey: ["newsroom-board"] }),
+        queryClient.invalidateQueries({ queryKey: ["news-published"] }),
+      ]);
+      await router.invalidate();
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not recall this article right now.",
+      );
+    } finally {
+      setRecallingId(null);
+    }
+  };
 
   const handleClearPublished = async () => {
     setClearing(true);
@@ -103,7 +139,7 @@ export function ArticlesRegistry({ role }: { role: NewsroomRole }) {
 
   const filters: Filters = {
     q: search.q ?? "",
-    stage: isStage(search.stage) ? search.stage : "all",
+    stage: isLiveStage(search.stage) ? search.stage : "all",
     pillar: CATEGORY_OPTIONS.some((c) => c.value === search.pillar) ? (search.pillar ?? "") : "",
     mine: staff && search.mine === true,
     page: search.page ?? 0,
@@ -114,7 +150,9 @@ export function ArticlesRegistry({ role }: { role: NewsroomRole }) {
       replace: true,
       search: (prev: Record<string, unknown>) => {
         const out: NewsroomSearch = {};
-        if (prev.section) out.section = prev.section;
+        if (prev.section) out.section = prev.section as string;
+        if (prev.view) out.view = prev.view as string;
+        if (prev.tab) out.tab = prev.tab as string;
         if (next.q) out.q = next.q;
         if (next.stage !== "all") out.stage = next.stage;
         if (next.pillar) out.pillar = next.pillar;
@@ -167,7 +205,9 @@ export function ArticlesRegistry({ role }: { role: NewsroomRole }) {
         <div>
           <h2 className="font-display text-xl font-black">Articles</h2>
           <p className="text-xs text-muted-foreground">
-            {staff ? "Every article in the newsroom." : "Your articles."}{" "}
+            {staff
+              ? "Published and scheduled articles. Drafts live under In progress."
+              : "Your published and scheduled articles."}{" "}
             {q.data
               ? `${total.toLocaleString("en-GB")} ${total === 1 ? "article" : "articles"}${filtered ? " match" : ""}.`
               : ""}
@@ -210,12 +250,23 @@ export function ArticlesRegistry({ role }: { role: NewsroomRole }) {
               </AlertDialogContent>
             </AlertDialog>
           )}
-          <Link
-            to="/news/new"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90"
-          >
-            <Plus className="h-3.5 w-3.5" /> New article
-          </Link>
+          {onNewArticle ? (
+            <button
+              type="button"
+              onClick={onNewArticle}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90"
+            >
+              <Plus className="h-3.5 w-3.5" /> New article
+            </button>
+          ) : (
+            <Link
+              to="/newsroom"
+              search={{ section: "Editorial", view: "write", tab: "blank" }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90"
+            >
+              <Plus className="h-3.5 w-3.5" /> New article
+            </Link>
+          )}
         </div>
       </div>
 
@@ -237,11 +288,15 @@ export function ArticlesRegistry({ role }: { role: NewsroomRole }) {
           value={filters.stage}
           className={selectClass}
           onChange={(e) =>
-            apply({ ...filters, stage: isStage(e.target.value) ? e.target.value : "all", page: 0 })
+            apply({
+              ...filters,
+              stage: isLiveStage(e.target.value) ? e.target.value : "all",
+              page: 0,
+            })
           }
         >
-          <option value="all">All statuses</option>
-          {BOARD_COLUMNS.map((c) => (
+          <option value="all">All live &amp; published</option>
+          {LIVE_COLUMNS.map((c) => (
             <option key={c.id} value={c.id}>
               {c.label}
             </option>
@@ -296,8 +351,8 @@ export function ArticlesRegistry({ role }: { role: NewsroomRole }) {
         ) : q.data.rows.length === 0 ? (
           <p className="p-8 text-center text-sm text-muted-foreground">
             {filtered
-              ? "No article matches these filters."
-              : "No articles yet. Start one with New article."}
+              ? "No published or scheduled article matches these filters."
+              : "No published or scheduled articles yet. Drafts appear under In progress."}
           </p>
         ) : (
           <div className={`overflow-x-auto ${q.isFetching ? "opacity-70" : ""}`}>
@@ -379,6 +434,27 @@ export function ArticlesRegistry({ role }: { role: NewsroomRole }) {
                               <PenSquare className="h-3 w-3" /> Edit
                             </Link>
                           )}
+                          {isChiefOrAdmin && cleared && (
+                            <button
+                              type="button"
+                              disabled={recallingId === row.id}
+                              onClick={() =>
+                                setRecallTarget({
+                                  id: row.id,
+                                  title: row.title || "Untitled article",
+                                })
+                              }
+                              aria-label={`Recall ${row.title}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] font-semibold text-foreground hover:bg-muted disabled:opacity-50"
+                            >
+                              {recallingId === row.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Undo2 className="h-3 w-3" />
+                              )}
+                              Recall
+                            </button>
+                          )}
                           {row.column === "published" && row.slug && (
                             <Link
                               to="/news/$slug"
@@ -424,6 +500,35 @@ export function ArticlesRegistry({ role }: { role: NewsroomRole }) {
           </div>
         )}
       </div>
+      <AlertDialog
+        open={recallTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !recallingId) setRecallTarget(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Recall this article?</AlertDialogTitle>
+            <AlertDialogDescription>
+              &ldquo;{recallTarget?.title}&rdquo; will be removed from the live site and moved back
+              to Draft under In progress so you can edit and republish it later.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={!!recallingId}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={!!recallingId}
+              onClick={(e) => {
+                e.preventDefault();
+                if (recallTarget) void handleRecall(recallTarget);
+              }}
+            >
+              {recallingId ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
+              Recall to Draft
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   );
 }

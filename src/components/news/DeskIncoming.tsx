@@ -7,6 +7,7 @@ import { FeedStatusPanel } from "@/components/news/FeedStatusPanel";
 import { IntelligenceFeedPanel } from "@/components/news/IntelligenceFeedPanel";
 import { IntelligenceSignalsPanel } from "@/components/news/IntelligencePanel";
 import { NewsroomRadar } from "@/components/news/NewsroomRadar";
+import { TrendingIdeasPanel } from "@/components/news/StoryDeskPanel";
 import { VIEW_TABS } from "@/lib/newsroom/roles";
 
 /** The lists inside a desk view, as a quiet underlined row beneath the view tabs. */
@@ -101,8 +102,8 @@ export function DeskIncoming({ tab, onTab }: { tab: string; onTab: (id: string) 
   return (
     <div className="space-y-4">
       <SubTabs
-        label="Incoming story lists"
-        tabs={VIEW_TABS.incoming}
+        label="Discover story lists"
+        tabs={VIEW_TABS.discover}
         active={tab}
         onOpen={onTab}
         counts={counts}
@@ -127,6 +128,7 @@ export function DeskIncoming({ tab, onTab }: { tab: string; onTab: (id: string) 
       {tab === "radar" && <NewsroomRadar part="radar" />}
       {tab === "signals" && <IntelligenceSignalsPanel sections={["signals"]} />}
       {tab === "followups" && <IntelligenceSignalsPanel sections={["followups"]} />}
+      {tab === "trends" && <TrendingIdeasPanel />}
     </div>
   );
 }

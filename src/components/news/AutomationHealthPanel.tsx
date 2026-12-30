@@ -75,31 +75,50 @@ export function AutomationHealthPanel({
   operatingMode,
   isRunningTick,
   onRunTickNow,
+  title,
+  subtitle,
+  toolbar,
+  errorMessage,
+  icon,
 }: {
   automation: AutomationHealthData | null | undefined;
   operatingMode: string;
   isRunningTick?: boolean;
   onRunTickNow?: () => void;
+  /** Optional merged header title (defaults to "Autonomous engine health"). */
+  title?: string;
+  /** Optional fallback status line when automation telemetry has not loaded yet. */
+  subtitle?: string;
+  /** Optional action controls rendered in the top bar (e.g. mode switcher, daily counts, Run cycle, Emergency stop). */
+  toolbar?: React.ReactNode;
+  /** Optional automation error line rendered beneath the top bar. */
+  errorMessage?: string | null;
+  /** Optional icon node for the merged Command Centre card. */
+  icon?: React.ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
 
-  if (!automation) return null;
+  const hasDetails = !!automation;
+  const isUnified = Boolean(title || toolbar);
+  if (!automation && !isUnified) return null;
 
-  const stagesByKey = new Map((automation.stage_health ?? []).map((s) => [s.stage, s]));
-  const lastFinished = automation.last_run?.finished_at ?? automation.last_run?.started_at ?? null;
-  const failures =
-    automation.last_run?.failures ??
-    (automation.stage_health ?? []).filter((s) => s.status === "error").length;
+  const stagesByKey = new Map((automation?.stage_health ?? []).map((s) => [s.stage, s]));
+  const lastFinished =
+    automation?.last_run?.finished_at ?? automation?.last_run?.started_at ?? null;
+  const failures = automation
+    ? (automation.last_run?.failures ??
+      (automation.stage_health ?? []).filter((s) => s.status === "error").length)
+    : 0;
 
-  const statusTone = automation.emergency_stop
+  const statusTone = automation?.emergency_stop
     ? { dot: "bg-destructive", text: "text-destructive", label: "Stopped" }
-    : automation.running || isRunningTick
+    : automation?.running || isRunningTick
       ? {
           dot: "bg-emerald-500 animate-pulse",
           text: "text-emerald-600 dark:text-emerald-400",
           label: "Running",
         }
-      : operatingMode === "autonomous" && automation.enabled
+      : operatingMode === "autonomous" && automation?.enabled
         ? {
             dot: "bg-emerald-500",
             text: "text-emerald-600 dark:text-emerald-400",
@@ -107,96 +126,133 @@ export function AutomationHealthPanel({
           }
         : { dot: "bg-amber-500", text: "text-amber-600 dark:text-amber-400", label: "Standby" };
 
+  const heading = title ?? "Autonomous engine health";
+
+  const identityContent = (
+    <>
+      <span
+        className={`grid shrink-0 place-items-center ${
+          isUnified
+            ? "h-10 w-10 rounded-xl bg-gradient-primary text-primary-foreground"
+            : "h-8 w-8 rounded-lg bg-primary/10 text-primary"
+        }`}
+      >
+        {icon ?? <Activity className="h-4 w-4" />}
+      </span>
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          {isUnified ? (
+            <h1 className="truncate text-base font-bold">{heading}</h1>
+          ) : (
+            <h2 className="text-sm font-bold">{heading}</h2>
+          )}
+          {automation && (
+            <span
+              className={`inline-flex items-center gap-1.5 text-xs font-semibold ${statusTone.text}`}
+            >
+              <span className={`h-2 w-2 rounded-full ${statusTone.dot}`} />
+              {statusTone.label}
+            </span>
+          )}
+          {failures > 0 && (
+            <span className="inline-flex items-center gap-1 rounded border border-destructive/30 bg-destructive/10 px-1.5 py-0.5 text-[10px] font-semibold text-destructive tabular-nums">
+              <AlertTriangle className="h-2.5 w-2.5" />
+              {failures} {failures === 1 ? "failure" : "failures"}
+            </span>
+          )}
+        </div>
+        <p className="truncate text-[11px] text-muted-foreground">
+          {automation ? (
+            expanded ? (
+              <>
+                All timestamps in 12-hour Nairobi time (EAT) · Cycle interval every{" "}
+                <span className="tabular-nums">{automation.interval_minutes}</span> min
+                {automation.next_cycle_at
+                  ? ` · Next cycle ${formatNairobiTime(automation.next_cycle_at)}`
+                  : ""}
+              </>
+            ) : (
+              <>
+                Every <span className="tabular-nums">{automation.interval_minutes}</span> min
+                {lastFinished ? ` · Last ${formatNairobiTime(lastFinished)}` : ""}
+                {automation.next_cycle_at
+                  ? ` · Next ${formatNairobiTime(automation.next_cycle_at)}`
+                  : ""}
+                {typeof automation.last_run?.published === "number"
+                  ? ` · ${automation.last_run.published} published`
+                  : ""}
+              </>
+            )
+          ) : (
+            subtitle
+          )}
+        </p>
+      </div>
+    </>
+  );
+
   return (
     <section
-      aria-label="Automation Health"
+      aria-label={isUnified ? "Command Centre and Automation Health" : "Automation Health"}
       className={`rounded-2xl border border-border bg-card shadow-soft transition-all ${
-        expanded ? "p-4" : "px-4 py-2.5"
+        expanded || isUnified ? "p-4" : "px-4 py-2.5"
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          aria-expanded={expanded}
-          aria-controls="automation-health-details"
-          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-        >
-          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
-            <Activity className="h-4 w-4" />
-          </span>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm font-bold">Autonomous engine health</h2>
-              <span
-                className={`inline-flex items-center gap-1.5 text-xs font-semibold ${statusTone.text}`}
-              >
-                <span className={`h-2 w-2 rounded-full ${statusTone.dot}`} />
-                {statusTone.label}
-              </span>
-              {failures > 0 && (
-                <span className="inline-flex items-center gap-1 rounded border border-destructive/30 bg-destructive/10 px-1.5 py-0.5 text-[10px] font-semibold text-destructive tabular-nums">
-                  <AlertTriangle className="h-2.5 w-2.5" />
-                  {failures} {failures === 1 ? "failure" : "failures"}
-                </span>
-              )}
-            </div>
-            <p className="truncate text-[11px] text-muted-foreground">
-              {expanded ? (
-                <>
-                  All timestamps in 12-hour Nairobi time (EAT) · Cycle interval every{" "}
-                  <span className="tabular-nums">{automation.interval_minutes}</span> min
-                  {automation.next_cycle_at
-                    ? ` · Next cycle ${formatNairobiTime(automation.next_cycle_at)}`
-                    : ""}
-                </>
-              ) : (
-                <>
-                  Every <span className="tabular-nums">{automation.interval_minutes}</span> min
-                  {lastFinished ? ` · Last ${formatNairobiTime(lastFinished)}` : ""}
-                  {automation.next_cycle_at
-                    ? ` · Next ${formatNairobiTime(automation.next_cycle_at)}`
-                    : ""}
-                  {typeof automation.last_run?.published === "number"
-                    ? ` · ${automation.last_run.published} published`
-                    : ""}
-                </>
-              )}
-            </p>
-          </div>
-        </button>
-
-        <div className="flex items-center gap-2">
-          {onRunTickNow && (
-            <button
-              type="button"
-              onClick={onRunTickNow}
-              disabled={isRunningTick}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-semibold hover:bg-muted disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${isRunningTick ? "animate-spin" : ""}`} />
-              {isRunningTick ? "Running loop…" : "Run full loop now"}
-            </button>
-          )}
+        {hasDetails ? (
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
             aria-expanded={expanded}
             aria-controls="automation-health-details"
-            className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="flex min-w-0 flex-1 basis-56 items-center gap-3 text-left"
           >
-            {expanded ? (
-              <>
-                Collapse <ChevronUp className="h-3.5 w-3.5" />
-              </>
-            ) : (
-              <>
-                Expand <ChevronDown className="h-3.5 w-3.5" />
-              </>
-            )}
+            {identityContent}
           </button>
+        ) : (
+          <div className="flex min-w-0 flex-1 basis-56 items-center gap-3 text-left">
+            {identityContent}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {toolbar}
+          {automation && onRunTickNow && (
+            <button
+              type="button"
+              onClick={onRunTickNow}
+              disabled={isRunningTick}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-2 text-xs font-semibold hover:bg-muted disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isRunningTick ? "animate-spin" : ""}`} />
+              {isRunningTick ? "Running loop…" : "Run full loop now"}
+            </button>
+          )}
+          {hasDetails && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              aria-expanded={expanded}
+              aria-controls="automation-health-details"
+              className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-2 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              {expanded ? (
+                <>
+                  Collapse <ChevronUp className="h-3.5 w-3.5" />
+                </>
+              ) : (
+                <>
+                  Expand <ChevronDown className="h-3.5 w-3.5" />
+                </>
+              )}
+            </button>
+          )}
         </div>
       </div>
+
+      {errorMessage && (
+        <p className="mt-2 text-[11px] text-destructive">Last automation error: {errorMessage}</p>
+      )}
 
       {expanded && (
         <div id="automation-health-details" className="mt-3 space-y-3 border-t border-border pt-3">

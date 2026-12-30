@@ -50,10 +50,10 @@ function EditArticlePage() {
         </p>
         <Link
           to="/newsroom"
-          search={{ section: "Board" }}
+          search={{ section: "Editorial", view: "progress", tab: "board" }}
           className="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline"
         >
-          <ArrowLeft className="h-4 w-4" /> Back to Workflow board
+          <ArrowLeft className="h-4 w-4" /> Back to In progress
         </Link>
       </div>
     );
@@ -64,10 +64,10 @@ function EditArticlePage() {
       <div className="mb-4 flex items-center justify-between gap-3">
         <Link
           to="/newsroom"
-          search={{ section: "Board" }}
+          search={{ section: "Editorial", view: "progress", tab: "board" }}
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground"
         >
-          <ArrowLeft className="h-3.5 w-3.5" /> Back to Workflow board
+          <ArrowLeft className="h-3.5 w-3.5" /> Back to In progress
         </Link>
       </div>
 
@@ -77,7 +77,12 @@ function EditArticlePage() {
         onSaved={() => {
           void postQ.refetch();
         }}
-        onCancel={() => void navigate({ to: "/newsroom", search: { section: "Board" } })}
+        onCancel={() =>
+          void navigate({
+            to: "/newsroom",
+            search: { section: "Editorial", view: "progress", tab: "board" },
+          })
+        }
       />
     </div>
   );

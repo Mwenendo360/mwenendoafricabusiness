@@ -1141,6 +1141,8 @@ export async function compactArticleStyleGuide(): Promise<string> {
   const currency = await currencyDirective();
   return [
     "MWENENDO COMPACT WRITING GUIDE — follow strictly.",
+    "INVERTED PYRAMID (mandatory for all news): order facts strictly from most to least important — (1) lead with the core verified news (what, who, where, when) with zero source citation in paragraph 1; (2) supporting evidence, figures and exact inline source attribution from paragraph 2 onward; (3) significance and practical impact on readers, businesses or markets; (4) concise context and background; (5) what happens next. A reader stopping after two paragraphs must still know the news.",
+    "NO AI FLUFF (mandatory): write crisp, concrete, active-voice human journalism. Cut throat-clearing, repetition, meta-commentary, empty adjectives and filler conclusions. Never use banned AI phrasing (delve, landscape, underscore, crucial, multifaceted, tapestry, testament to, ever-evolving, navigate the complexities, game-changer, synergy, leverage, unlock, shed light on, pave the way, deep dive, take a closer look, it is important/worth noting, this matters because, in today's fast-paced world, at the end of the day, only time will tell, the mechanics of, in conclusion).",
     PLAIN_LANGUAGE_DIRECTIVE,
     PUNCTUATION_DIRECTIVE,
     HEADLINE_DIRECTIVE,

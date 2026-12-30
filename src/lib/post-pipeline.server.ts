@@ -205,7 +205,7 @@ async function generateCoverPng(prompt: string): Promise<Uint8Array> {
   const { geminiGenerateImage, hasGeminiApiKey } = await import("@/lib/gemini/server");
   if (!hasGeminiApiKey()) throw new Error("GEMINI_API_KEY missing — cannot auto-generate cover");
   const img = await geminiGenerateImage({
-    prompt: `Eye-catching square social media cover image. ${prompt.slice(0, 600)}. Bold, vivid, modern. Leave the bottom-right corner visually calm: the official Mwenendo logo is composited there after generation. No text overlay, no logos, no watermarks of any kind.`,
+    prompt: `Eye-catching square social media cover image. ${prompt.slice(0, 600)}. Bold, vivid, modern. Leave the top-left corner visually calm: the official Mwenendo logo is composited there after generation. No text overlay, no logos, no watermarks of any kind.`,
     aspectRatio: "1:1",
   });
   if (!img?.base64) throw new Error("Cover generation returned no image data");

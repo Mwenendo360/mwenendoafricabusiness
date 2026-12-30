@@ -690,12 +690,14 @@ export async function draftArticleFromSources(input: {
 - Headline (title): 8–16 words, declarative, sentence case, never starts with a question word, zero em dashes/clickbait.
 - Key Highlights (highlights): exactly 3 concise factual sentences (12–20 words each), no source attributions.
 - Excerpt: 1–2 sentences (120–200 chars), distinct from the headline.
-- Body (body_md): at least 420 words across 5+ prose paragraphs (350+ for breaking news).
-  * Opening paragraph: sharp hook with verified fact — NEVER cite a reporting source ("According to...") in paragraph 1.
-  * From paragraph 2 onward: weave exact inline Markdown links [Outlet Name](exact-url) using ONLY supplied URLs. No trailing Sources/References/Conclusion section.
+- Body (body_md): strict INVERTED PYRAMID structure, at least 420 words across 5+ prose paragraphs (350+ for breaking news):
+  * Paragraph 1 (lead): most important verified news (what, who, where, when) in a crisp hook — NEVER cite a reporting source ("According to...") in paragraph 1.
+  * Next paragraphs: supporting evidence, figures and exact inline Markdown links [Outlet Name](exact-url) using ONLY supplied URLs (from paragraph 2 onward). No trailing Sources/References/Conclusion section.
+  * Then: significance and practical impact on readers/businesses/markets, concise context and background, and what happens next.
   * Insert a descriptive ## H2 subheading (2–4 words, sentence case) every 220–300 words.
   * Put KSh first with foreign amounts in brackets when relevant, max 2 decimal places.
-  * Never fabricate quotes, figures, dates, names or facts. Zero em dashes, emojis, or banned AI phrases.
+  * Never fabricate quotes, figures, dates, names or facts.
+  * Zero AI fluff: no throat-clearing, repetition, meta-commentary, em dashes, emojis, or banned AI phrases ("delve", "landscape", "underscore", "crucial", "tapestry", "testament to", "it is worth/important to note", "this matters because", "in conclusion", "only time will tell").
 - Category: exactly one of african-business, african-markets, african-economy, african-entrepreneurs, african-billionaires, african-current-affairs.
 - Region: KE, AF, or WORLD.
 ${

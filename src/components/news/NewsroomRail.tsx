@@ -1,15 +1,11 @@
-import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import {
   BarChart3,
   ChevronsLeft,
   ChevronsRight,
   ImageIcon,
-  Inbox,
-  Kanban,
-  List,
   Menu,
-  PenSquare,
+  Newspaper,
   Settings2,
   Share2,
   Tv,
@@ -19,16 +15,13 @@ import {
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import {
   ROLE_LABEL,
-  can,
   sectionsFor,
   type NewsroomRole,
   type NewsroomSectionId,
 } from "@/lib/newsroom/roles";
 
 const ICON: Record<NewsroomSectionId, LucideIcon> = {
-  Board: Kanban,
-  Articles: List,
-  Desk: Inbox,
+  Editorial: Newspaper,
   Gallery: ImageIcon,
   TV: Tv,
   Distribution: Share2,
@@ -103,17 +96,6 @@ function RailNav({
                 </button>
               );
             })}
-          {group === "Editorial" && can(role, "writeDrafts") && (
-            <Link
-              to="/news/new"
-              aria-label="New article"
-              title={collapsed ? "New article" : undefined}
-              className={itemClass(false, collapsed)}
-            >
-              <PenSquare className="h-4 w-4 shrink-0" />
-              {!collapsed && <span className="truncate">New article</span>}
-            </Link>
-          )}
         </div>
       ))}
     </nav>

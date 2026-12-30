@@ -86,10 +86,11 @@ import { ExtractionHealthMonitor } from "@/components/news/ExtractionHealthMonit
 import type { AiCostConfig } from "@/lib/newsroom/ai-cost";
 import type { AutoPostConfig } from "@/lib/newsroom/config";
 import {
-  TrendingIdeasPanel,
   StartStoryPanel,
   MyStoriesPanel,
 } from "@/components/news/StoryDeskPanel";
+import { IntakePanel } from "@/components/news/IntakePanel";
+import { PostEditorForm } from "@/components/news/PostEditorForm";
 import { SourceMonitorPanel } from "@/components/news/SourceMonitorPanel";
 import { PostManager } from "@/components/news/PostManager";
 import { isWriteVerify, writeVerifySecondsLeft } from "@/lib/newsroom/workflow";
@@ -104,7 +105,9 @@ import {
   can,
   sectionFor,
   tabFor,
+  tabsFor,
   viewFor,
+  viewsFor,
   type NewsroomRole,
   type NewsroomSectionId,
 } from "@/lib/newsroom/roles";
@@ -121,9 +124,9 @@ import { formatNairobiDateTime } from "@/lib/newsroom/time";
 function useNewsroomSection(role: NewsroomRole) {
   const search = (useSearch({ strict: false }) ?? {}) as Record<string, string | undefined>;
   const navigate = useNavigate();
-  const section = sectionFor(role, search.section ?? "Board");
-  const view = viewFor(section, search.section, search.view);
-  const tab = tabFor(view, search.tab);
+  const section = sectionFor(role, search.section ?? "Editorial", search.view);
+  const view = viewFor(section, search.section, search.view, role);
+  const tab = tabFor(view, search.tab, search.section, search.view, role);
   const open = (id: NewsroomSectionId, v?: string, t?: string) =>
     void navigate({
       to: "/newsroom",
@@ -140,24 +143,26 @@ function useNewsroomSection(role: NewsroomRole) {
 function ViewTabs({
   section,
   view,
+  role,
   onOpen,
   counts,
 }: {
   section: keyof typeof SECTION_VIEWS;
   view: string;
+  role: NewsroomRole;
   onOpen: (view: string) => void;
   counts?: Record<string, number>;
 }) {
-  const views: ReadonlyArray<{ id: string; blurb?: string }> = SECTION_VIEWS[section];
+  const views = viewsFor(section, role);
   const blurb = views.find((v) => v.id === view)?.blurb;
   return (
     <div className="space-y-2">
       <div
         role="tablist"
-        aria-label={section === "Desk" ? "News desk views" : "Distribution views"}
+        aria-label={section === "Editorial" ? "Editorial workspace views" : "Distribution views"}
         className="flex flex-wrap gap-1 rounded-2xl border border-border bg-card p-1.5 shadow-soft"
       >
-        {SECTION_VIEWS[section].map((v) => (
+        {views.map((v) => (
           <button
             key={v.id}
             type="button"
@@ -212,6 +217,18 @@ const SETTINGS_SECTIONS = [
     label: "AI and picture costs",
     description: "Budgets, AI activity and picture spending in one place.",
     icon: Coins,
+  },
+  {
+    id: "sources",
+    label: "Sources",
+    description: "Feeds, channels, monitoring, web extraction and scoring.",
+    icon: Rss,
+  },
+  {
+    id: "status",
+    label: "Desk status",
+    description: "Feed freshness, assistants and section coverage.",
+    icon: Activity,
   },
 ] as const;
 type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"];
@@ -310,9 +327,10 @@ export function UnifiedNewsroom() {
   return <FullNewsroom role={role} />;
 }
 
-/** What a writer sees: the menu, their board and their articles. */
+/** What a writer sees: the menu and their unified Editorial workspace (Write, In progress, Articles). */
 function WritingDesk({ role }: { role: NewsroomRole }) {
-  const [section, openSection] = useNewsroomSection(role);
+  const [section, openSection, view] = useNewsroomSection(role);
+  const navigate = useNavigate();
   return (
     <div className="mx-auto w-full max-w-[1500px] gap-5 p-3 sm:p-5 lg:flex lg:items-start">
       <NewsroomRail role={role} active={section} onSelect={openSection} />
@@ -324,7 +342,35 @@ function WritingDesk({ role }: { role: NewsroomRole }) {
             are ready.
           </p>
         </div>
-        {section === "Articles" ? <ArticlesRegistry role={role} /> : <EditorialBoard role={role} />}
+        <ViewTabs
+          section="Editorial"
+          view={view}
+          role={role}
+          onOpen={(v) => openSection("Editorial", v)}
+        />
+        {view === "write" && (
+          <PostEditorForm
+            post={null}
+            role={role}
+            onSaved={(id) => {
+              if (id) void navigate({ to: "/news/edit/$id", params: { id } });
+              else openSection("Editorial", "progress", "board");
+            }}
+            onCancel={() => openSection("Editorial", "progress", "board")}
+          />
+        )}
+        {view === "progress" && (
+          <EditorialBoard
+            role={role}
+            onNewArticle={() => openSection("Editorial", "write", "blank")}
+          />
+        )}
+        {view === "articles" && (
+          <ArticlesRegistry
+            role={role}
+            onNewArticle={() => openSection("Editorial", "write", "blank")}
+          />
+        )}
       </div>
     </div>
   );
@@ -351,8 +397,8 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("operating");
 
   useEffect(() => {
-    // Material handed over from a desk tool opens New article with it loaded.
-    const toIntake = () => void navigate({ to: "/news/new", search: { start: "sources" } });
+    // Material handed over from a desk tool opens Write → From sources right inside the newsroom.
+    const toIntake = () => setTab("Editorial", "write", "sources");
     window.addEventListener(INTAKE_HANDOFF_EVENT, toIntake);
     return () => window.removeEventListener(INTAKE_HANDOFF_EVENT, toIntake);
   }, []);
@@ -720,38 +766,33 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
 
   return (
     <div className="mx-auto w-full max-w-[1500px] gap-5 p-3 sm:p-5 lg:flex lg:items-start">
-      <NewsroomRail role={role} active={tab} onSelect={setTab} counts={{ Desk: blocked.length }} />
+      <NewsroomRail
+        role={role}
+        active={tab}
+        onSelect={setTab}
+        counts={{ Editorial: blocked.length }}
+      />
       <div className="min-w-0 flex-1 space-y-5">
         {/* Shown only when AI help is paused; the desk keeps working by hand. */}
         <AiCreditsBanner />
-        {/* Header / master controls */}
-        <div className="rounded-2xl border border-border bg-card p-4 shadow-soft">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-1 basis-40 items-center gap-3">
-              <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-gradient-primary text-primary-foreground">
-                <Bot className="h-5 w-5" />
-              </div>
-              <div className="min-w-0">
-                <h1 className="truncate text-base font-bold">Command Centre</h1>
-                <p
-                  className="truncate text-xs text-muted-foreground"
-                  title={
-                    settings.emergency_stop
-                      ? "Emergency stop engaged: nothing will run."
-                      : settings.enabled
-                        ? `Running: discovery every ${cfg.discovery_interval_minutes} minutes`
-                        : "Paused: the pipeline only runs when you trigger it manually."
-                  }
-                >
-                  {settings.emergency_stop
-                    ? "Stopped · nothing runs"
-                    : settings.enabled
-                      ? `Running · every ${cfg.discovery_interval_minutes} min`
-                      : "Paused · manual runs only"}
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
+        {/* Unified Command Centre & Autonomous engine health */}
+        <AutomationHealthPanel
+          automation={automationData}
+          operatingMode={cfg.operating_mode ?? "autonomous"}
+          isRunningTick={runningTickNow}
+          onRunTickNow={() => void runFullTick(true)}
+          title="Command Centre"
+          subtitle={
+            settings.emergency_stop
+              ? "Stopped · nothing runs"
+              : settings.enabled
+                ? `Running · every ${cfg.discovery_interval_minutes} min`
+                : "Paused · manual runs only"
+          }
+          icon={<Bot className="h-5 w-5" />}
+          errorMessage={automationError}
+          toolbar={
+            <>
               <OperatingModeBadge
                 config={cfg}
                 compact
@@ -816,7 +857,6 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                 )}
                 Run cycle
               </button>
-
               {isAdministrator && (
                 <button
                   onClick={() => saveM.mutate({ emergency_stop: !settings.emergency_stop })}
@@ -831,126 +871,90 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                   {settings.emergency_stop ? "Release stop" : "Emergency stop"}
                 </button>
               )}
-            </div>
-          </div>
-          {automationError && (
-            <p className="mt-2 text-[11px] text-destructive">
-              Last automation error: {automationError}
-            </p>
-          )}
-        </div>
-
-        <AutomationHealthPanel
-          automation={automationData}
-          operatingMode={cfg.operating_mode ?? "autonomous"}
-          isRunningTick={runningTickNow}
-          onRunTickNow={() => void runFullTick(true)}
+            </>
+          }
         />
 
-        {tab === "Board" && <EditorialBoard role={role} />}
-        {tab === "Articles" && <ArticlesRegistry role={role} />}
-
-        {tab === "Desk" && (
+        {tab === "Editorial" && (
           <div className="space-y-4">
             <ViewTabs
-              section="Desk"
+              section="Editorial"
               view={view}
-              onOpen={(v) => setTab("Desk", v)}
-              counts={{ leads: blocked.length }}
+              role={role}
+              onOpen={(v) => setTab("Editorial", v)}
+              counts={{ progress: blocked.length }}
             />
 
-            {view === "incoming" && (
-              <DeskIncoming tab={deskTab} onTab={(t) => setTab("Desk", "incoming", t)} />
+            {view === "discover" && (
+              <DeskIncoming tab={deskTab} onTab={(t) => setTab("Editorial", "discover", t)} />
             )}
 
-            {view === "trends" && <TrendingIdeasPanel />}
-
-            {view === "stories" && (
-              <div className="space-y-8">
-                <StartStoryPanel />
-                <div className="border-t border-border pt-6">
-                  <MyStoriesPanel />
-                </div>
-              </div>
-            )}
-
-            {view === "status" && (
+            {view === "write" && (
               <div className="space-y-4">
                 <SubTabs
-                  label="Desk status lists"
-                  tabs={VIEW_TABS.status}
+                  label="Ways to start an article"
+                  tabs={tabsFor("write", role)}
                   active={deskTab}
-                  onOpen={(t) => setTab("Desk", "status", t)}
+                  onOpen={(t) => setTab("Editorial", "write", t)}
                 />
-                {deskTab === "feed" && <FeedStatusPanel part="status" />}
-                {deskTab === "coverage" && <NewsroomRadar part="coverage" />}
-              </div>
-            )}
-
-            {view === "sources" && (
-              <div className="space-y-4">
-                <SubTabs
-                  label="Source lists"
-                  tabs={VIEW_TABS.sources}
-                  active={deskTab}
-                  onOpen={(t) => setTab("Desk", "sources", t)}
-                />
-                {deskTab === "list" && (
-                  <SourcesTab
-                    sources={data.sources}
-                    onSave={(v) =>
-                      sourceFn({ data: v })
-                        .then(() => {
-                          invalidate();
-                          toast.success("Source saved");
-                        })
-                        .catch((e) => toast.error(e instanceof Error ? e.message : "Failed"))
-                    }
-                    onDelete={(id) =>
-                      delSourceFn({ data: { id } }).then(() => {
-                        invalidate();
-                        toast.success("Source removed");
-                      })
-                    }
-                    onControls={(v) =>
-                      sourceControlsFn({ data: v })
-                        .then(() => {
-                          invalidate();
-                          toast.success("Source updated");
-                        })
-                        .catch((e) => toast.error(e instanceof Error ? e.message : "Failed"))
-                    }
-                    onSync={() => syncSourcesM.mutate()}
-                    syncing={syncSourcesM.isPending}
-                    discoveryPaused={
-                      !data.settings.enabled ||
-                      data.settings.emergency_stop ||
-                      (cfg.autonomous_mode ?? "full_news") !== "full_news" ||
-                      cfg.operating_mode === "manual"
-                    }
-                    onEnableDiscovery={() =>
-                      saveM.mutate({
-                        enabled: true,
-                        emergency_stop: false,
-                        config: {
-                          autonomous_mode: "full_news",
-                          operating_mode: "autonomous",
-                        },
-                      })
-                    }
-                    enablingDiscovery={saveM.isPending}
+                {deskTab === "blank" && (
+                  <PostEditorForm
+                    post={null}
+                    role={role}
+                    onSaved={(id) => {
+                      if (id) void navigate({ to: "/news/edit/$id", params: { id } });
+                      else setTab("Editorial", "progress", "board");
+                    }}
+                    onCancel={() => setTab("Editorial", "progress", "board")}
                   />
                 )}
-                {deskTab === "channels" && <NewsroomRadar part="channels" />}
-                {deskTab === "monitor" && <SourceMonitorPanel />}
-                {deskTab === "extraction" && <ExtractionHealthMonitor />}
-                {deskTab === "scoring" && <NewsroomRadar part="scoring" />}
+                {deskTab === "sources" && (
+                  <IntakePanel
+                    onDone={() => {
+                      invalidate();
+                      void qc.invalidateQueries({ queryKey: ["newsroom-overview"] });
+                    }}
+                  />
+                )}
+                {deskTab === "format" && (
+                  <div className="space-y-8">
+                    <StartStoryPanel />
+                    <div className="border-t border-border pt-6">
+                      <MyStoriesPanel />
+                    </div>
+                  </div>
+                )}
               </div>
+            )}
+
+            {view === "progress" && (
+              <div className="space-y-4">
+                <SubTabs
+                  label="In progress views"
+                  tabs={tabsFor("progress", role)}
+                  active={deskTab}
+                  onOpen={(t) => setTab("Editorial", "progress", t)}
+                  counts={{ leads: blocked.length || undefined }}
+                />
+                {deskTab === "board" && (
+                  <EditorialBoard
+                    role={role}
+                    onNewArticle={() => setTab("Editorial", "write", "blank")}
+                  />
+                )}
+              </div>
+            )}
+
+            {view === "articles" && (
+              <ArticlesRegistry
+                role={role}
+                onNewArticle={() => setTab("Editorial", "write", "blank")}
+              />
             )}
           </div>
         )}
 
-        {tab === "Desk" && view === "leads" && (
+        {tab === "Editorial" && view === "progress" && deskTab === "leads" && (
           <>
             <div className="grid gap-3 md:grid-cols-2">
               {/* Publishing and monitoring live under Distribution, so this view
@@ -1231,7 +1235,12 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
         )}
 
         {tab === "Distribution" && (
-          <ViewTabs section="Distribution" view={view} onOpen={(v) => setTab("Distribution", v)} />
+          <ViewTabs
+            section="Distribution"
+            view={view}
+            role={role}
+            onOpen={(v) => setTab("Distribution", v)}
+          />
         )}
 
         {tab === "Distribution" && view === "published" && (
@@ -1429,7 +1438,13 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
         {tab === "TV" && <TvDeskPanel />}
         {tab === "Team" && <TeamRolesPanel />}
 
-        {tab === "Settings" && (
+        {tab === "Settings" && (() => {
+          const activeSettingsSection: SettingsSection = SETTINGS_SECTIONS.some(
+            (s) => s.id === view,
+          )
+            ? (view as SettingsSection)
+            : settingsSection;
+          return (
           <div className="font-newsroom">
             <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[17rem_minmax(0,1fr)] lg:items-start">
               <nav aria-label="Settings sections" className="lg:sticky lg:top-5">
@@ -1439,12 +1454,23 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                 <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1 lg:block lg:space-y-2 lg:overflow-visible lg:pb-0">
                   {SETTINGS_SECTIONS.map((section) => {
                     const Icon = section.icon;
-                    const active = settingsSection === section.id;
+                    const active = activeSettingsSection === section.id;
                     return (
                       <button
                         key={section.id}
                         type="button"
-                        onClick={() => setSettingsSection(section.id)}
+                        onClick={() => {
+                          setSettingsSection(section.id);
+                          setTab(
+                            "Settings",
+                            section.id,
+                            section.id === "sources"
+                              ? "list"
+                              : section.id === "status"
+                                ? "feed"
+                                : undefined,
+                          );
+                        }}
                         aria-current={active ? "page" : undefined}
                         className={`flex min-w-max items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition lg:w-full lg:min-w-0 lg:items-start lg:p-3 ${
                           active
@@ -1476,18 +1502,21 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
               <section className="min-w-0">
                 <header className="border-b border-border pb-3">
                   <h2 className="font-display text-xl font-bold text-foreground sm:text-2xl">
-                    {SETTINGS_SECTIONS.find((section) => section.id === settingsSection)?.label}
+                    {
+                      SETTINGS_SECTIONS.find((section) => section.id === activeSettingsSection)
+                        ?.label
+                    }
                   </h2>
                   <p className="mt-1 text-xs text-muted-foreground">
                     {
-                      SETTINGS_SECTIONS.find((section) => section.id === settingsSection)
+                      SETTINGS_SECTIONS.find((section) => section.id === activeSettingsSection)
                         ?.description
                     }
                   </p>
                 </header>
 
                 <div className="pt-4">
-                  {settingsSection === "operating" && (
+                  {activeSettingsSection === "operating" && (
                     <Card title="Operating model" icon={Bot}>
                       <Row label="Master operating mode">
                         <select
@@ -1650,7 +1679,7 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                       </Row>
                     </Card>
                   )}
-                  {settingsSection === "costs" && (
+                  {activeSettingsSection === "costs" && (
                     <div className="space-y-4">
                       <AiCostPanel config={cfg.ai} onPatch={patchAiCost} />
                       <AiUsageMonitor />
@@ -1658,7 +1687,7 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                     </div>
                   )}
 
-                  {settingsSection === "discovery" && (
+                  {activeSettingsSection === "discovery" && (
                     <Card title="Discovery" icon={Radar}>
                       <Row label="Discovery interval">
                         <select
@@ -1815,7 +1844,7 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                     </Card>
                   )}
 
-                  {settingsSection === "standards" && (
+                  {activeSettingsSection === "standards" && (
                     <div className="space-y-4">
                       <Card title="Editorial learning" icon={Clock}>
                         <Row label="Learn from past editorial decisions">
@@ -1903,7 +1932,7 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                     </div>
                   )}
 
-                  {settingsSection === "style" && (
+                  {activeSettingsSection === "style" && (
                     <div className="space-y-4">
                       <Card title="Editorial style" icon={Settings2}>
                         <Row label="Language">
@@ -1962,12 +1991,87 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                     </div>
                   )}
 
+                  {activeSettingsSection === "sources" && (
+                    <div className="space-y-4">
+                      <SubTabs
+                        label="Source lists"
+                        tabs={VIEW_TABS.sources}
+                        active={deskTab}
+                        onOpen={(t) => setTab("Settings", "sources", t)}
+                      />
+                      {deskTab === "list" && (
+                        <SourcesTab
+                          sources={data.sources}
+                          onSave={(v) =>
+                            sourceFn({ data: v })
+                              .then(() => {
+                                invalidate();
+                                toast.success("Source saved");
+                              })
+                              .catch((e) => toast.error(e instanceof Error ? e.message : "Failed"))
+                          }
+                          onDelete={(id) =>
+                            delSourceFn({ data: { id } }).then(() => {
+                              invalidate();
+                              toast.success("Source removed");
+                            })
+                          }
+                          onControls={(v) =>
+                            sourceControlsFn({ data: v })
+                              .then(() => {
+                                invalidate();
+                                toast.success("Source updated");
+                              })
+                              .catch((e) => toast.error(e instanceof Error ? e.message : "Failed"))
+                          }
+                          onSync={() => syncSourcesM.mutate()}
+                          syncing={syncSourcesM.isPending}
+                          discoveryPaused={
+                            !data.settings.enabled ||
+                            data.settings.emergency_stop ||
+                            (cfg.autonomous_mode ?? "full_news") !== "full_news" ||
+                            cfg.operating_mode === "manual"
+                          }
+                          onEnableDiscovery={() =>
+                            saveM.mutate({
+                              enabled: true,
+                              emergency_stop: false,
+                              config: {
+                                autonomous_mode: "full_news",
+                                operating_mode: "autonomous",
+                              },
+                            })
+                          }
+                          enablingDiscovery={saveM.isPending}
+                        />
+                      )}
+                      {deskTab === "channels" && <NewsroomRadar part="channels" />}
+                      {deskTab === "monitor" && <SourceMonitorPanel />}
+                      {deskTab === "extraction" && <ExtractionHealthMonitor />}
+                      {deskTab === "scoring" && <NewsroomRadar part="scoring" />}
+                    </div>
+                  )}
+
+                  {activeSettingsSection === "status" && (
+                    <div className="space-y-4">
+                      <SubTabs
+                        label="Desk status lists"
+                        tabs={VIEW_TABS.status}
+                        active={deskTab}
+                        onOpen={(t) => setTab("Settings", "status", t)}
+                      />
+                      {deskTab === "feed" && <FeedStatusPanel part="status" />}
+                      {deskTab === "coverage" && <NewsroomRadar part="coverage" />}
+                    </div>
+                  )}
+
                   {/* Activity runs in the background; no UI surface. */}
                 </div>
               </section>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {tab === "Distribution" && view === "queue" && (
           <div className="space-y-4">
