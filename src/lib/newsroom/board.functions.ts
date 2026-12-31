@@ -2,7 +2,13 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireFirebaseAuth } from "@/lib/firebase/auth-middleware";
 import { newsroomRoleOf } from "./admin.server";
-import { loadBoard, moveCard, recallPublished, removeDraft } from "./board.server";
+import {
+  clearDraftColumn,
+  loadBoard,
+  moveCard,
+  recallPublished,
+  removeDraft,
+} from "./board.server";
 import { loadRegistry } from "./registry.server";
 
 /** The signed-in person's newsroom role, or null when they have none. */
@@ -39,6 +45,15 @@ export const removeBoardDraft = createServerFn({ method: "POST" })
     const role = await newsroomRoleOf(context.userId, context.claims, context.db);
     if (!role) throw new Error("You need a newsroom role to remove articles.");
     return removeDraft(context.userId, role, data.id, context.db);
+  });
+
+export const clearBoardDrafts = createServerFn({ method: "POST" })
+  .middleware([requireFirebaseAuth])
+  .inputValidator((d: unknown) => z.object({ onlyMine: z.boolean().default(false) }).parse(d ?? {}))
+  .handler(async ({ context, data }) => {
+    const role = await newsroomRoleOf(context.userId, context.claims, context.db);
+    if (!role) throw new Error("You need a newsroom role to clear drafts.");
+    return clearDraftColumn(context.userId, role, data.onlyMine);
   });
 
 export const recallBoardArticle = createServerFn({ method: "POST" })

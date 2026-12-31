@@ -4242,3 +4242,26 @@ export function getFallbackActiveLeads() {
   return inMemoryLeads.filter((l) => !TERMINAL_LEAD_STATUSES.has(l.status));
 }
 
+/** Archives in-memory leads sitting in the Draft column (discovered / shortlisted). */
+export function clearFallbackDraftLeads(userId: string): number {
+  let cleared = 0;
+  for (const lead of inMemoryLeads) {
+    if (lead.status === "discovered" || lead.status === "shortlisted") {
+      lead.status = "archived";
+      lead.needs_review = false;
+      lead.review_hold_until = null;
+      lead.write_deadline_at = null;
+      lead.last_error = null;
+      cleared += 1;
+      pushInMemoryEvent(
+        lead.id,
+        "human",
+        "info",
+        "Editor action: clear Draft column on board (archived)",
+        { by: userId },
+      );
+    }
+  }
+  return cleared;
+}
+

@@ -435,6 +435,99 @@ export async function removeDraft(userId: string, role: NewsroomRole, id: string
   return { ok: true as const };
 }
 
+/** Clears all items in the Draft column (draft articles + Draft-stage pipeline leads). */
+export async function clearDraftColumn(
+  userId: string,
+  role: NewsroomRole,
+  onlyMine: boolean,
+): Promise<{ ok: true; clearedPosts: number; archivedLeads: number; cleared: number }> {
+  const staff = atLeast(role, "editor");
+  const own = onlyMine || !staff;
+  const { hasFirestoreAdmin } = await import("@/lib/firebase/env.server");
+
+  if (hasFirestoreAdmin()) {
+    try {
+      const { firestoreAdmin } = await import("@/lib/firebase/db.server");
+      let postDel = firestoreAdmin
+        .from("news_posts")
+        .delete()
+        .eq("status", "draft")
+        .eq("desk_stage" as never, "draft" as never);
+      if (own) postDel = postDel.eq("user_id", userId);
+      const { data: deletedRows, error: postErr } = await postDel.select("id");
+      if (postErr) throw new Error(postErr.message);
+      const clearedPosts = Array.isArray(deletedRows) ? deletedRows.length : 0;
+
+      let archivedLeads = 0;
+      if (!own) {
+        const { data: leadRows, error: leadErr } = await firestoreAdmin
+          .from("newsroom_leads")
+          .update({
+            status: "archived",
+            needs_review: false,
+            review_hold_until: null,
+            write_deadline_at: null,
+            last_error: null,
+          } as never)
+          .in("status", ["discovered", "shortlisted"])
+          .select("id");
+        if (leadErr) throw new Error(leadErr.message);
+        const ids = ((leadRows ?? []) as Array<{ id: string }>).map((r) => r.id);
+        archivedLeads = ids.length;
+        if (ids.length) {
+          await firestoreAdmin.from("newsroom_events").insert(
+            ids.map((leadId) => ({
+              lead_id: leadId,
+              stage: "human",
+              level: "info",
+              message: "Editor action: clear Draft column on board (archived)",
+              payload: { by: userId } as never,
+            })) as never,
+          );
+        }
+      }
+
+      return {
+        ok: true as const,
+        clearedPosts,
+        archivedLeads,
+        cleared: clearedPosts + archivedLeads,
+      };
+    } catch {
+      // Fall through to in-memory board when Firestore is unavailable in local fallback
+    }
+  }
+
+  initInMemoryCardsIfNeeded(userId);
+  let clearedPosts = 0;
+  for (const [id, card] of inMemoryCards.entries()) {
+    const isDraftCol =
+      card.status === "draft" &&
+      (card.desk_stage === "draft" || !card.desk_stage || card.desk_stage === "plan");
+    if (!isDraftCol) continue;
+    if (own && card.user_id !== userId) continue;
+    inMemoryCards.delete(id);
+    clearedPosts += 1;
+  }
+
+  let archivedLeads = 0;
+  if (!own) {
+    try {
+      const { clearFallbackDraftLeads } = await import("./commandcentre.functions");
+      archivedLeads = clearFallbackDraftLeads(userId);
+    } catch {
+      // Best-effort fallback lead cleanup
+    }
+  }
+
+  return {
+    ok: true as const,
+    clearedPosts,
+    archivedLeads,
+    cleared: clearedPosts + archivedLeads,
+  };
+}
+
 /** Takes a published or scheduled article off the site and returns it to Draft. Editors and above only. */
 export async function recallPublished(role: NewsroomRole, id: string) {
   if (!atLeast(role, "editor")) {

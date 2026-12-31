@@ -15,6 +15,7 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  clearBoardDrafts,
   getBoard,
   moveBoardCard,
   recallBoardArticle,
@@ -108,28 +109,51 @@ export function EditorialBoard({
   });
 
   const removeFn = useServerFn(removeBoardDraft);
+  const clearDraftsFn = useServerFn(clearBoardDrafts);
   const recallFn = useServerFn(recallBoardArticle);
-  // The article an editor is about to remove or recall; nothing happens until they confirm.
-  const [ask, setAsk] = useState<{ kind: "remove" | "recall"; card: BoardCard } | null>(null);
+  // The article or stage an editor is about to remove, clear or recall; nothing happens until they confirm.
+  const [ask, setAsk] = useState<
+    | { kind: "remove" | "recall"; card: BoardCard }
+    | { kind: "clear_drafts"; total: number }
+    | null
+  >(null);
   const act = useMutation({
-    mutationFn: (v: { kind: "remove" | "recall"; id: string }) =>
-      v.kind === "remove" ? removeFn({ data: { id: v.id } }) : recallFn({ data: { id: v.id } }),
-    onSuccess: (_r, v) => {
+    mutationFn: (v: { kind: "remove" | "recall"; id: string } | { kind: "clear_drafts" }) => {
+      if (v.kind === "clear_drafts") return clearDraftsFn({ data: { onlyMine } });
+      return v.kind === "remove"
+        ? removeFn({ data: { id: v.id } })
+        : recallFn({ data: { id: v.id } });
+    },
+    onSuccess: (res, v) => {
       setAsk(null);
-      toast.success(
-        v.kind === "remove"
-          ? "Draft removed"
-          : "Article recalled from the site and returned to Draft",
-      );
+      if (v.kind === "clear_drafts") {
+        const count =
+          res && typeof res === "object" && "cleared" in res && typeof res.cleared === "number"
+            ? res.cleared
+            : 0;
+        toast.success(
+          count > 0
+            ? `Cleared ${count} item${count === 1 ? "" : "s"} from Draft`
+            : "Draft stage is already empty",
+        );
+      } else {
+        toast.success(
+          v.kind === "remove"
+            ? "Draft removed"
+            : "Article recalled from the site and returned to Draft",
+        );
+      }
       syncAll();
     },
     onError: (e, v) =>
       toast.error(
         e instanceof Error
           ? e.message
-          : v.kind === "remove"
-            ? "Could not remove the draft"
-            : "Could not recall the article",
+          : v.kind === "clear_drafts"
+            ? "Could not clear the Draft backlog"
+            : v.kind === "remove"
+              ? "Could not remove the draft"
+              : "Could not recall the article",
       ),
   });
 
@@ -211,9 +235,22 @@ export function EditorialBoard({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-xs font-bold uppercase tracking-wide">{col.label}</h2>
-                    <span className="rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold tabular-nums text-primary-foreground">
-                      {data.total}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {col.id === "draft" && data.total > 0 && (
+                        <button
+                          type="button"
+                          disabled={act.isPending}
+                          onClick={() => setAsk({ kind: "clear_drafts", total: data.total })}
+                          className="inline-flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground hover:border-destructive/50 hover:text-destructive disabled:opacity-50"
+                        >
+                          <Trash2 className="h-2.5 w-2.5" />
+                          Clear all
+                        </button>
+                      )}
+                      <span className="rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold tabular-nums text-primary-foreground">
+                        {data.total}
+                      </span>
+                    </div>
                   </div>
                   <p className="mb-2 mt-0.5 text-[10px] leading-snug text-muted-foreground">
                     {col.blurb}
@@ -258,12 +295,20 @@ export function EditorialBoard({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {ask?.kind === "remove" ? "Remove this draft?" : "Recall this article?"}
+              {ask?.kind === "clear_drafts"
+                ? "Clear all Draft items?"
+                : ask?.kind === "remove"
+                  ? "Remove this draft?"
+                  : "Recall this article?"}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {ask?.kind === "remove"
-                ? `“${ask.card.title || "Untitled article"}” will be deleted for good. This cannot be undone.`
-                : `“${ask?.card.title || "Untitled article"}” will come off the site straight away and return to In work, where it can be corrected and published again.`}
+              {ask?.kind === "clear_drafts"
+                ? staff && !onlyMine
+                  ? `All ${ask.total} item${ask.total === 1 ? "" : "s"} in the Draft stage will be cleared: draft articles will be deleted and unstarted pipeline leads will be archived. Items in In work, Ready, Scheduled and Published will not be affected.`
+                  : `All ${ask.total} of your draft article${ask.total === 1 ? "" : "s"} in the Draft stage will be removed. This cannot be undone.`
+                : ask?.kind === "remove"
+                  ? `“${ask.card.title || "Untitled article"}” will be deleted for good. This cannot be undone.`
+                  : `“${ask?.card.title || "Untitled article"}” will come off the site straight away and return to In work, where it can be corrected and published again.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -272,11 +317,20 @@ export function EditorialBoard({
               disabled={act.isPending}
               onClick={(e) => {
                 e.preventDefault();
-                if (ask) act.mutate({ kind: ask.kind, id: ask.card.id });
+                if (!ask) return;
+                if (ask.kind === "clear_drafts") {
+                  act.mutate({ kind: "clear_drafts" });
+                } else {
+                  act.mutate({ kind: ask.kind, id: ask.card.id });
+                }
               }}
             >
               {act.isPending && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-              {ask?.kind === "remove" ? "Remove draft" : "Recall article"}
+              {ask?.kind === "clear_drafts"
+                ? "Clear all drafts"
+                : ask?.kind === "remove"
+                  ? "Remove draft"
+                  : "Recall article"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
