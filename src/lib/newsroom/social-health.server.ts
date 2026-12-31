@@ -91,8 +91,8 @@ export function recordSocialAuthFailure(status: number, message?: string) {
   state.authBlocked = true;
   state.authMessage =
     status === 402
-      ? "The social-search provider (Firecrawl) rejected the request: the account is out of credits."
-      : `The social-search provider (Firecrawl) rejected the API key (HTTP ${status}).`;
+      ? "The social-search provider (Jina) rejected the request: the account is out of credits."
+      : `The social-search provider (Jina) rejected the API key (HTTP ${status}).`;
   state.lastError = `${state.authMessage}${message ? ` ${message.slice(0, 200)}` : ""}`;
   state.cooldownUntil = 0;
 }
@@ -155,12 +155,14 @@ export function socialSearchStatus(configured: boolean): SocialSearchStatus {
 
   if (!configured) {
     s = "unconfigured";
-    reason = "Live social search is unavailable; indexed fallback results remain active.";
-    action = null;
+    reason =
+      "Using live indexed search for verified accounts (no JINA_API_KEY configured for direct Jina search).";
+    action =
+      "Optional: add JINA_API_KEY in server secrets for direct Jina search, then click Test Social Connection.";
   } else if (state.authBlocked) {
     s = "disconnected";
-    reason = state.authMessage ?? "The social-search provider rejected our credentials.";
-    action = "Check the social search provider configuration, then run Test Social Connection.";
+    reason = state.authMessage ?? "The social-search provider (Jina) rejected the API key.";
+    action = "Check JINA_API_KEY in server secrets, then run Test Social Connection.";
   } else if (throttled) {
     s = "rate_limited";
     reason = `Rate limited by the social-search provider. Live calls resume automatically in about ${secondsLeft}s (backoff step ${state.strikes}).`;

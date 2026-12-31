@@ -243,6 +243,8 @@ export type IntakeResult = {
   urls: string[];
   original_coverage: boolean;
   status: string;
+  slug?: string | null;
+  reason?: string | null;
   error?: string;
 };
 
@@ -252,6 +254,11 @@ export type IntakeResult = {
  * `mode: "separate"` treats each URL as its own story.
  */
 export async function submitManualIntake(input: {
+  title?: string;
+  origin?: string;
+  category?: string;
+  region?: "KE" | "AF" | "WORLD";
+  verification_status?: string;
   urls?: string | string[];
   notes?: string;
   meta?: IntakeMeta;
@@ -263,12 +270,16 @@ export async function submitManualIntake(input: {
   breaking?: boolean;
   mode?: "single_story" | "separate";
   process?: boolean;
+  /** Authenticated editor ID commissioning immediate end-to-end publication. */
+  commissioned_by?: string;
   /**
    * Mwenendo Media Agent Brief handed to the manual desk. The agent already
    * gathered and verified the facts and links, so the desk writes straight
    * from them: no research desk, no corroboration sweep, no unverified flags.
    */
   agent_brief?: boolean;
+  /** Skip further research and verification when submitting straight to writing from supplied source/s. */
+  skip_research_and_verification?: boolean;
 }): Promise<{ results: IntakeResult[] }> {
   const { loadSettings, processLead } = await import("./pipeline.server");
   const settings = await loadSettings();
@@ -309,44 +320,71 @@ export async function submitManualIntake(input: {
       input.breaking || (chosenFormat ? chosenFormat === "breaking-news" : t.breaking),
     );
 
-    // An Agent Brief arrives already verified with its own sources, so it
-    // carries none of the "check this first" flags a raw paste-in does.
-    const riskFlags = agentBrief
+    const chosenTitle = String(input.title ?? "").trim();
+    const chosenOrigin = String(input.origin ?? "").trim();
+    const chosenCategory = String(input.category ?? "")
+      .trim()
+      .toLowerCase();
+    const chosenVerification = String(input.verification_status ?? "").trim();
+    // Credible, already-verified submissions (Agent Brief, 2+ credible sources
+    // without an unverified/social warning, or verified/official status) skip
+    // redundant double-checks and carry none of the "check this first" flags.
+    const skipResearchAndVerification = Boolean(
+      input.skip_research_and_verification ?? Boolean(input.commissioned_by),
+    );
+    const credibleVerified =
+      skipResearchAndVerification ||
+      agentBrief ||
+      (pack.length >= 2 && !/unverified|social/i.test(chosenVerification)) ||
+      /verified|official|credible|confirmed/i.test(chosenVerification);
+    const riskFlags: string[] = credibleVerified
       ? []
       : [
           ...(pack.length < 2 ? ["single_source"] : []),
           ...(notes ? ["unverified_notes"] : []),
           ...(notes && !pack.length ? ["notes_only"] : []),
         ];
+    const leadTitle = (chosenTitle || t.title).slice(0, 220);
+    const leadRegion = input.region ?? t.region;
+    const leadTopic = chosenCategory && VALID_PILLARS.has(chosenCategory) ? chosenCategory : t.topic;
 
     const { data: lead, error } = await firestoreAdmin
       .from("newsroom_leads")
       .insert({
-        cluster_key: clusterKeyFor(`${t.title} ${angleNote}`),
-        title: String(t.title).slice(0, 220),
+        cluster_key: clusterKeyFor(`${leadTitle} ${angleNote}`),
+        title: String(leadTitle),
         url: pack[0]?.url ?? null,
         domain: pack[0]?.source ?? input.meta?.source_name ?? null,
         source_tier: pack.some((s) => s.primary_source) ? 1 : 2,
-        topic: t.topic,
-        region: t.region,
+        topic: leadTopic,
+        region: leadRegion,
         format_slug: formatSlug,
         content_type: breaking
           ? "breaking"
           : (CONTENT_TYPE_BY_FORMAT[formatSlug] ?? t.content_type ?? "standard"),
         summary: String(t.summary ?? "").slice(0, 1200),
         angle: String(angleNote || t.angle || "").slice(0, 500),
-        status: "shortlisted",
+        status: skipResearchAndVerification ? "writing" : "shortlisted",
         priority: breaking ? 10 : 9,
-        confidence: 70,
+        confidence: skipResearchAndVerification ? 90 : 70,
         // A human editor vouched for this material, so the lead skips the
-        // discovery review desk and goes straight into production.
+        // discovery review desk and goes straight into writing.
         needs_review: false,
         review_hold_until: null,
         risk_flags: riskFlags as never,
         origin: "manual",
-        title_fingerprint: fingerprint(`${t.title} ${angleNote}`),
+        title_fingerprint: fingerprint(`${leadTitle} ${angleNote}`),
         signals: [
           ...(siblings.length ? [{ kind: "angle_set", angle: angleNote, siblings }] : []),
+          ...(chosenOrigin || chosenVerification
+            ? [
+                {
+                  kind: "commission_origin",
+                  origin: chosenOrigin || "manual",
+                  verification_status: chosenVerification || null,
+                },
+              ]
+            : []),
           // Marks the lead as an Agent Brief so the desk writes from it
           // directly instead of restarting research or verification.
           ...(agentBrief ? [{ kind: "agent_brief", verified: true }] : []),
@@ -356,11 +394,13 @@ export async function submitManualIntake(input: {
                   kind: "manual_notes",
                   title: agentBrief
                     ? "Mwenendo Media Agent Brief (verified)"
-                    : "Reporter notes / transcript (unverified)",
+                    : credibleVerified
+                      ? "Submitted editorial brief & source notes"
+                      : "Reporter notes / transcript (unverified)",
                   url: pack[0]?.url ?? null,
                   source: input.meta?.source_name ?? input.meta?.account ?? "reporter notes",
                   snippet: notes.slice(0, 8000),
-                  verified: agentBrief,
+                  verified: credibleVerified,
                   primary_input: true,
                   meta: input.meta ?? null,
                 },
@@ -374,7 +414,8 @@ export async function submitManualIntake(input: {
             snippet: s.excerpt.slice(0, 1200),
             primary_source: s.primary_source,
             live: s.live,
-            role: agentBrief ? "primary" : notes ? "reference" : "primary",
+            verified: credibleVerified || s.primary_source,
+            role: credibleVerified || !notes ? "primary" : "reference",
           })),
         ] as never,
       } as never)
@@ -396,15 +437,17 @@ export async function submitManualIntake(input: {
 
     await firestoreAdmin.from("newsroom_events").insert({
       lead_id: (lead as { id: string }).id,
-      stage: "discovery",
+      stage: skipResearchAndVerification ? "write" : "discovery",
       level: "info",
-      message: siblings.length
-        ? `Admin intake — multi-angle commission (${siblings.length + 1} parallel articles), this piece: ${angleNote.slice(0, 120)}`
-        : notes
-          ? `Admin intake — reporter notes/transcript (unverified) with ${pack.length} reference link${pack.length === 1 ? "" : "s"}`
-          : original
-            ? `Admin intake — ${pack.length} sources, commissioned as original Mwenendo coverage`
-            : `Admin intake — ${pack.length} source${pack.length === 1 ? "" : "s"} submitted`,
+      message: skipResearchAndVerification
+        ? `Sent straight to writing — research & verification skipped (${pack.length} source${pack.length === 1 ? "" : "s"}${notes ? " + notes" : ""})`
+        : siblings.length
+          ? `Admin intake — multi-angle commission (${siblings.length + 1} parallel articles), this piece: ${angleNote.slice(0, 120)}`
+          : notes
+            ? `Admin intake — reporter notes/transcript (unverified) with ${pack.length} reference link${pack.length === 1 ? "" : "s"}`
+            : original
+              ? `Admin intake — ${pack.length} sources, commissioned as original Mwenendo coverage`
+              : `Admin intake — ${pack.length} source${pack.length === 1 ? "" : "s"} submitted`,
       payload: {
         urls: pack.map((s) => s.url),
         breaking,
@@ -412,10 +455,13 @@ export async function submitManualIntake(input: {
         meta: input.meta ?? null,
         angle: angleNote || null,
         sibling_angles: siblings,
+        skip_research_and_verification: skipResearchAndVerification,
       } as never,
     } as never);
 
-    let status = "queued";
+    let status = skipResearchAndVerification ? "writing" : "queued";
+    let slug: string | null = null;
+    let reason: string | null = null;
     let errorMessage: string | undefined;
     if (input.process !== false) {
       try {
@@ -427,14 +473,43 @@ export async function submitManualIntake(input: {
           writer_mode: "internal",
           ai: { ...(cfg.ai ?? {}), over_budget_mode: "degrade" },
         };
-        const res = await withAiAllowed("manual intake free-tier writing", () =>
-          processLead(lead as never, freeTierCfg),
-        );
-        status = (res as { outcome?: string })?.outcome ?? "processed";
+        const leadId = (lead as { id: string }).id;
+        let currentLead = lead as Record<string, unknown>;
+        const intermediate = new Set([
+          "prepared_for_writing",
+          "drafted_awaiting_audit",
+          "verified_awaiting_publish",
+        ]);
+        for (let pass = 0; pass < 3; pass++) {
+          const res = (await withAiAllowed("manual intake free-tier writing", () =>
+            processLead(currentLead as never, freeTierCfg, {
+              deferBetweenStages: false,
+              immediatePublish: Boolean(input.commissioned_by),
+              commissionedBy: input.commissioned_by,
+              skipDoubleChecks: credibleVerified,
+              skipResearchAndVerification,
+            }),
+          )) as { outcome?: string; slug?: string | null; reason?: string | null } | null;
+          status = res?.outcome ?? "processed";
+          slug = res?.slug ?? slug;
+          reason = res?.reason ?? null;
+          if (!intermediate.has(status)) break;
+          const { data: refreshed } = await firestoreAdmin
+            .from("newsroom_leads")
+            .select("*")
+            .eq("id", leadId)
+            .maybeSingle();
+          if (!refreshed) break;
+          currentLead = refreshed as Record<string, unknown>;
+        }
       } catch (e) {
         // Never lose the lead: the next cycle picks it up from where it stopped.
         status = "processing_deferred";
-        errorMessage = e instanceof Error ? e.message : String(e);
+        const rawErr = e instanceof Error ? e.message : String(e);
+        errorMessage =
+          /402|prepayment credits|credits exhausted/i.test(rawErr)
+            ? "Your Gemini API key's prepayment credits are depleted. Google rejects even free-tier models on a billed key with a zero balance — switch GEMINI_API_KEY in Settings > Secrets to an unbilled free-tier key or top up credits in Google AI Studio."
+            : rawErr;
         await firestoreAdmin
           .from("newsroom_leads")
           .update({ last_error: errorMessage } as never)
@@ -444,11 +519,13 @@ export async function submitManualIntake(input: {
 
     return {
       lead_id: (lead as { id: string }).id,
-      title: String(t.title),
+      title: String(leadTitle),
       angle: angleNote || undefined,
       urls: pack.map((s) => s.url),
       original_coverage: original,
       status,
+      ...(slug ? { slug } : {}),
+      ...(reason ? { reason } : {}),
       ...(errorMessage ? { error: errorMessage } : {}),
     };
   }
@@ -507,7 +584,10 @@ export async function suggestStoryAngles(input: {
     throw new Error("Add notes or a transcript (or at least one source URL)");
   }
 
-  const sources = urls.length ? await readSources(urls) : [];
+  // Skip redundant scraping when rich notes were already carried forward from
+  // discovery; otherwise cap scraping to the first 3 links for fast suggestions.
+  const urlsToRead = notes.length >= 240 ? [] : urls.slice(0, 3);
+  const sources = urlsToRead.length ? await readSources(urlsToRead) : [];
   const usable = sources.filter((s) => s.excerpt.length > 0);
   const pack = usable.length ? usable : sources;
 
@@ -519,13 +599,12 @@ export async function suggestStoryAngles(input: {
       tier: "standard",
       essential: true,
       freeTier: true,
-      system: `You are the Mwenendo commissioning editor. From the supplied material, propose 3 DISTINCT story angles.
+      system: `You are the Mwenendo commissioning editor. From the supplied material, propose 3 DISTINCT story angles and sharp, publishable headlines.
 Rules:
-- The reporter notes/transcript are the primary material but are UNVERIFIED claims; treat them as leads to be checked, not facts.
 - Each angle must be genuinely different: different lens, stake, or protagonist — never three rewrites of the same idea. Work across the Mwenendo angle set: straight news, the consumer angle, the money angle, the business angle, the young-audience angle, the opportunity angle, the risk angle, the explainer angle and the bigger economic picture.
 - Choose for reader value, not for the most sensational framing.
 - Prioritise unique, punchy angles most likely to perform: a real curiosity gap, human stake, money impact, or "what this actually means" clarity. No clickbait, no hype, no invented facts.
-- headline: sentence case, factual, under 90 characters.
+- headline: crisp declarative sentence case, factual, under 90 characters.
 - angle: one sentence naming what Mwenendo adds that the sources do not.
 - why: one short sentence on why it will perform with a Kenyan and global audience.
 - audience_hook: the single most compelling detail from the material.
@@ -533,14 +612,16 @@ Rules:
 Work only from the supplied material. Order the array best-first.`,
       user: `${input.note ? `Editor's note: ${input.note}\n\n` : ""}${
         notes
-          ? `${metaLines(input.meta)}PRIMARY NOTES / TRANSCRIPT (unverified):\n${notes.slice(0, 8000)}\n\n`
+          ? `${metaLines(input.meta)}SUPPLIED BRIEF & SOURCE MATERIAL:\n${notes.slice(0, 8000)}\n\n`
           : ""
       }${
         pack.length
-          ? `REFERENCE SOURCE LINKS:\n${pack
+          ? `SOURCE LINKS:\n${pack
               .map((s, i) => `[${i + 1}] ${s.source}\n${s.url}\n${s.excerpt.slice(0, 3000)}`)
               .join("\n\n---\n\n")}`
-          : "No reference links supplied."
+          : urls.length
+            ? `SOURCE LINKS (supplied):\n${urls.map((u, i) => `[${i + 1}] ${u}`).join("\n")}`
+            : "No reference links supplied."
       }`,
 
       schema: {
@@ -620,6 +701,11 @@ const VALID_PILLARS = new Set([
  * pro models and never requires newsroom credits.
  */
 export async function draftArticleFromSources(input: {
+  title?: string;
+  origin?: string;
+  category?: string;
+  region?: "KE" | "AF" | "WORLD";
+  verification_status?: string;
   urls?: string | string[];
   notes?: string;
   meta?: IntakeMeta;
@@ -712,10 +798,29 @@ ${
     .filter(Boolean)
     .join("\n\n");
 
+  const { INTAKE_FORMAT_GUIDANCE, INTAKE_ORIGIN_LABELS } = await import("./intake-handoff");
+  const formatGuidance = INTAKE_FORMAT_GUIDANCE[formatSlug] ?? "";
+  const originLabel =
+    input.origin && input.origin in INTAKE_ORIGIN_LABELS
+      ? INTAKE_ORIGIN_LABELS[input.origin as keyof typeof INTAKE_ORIGIN_LABELS]
+      : input.origin || "";
   const trimmedPack = pack.slice(0, 5);
   const user = [
+    input.title?.trim() ? `WORKING HEADLINE:\n${input.title.trim()}` : null,
+    originLabel || input.verification_status?.trim()
+      ? `COMMISSION ORIGIN / VERIFICATION: ${[originLabel, input.verification_status?.trim()]
+          .filter(Boolean)
+          .join(" — ")}`
+      : null,
+    input.category?.trim() || input.region
+      ? `SUGGESTED PILLAR / REGION: ${[input.category?.trim(), input.region]
+          .filter(Boolean)
+          .join(" · ")}`
+      : null,
     input.note?.trim() ? `EDITOR'S BRIEF / ANGLE:\n${input.note.trim()}` : null,
-    `FORMAT: ${formatSlug}${input.breaking ? " (breaking / developing)" : ""}`,
+    `FORMAT: ${formatSlug}${input.breaking ? " (breaking / developing)" : ""}${
+      formatGuidance ? `\nFORMAT GUIDANCE: ${formatGuidance}` : ""
+    }`,
     notes
       ? `${metaLines(input.meta)}${
           isAgentBrief ? "VERIFIED BRIEF:" : "SUBMITTED NOTES / BRIEF / TRANSCRIPT:"
@@ -725,7 +830,7 @@ ${
       ? `SUPPLIED SOURCE ARTICLES (${trimmedPack.length}):\n${trimmedPack
           .map(
             (s, i) =>
-              `[${i + 1}] ${s.source} — ${s.title}\nURL: ${s.url}\n${
+              `[${i + 1}] ${s.source}${s.primary_source ? " (official/primary)" : ""} — ${s.title}\nURL: ${s.url}\n${
                 s.excerpt
                   ? s.excerpt.slice(0, 1800)
                   : "(Full page text unavailable — cite conservatively only if supported by other notes.)"
@@ -807,12 +912,19 @@ ${
   const rawCategory = String(rawData.category ?? "")
     .trim()
     .toLowerCase();
-  const category = VALID_PILLARS.has(rawCategory) ? rawCategory : "african-business";
-  const rawRegion = String(rawData.region ?? "KE")
+  const hintedCategory = String(input.category ?? "")
+    .trim()
+    .toLowerCase();
+  const category = VALID_PILLARS.has(rawCategory)
+    ? rawCategory
+    : VALID_PILLARS.has(hintedCategory)
+      ? hintedCategory
+      : "african-business";
+  const rawRegion = String(rawData.region ?? input.region ?? "KE")
     .trim()
     .toUpperCase();
   const region: "KE" | "AF" | "WORLD" =
-    rawRegion === "AF" ? "AF" : rawRegion === "WORLD" ? "WORLD" : "KE";
+    rawRegion === "AF" ? "AF" : rawRegion === "WORLD" ? "WORLD" : input.region ?? "KE";
 
   const seo_title = cleanLine(rawData.seo_title || title).slice(0, 70);
   const seo_description = cleanLine(rawData.seo_description || excerpt).slice(0, 160);

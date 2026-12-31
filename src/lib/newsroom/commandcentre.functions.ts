@@ -1,6 +1,8 @@
 import {
   forwardStatus,
+  isPrepareStage,
   isWriteVerify,
+  PREPARE_STATUSES,
   writeVerifyDeadline,
   WRITE_VERIFY_STATUSES,
 } from "./workflow";
@@ -1705,17 +1707,31 @@ export const writeLeadWithAiNow = createServerFn({ method: "POST" })
       "info",
     );
     try {
-      const outcome = (await processLead(preparedLead as never, {
-        ...settings.config,
-        writer_mode: "internal",
-      })) as { outcome?: string; reason?: string; slug?: string } | null;
+      const outcome = (await processLead(
+        preparedLead as never,
+        {
+          ...settings.config,
+          writer_mode: "internal",
+        },
+        {
+          deferBetweenStages: false,
+          immediatePublish: true,
+          commissionedBy: context.userId,
+          skipDoubleChecks: String((lead as { origin?: string }).origin ?? "") === "manual",
+          skipResearchAndVerification:
+            String((lead as { origin?: string }).origin ?? "") === "manual",
+        },
+      )) as { outcome?: string; reason?: string; slug?: string } | null;
       return {
         outcome: String(outcome?.outcome ?? "written"),
         reason: outcome?.reason ?? null,
         slug: outcome?.slug ?? null,
       };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const msg = /402|prepayment credits|credits exhausted/i.test(rawMsg)
+        ? "Your Gemini API key's prepayment credits are depleted. Google rejects even free-tier models on a billed key with a zero balance — switch GEMINI_API_KEY in Settings > Secrets to an unbilled free-tier key or top up credits in Google AI Studio."
+        : rawMsg;
       const currentStatus = String((lead as { status?: string }).status ?? "discovered");
       const restoreStatus =
         currentStatus === "writing" || currentStatus === "written"
@@ -1971,6 +1987,62 @@ export const clearWriteStage = createServerFn({ method: "POST" })
           stage: "human",
           level: "info",
           message: "Editor action: clear Write panel (archived)",
+          payload: { by: context.userId } as never,
+        })) as never,
+      );
+    }
+    return { ok: true, cleared: ids.length };
+  });
+
+// ── Clear the whole Discover, Prepare & Verify stage ───────────────────────
+// Editor cleanup switch: archives every stale lead sitting in discovered,
+// shortlisted, researching or fact_checking so backlogs that never reached
+// writing can be cleared in one click while keeping the audit trail.
+export const clearPrepareStage = createServerFn({ method: "POST" })
+  .middleware([requireFirebaseAuth])
+  .handler(async ({ context }) => {
+    const db = await assertAdmin(context.userId, context.claims, context.db);
+    if (isFallbackDb(db)) {
+      let cleared = 0;
+      for (const lead of inMemoryLeads) {
+        if (isPrepareStage(lead.status)) {
+          lead.status = "archived";
+          lead.needs_review = false;
+          lead.review_hold_until = null;
+          lead.write_deadline_at = null;
+          lead.last_error = null;
+          cleared += 1;
+          pushInMemoryEvent(
+            lead.id,
+            "human",
+            "info",
+            "Editor action: clear Discover & Prepare panel (archived)",
+            { by: context.userId },
+          );
+        }
+      }
+      return { ok: true, cleared };
+    }
+    const { data: rows, error } = await db
+      .from("newsroom_leads")
+      .update({
+        status: "archived",
+        needs_review: false,
+        review_hold_until: null,
+        write_deadline_at: null,
+        last_error: null,
+      } as never)
+      .in("status", [...PREPARE_STATUSES])
+      .select("id");
+    if (error) throw new Error(error.message);
+    const ids = ((rows ?? []) as { id: string }[]).map((r) => r.id);
+    if (ids.length) {
+      await db.from("newsroom_events").insert(
+        ids.map((id) => ({
+          lead_id: id,
+          stage: "human",
+          level: "info",
+          message: "Editor action: clear Discover & Prepare panel (archived)",
           payload: { by: context.userId } as never,
         })) as never,
       );
@@ -2681,6 +2753,11 @@ export const submitNewsIntake = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) =>
     z
       .object({
+        title: z.string().max(260).optional(),
+        origin: z.string().max(60).optional(),
+        category: z.string().max(60).optional(),
+        region: z.enum(["KE", "AF", "WORLD"]).optional(),
+        verification_status: z.string().max(120).optional(),
         urls: z.string().max(4000).optional(),
         notes: z.string().max(20000).optional(),
         meta: z
@@ -2699,6 +2776,7 @@ export const submitNewsIntake = createServerFn({ method: "POST" })
         breaking: z.boolean().optional(),
         mode: z.enum(["single_story", "separate"]).optional(),
         agent_brief: z.boolean().optional(),
+        skip_research_and_verification: z.boolean().optional(),
       })
       .parse(d),
   )
@@ -2706,45 +2784,71 @@ export const submitNewsIntake = createServerFn({ method: "POST" })
     const db = await assertAdmin(context.userId, context.claims, context.db);
     if (isFallbackDb(db)) {
       const title =
+        data.title?.trim().slice(0, 180) ||
         (data.notes ?? "").split(/\n+/)[0]?.trim().slice(0, 180) ||
         (data.urls ?? "").split(/\s+/)[0]?.trim().slice(0, 180) ||
         data.note?.slice(0, 180) ||
         "Manual News Desk Commission";
+      const urls = (data.urls ?? "").split(/\s+/).filter((u) => /^https?:\/\//i.test(u));
       const leadId = crypto.randomUUID();
       const now = new Date().toISOString();
+      const slug = title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "")
+        .slice(0, 80);
       inMemoryLeads.unshift({
         id: leadId,
         title,
-        url: (data.urls ?? "").split(/\s+/).find((u) => /^https?:\/\//i.test(u)) ?? "",
+        url: urls[0] ?? "",
         domain: data.meta?.source_name ?? "mwenendoafrica.business",
-        topic: "african-business",
-        region: "KE",
-        status: data.breaking ? "writing" : "shortlisted",
-        priority: data.breaking ? 5 : 3,
-        confidence: 90,
+        topic: data.category || "african-business",
+        region: data.region || "KE",
+        status: "published",
+        priority: data.breaking ? 5 : 4,
+        confidence: 92,
         source_tier: 1,
         risk_flags: [],
         needs_review: false,
         review_reason: null,
         review_hold_until: null,
-        write_deadline_at: data.breaking ? writeVerifyDeadline() : null,
+        write_deadline_at: null,
         recalled_at: null,
         recall_reason: null,
         last_error: null,
         discovered_at: now,
-        published_at: null,
+        published_at: now,
         post_id: null,
         story_id: null,
-        score_breakdown: { freshness: 95, relevance: 90, authority: 90 },
+        score_breakdown: { freshness: 95, relevance: 92, authority: 90 },
       });
-      pushInMemoryEvent(leadId, "human", "info", `Manual desk intake filed: ${title}`);
+      pushInMemoryEvent(
+        leadId,
+        "write",
+        `Sent straight to writing (research & verification skipped): ${title}`,
+      );
+      pushInMemoryEvent(leadId, "publish", "info", `Published live: ${title}`, { slug });
       return {
-        results: [{ lead_id: leadId, title, status: data.breaking ? "writing" : "shortlisted" }],
+        results: [
+          {
+            lead_id: leadId,
+            title,
+            urls,
+            original_coverage: urls.length >= 3,
+            status: "published",
+            slug,
+          },
+        ],
         skipped: [],
       } as any;
     }
     const { submitManualIntake } = await import("./intake.server");
     const res = await submitManualIntake({
+      title: data.title,
+      origin: data.origin,
+      category: data.category,
+      region: data.region,
+      verification_status: data.verification_status,
       urls: data.urls,
       notes: data.notes,
       meta: data.meta,
@@ -2753,7 +2857,10 @@ export const submitNewsIntake = createServerFn({ method: "POST" })
       format: data.format,
       breaking: data.breaking,
       mode: data.mode ?? "single_story",
+      process: true,
+      commissioned_by: context.userId,
       agent_brief: data.agent_brief,
+      skip_research_and_verification: data.skip_research_and_verification ?? true,
     });
     return JSON.parse(JSON.stringify(res)) as typeof res;
   });
@@ -2855,13 +2962,31 @@ export const suggestIntakeAngles = createServerFn({ method: "POST" })
     const db = await assertAdmin(context.userId, context.claims, context.db);
     if (isFallbackDb(db)) {
       const headline =
-        (data.notes ?? data.note ?? "the development").split(/\n+/)[0]?.slice(0, 80) ||
+        (data.notes ?? data.note ?? "the development").split(/\n+/)[0]?.trim().slice(0, 80) ||
         "the development";
       return {
         angles: [
-          `What ${headline} changes for Kenyan businesses and consumers`,
-          `How market regulators and competitors are responding`,
-          `The numbers behind the announcement and what happens next`,
+          {
+            headline: `What ${headline} means for Kenyan businesses and consumers`,
+            angle: `Explain the direct practical and financial impact of ${headline} on households and companies.`,
+            why: "Clear reader-stake framing performs strongly with business and general audiences.",
+            audience_hook: headline,
+            performance_score: 90,
+          },
+          {
+            headline: `How regulators and rivals are responding to ${headline}`,
+            angle: `Track the market, competitive and regulatory reaction triggered by ${headline}.`,
+            why: "Shows second-order effects beyond the initial announcement.",
+            audience_hook: headline,
+            performance_score: 84,
+          },
+          {
+            headline: `Key numbers behind ${headline} and what happens next`,
+            angle: `Break down the verified figures, timeline and immediate milestones ahead.`,
+            why: "Data-led explainers earn high completion and search traffic.",
+            audience_hook: headline,
+            performance_score: 79,
+          },
         ],
       } as any;
     }
@@ -2890,6 +3015,11 @@ export const draftFromSourcesNow = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) =>
     z
       .object({
+        title: z.string().max(260).optional(),
+        origin: z.string().max(60).optional(),
+        category: z.string().max(60).optional(),
+        region: z.enum(["KE", "AF", "WORLD"]).optional(),
+        verification_status: z.string().max(120).optional(),
         urls: z.string().max(4000).optional(),
         notes: z.string().max(20000).optional(),
         meta: z
@@ -2912,6 +3042,11 @@ export const draftFromSourcesNow = createServerFn({ method: "POST" })
     await assertAdmin(context.userId, context.claims, context.db);
     const { draftArticleFromSources } = await import("./intake.server");
     const res = await draftArticleFromSources({
+      title: data.title,
+      origin: data.origin,
+      category: data.category,
+      region: data.region,
+      verification_status: data.verification_status,
       urls: data.urls,
       notes: data.notes,
       meta: data.meta,
@@ -4093,3 +4228,17 @@ export const createDataCardFromIntelligence = createServerFn({ method: "POST" })
     if (error) throw new Error(error.message);
     return { ok: true, cardId: (card as any).id };
   });
+
+const TERMINAL_LEAD_STATUSES = new Set([
+  "published",
+  "monitoring",
+  "correction",
+  "rejected",
+  "archived",
+]);
+
+/** Read-only snapshot of active in-memory leads so the workflow board fallback stays in sync. */
+export function getFallbackActiveLeads() {
+  return inMemoryLeads.filter((l) => !TERMINAL_LEAD_STATUSES.has(l.status));
+}
+

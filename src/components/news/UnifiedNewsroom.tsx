@@ -36,9 +36,20 @@ import {
   postArticleToFacebookNow,
   transferLeadToManualDesk,
   writeLeadWithAiNow,
+  clearPrepareStage,
   clearWriteStage,
   syncNewsroomSourcesRegistry,
 } from "@/lib/newsroom/commandcentre.functions";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 import {
   DISCOVERY_INTERVALS,
@@ -159,24 +170,33 @@ function ViewTabs({
       <div
         role="tablist"
         aria-label={section === "Editorial" ? "Editorial workspace views" : "Distribution views"}
-        className="flex flex-wrap gap-1 rounded-2xl border border-border bg-card p-1.5 shadow-soft"
+        className="flex flex-wrap items-center gap-1 rounded-2xl border border-border bg-card p-1.5 shadow-soft"
       >
-        {views.map((v) => (
-          <button
-            key={v.id}
-            type="button"
-            role="tab"
-            aria-selected={view === v.id}
-            onClick={() => onOpen(v.id)}
-            className={`flex-1 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition ${
-              view === v.id
-                ? "bg-primary text-primary-foreground shadow-soft"
-                : "text-muted-foreground hover:bg-muted"
-            }`}
-          >
-            {v.label}
-            {counts?.[v.id] ? ` (${counts[v.id]})` : ""}
-          </button>
+        {views.map((v, idx) => (
+          <div key={v.id} className="flex flex-1 items-center gap-1">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === v.id}
+              onClick={() => onOpen(v.id)}
+              className={`w-full whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition ${
+                view === v.id
+                  ? "bg-primary text-primary-foreground shadow-soft"
+                  : "text-muted-foreground hover:bg-muted"
+              }`}
+            >
+              {v.label}
+              {counts?.[v.id] ? ` (${counts[v.id]})` : ""}
+            </button>
+            {section === "Editorial" && idx < views.length - 1 && (
+              <span
+                aria-hidden="true"
+                className="shrink-0 select-none text-[11px] font-semibold text-muted-foreground/60"
+              >
+                →
+              </span>
+            )}
+          </div>
         ))}
       </div>
       {blurb ? <p className="px-1 text-xs text-muted-foreground">{blurb}</p> : null}
@@ -423,7 +443,11 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
     staleTime: 60_000,
   });
 
-  const invalidate = () => qc.invalidateQueries({ queryKey: ["newsroom-overview"] });
+  const invalidate = () => {
+    void qc.invalidateQueries({ queryKey: ["newsroom-overview"] });
+    void qc.invalidateQueries({ queryKey: ["newsroom-board"] });
+    void qc.invalidateQueries({ queryKey: ["newsroom-articles"] });
+  };
 
   const runFullTick = async (forceRun = false) => {
     setRunningTickNow(true);
@@ -562,10 +586,29 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
       invalidate();
     },
   });
+  const [confirmClearStage, setConfirmClearStage] = useState<"prepare" | "write_verify" | null>(
+    null,
+  );
+  const clearPrepareFn = useServerFn(clearPrepareStage);
+  const clearPrepareM = useMutation({
+    mutationFn: () => clearPrepareFn({}),
+    onSuccess: (r) => {
+      setConfirmClearStage(null);
+      invalidate();
+      toast.success(
+        `Discover & Prepare cleared — ${r.cleared} stale ${r.cleared === 1 ? "story" : "stories"} archived.`,
+      );
+    },
+    onError: (e: unknown) =>
+      toast.error(
+        e instanceof Error ? e.message : "Could not clear the Discover & Prepare panel.",
+      ),
+  });
   const clearWriteFn = useServerFn(clearWriteStage);
   const clearWriteM = useMutation({
     mutationFn: () => clearWriteFn({}),
     onSuccess: (r) => {
+      setConfirmClearStage(null);
       invalidate();
       toast.success(
         `Write panel cleared — ${r.cleared} ${r.cleared === 1 ? "story" : "stories"} shelved.`,
@@ -699,6 +742,8 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
 
   // Blocked stories stay inside the pipeline board instead of a separate review queue.
   const blocked = leads.filter((l) => l.needs_review || l.status === "needs_review");
+  const activeInProgressCount =
+    (byStage.prepare?.length ?? 0) + (byStage.write_verify?.length ?? 0);
   const live = (data?.livePosts ?? []) as Array<{
     post_id: string;
     slug: string | null;
@@ -859,7 +904,10 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
               view={view}
               role={role}
               onOpen={(v) => setTab("Editorial", v)}
-              counts={{ progress: blocked.length }}
+              counts={{
+                progress: activeInProgressCount || blocked.length || undefined,
+                articles: live.length || undefined,
+              }}
             />
 
             {view === "discover" && (
@@ -879,6 +927,7 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                     post={null}
                     role={role}
                     onSaved={(id) => {
+                      invalidate();
                       if (id) void navigate({ to: "/news/edit/$id", params: { id } });
                       else setTab("Editorial", "progress", "board");
                     }}
@@ -889,7 +938,6 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                   <IntakePanel
                     onDone={() => {
                       invalidate();
-                      void qc.invalidateQueries({ queryKey: ["newsroom-overview"] });
                     }}
                   />
                 )}
@@ -911,7 +959,9 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                   tabs={tabsFor("progress", role)}
                   active={deskTab}
                   onOpen={(t) => setTab("Editorial", "progress", t)}
-                  counts={{ leads: blocked.length || undefined }}
+                  counts={{
+                    leads: blocked.length || activeInProgressCount || undefined,
+                  }}
                 />
                 {deskTab === "board" && (
                   <EditorialBoard
@@ -944,28 +994,31 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                   <div className="mb-1 flex items-center justify-between">
                     <p className="text-xs font-bold uppercase tracking-wide">{stage.label}</p>
                     <div className="flex items-center gap-1.5">
-                      {stage.id === "write_verify" && (byStage[stage.id]?.length ?? 0) > 0 && (
-                        <button
-                          onClick={() => {
-                            if (
-                              confirm(
-                                `Clear the whole Write panel? All ${byStage[stage.id]?.length ?? 0} stories under writing will be shelved and pending writing tasks stopped.`,
-                              )
-                            )
-                              clearWriteM.mutate();
-                          }}
-                          disabled={clearWriteM.isPending}
-                          className="inline-flex items-center gap-1 rounded-md border border-destructive/40 px-2 py-0.5 text-[10px] font-semibold text-destructive hover:bg-destructive/10 disabled:opacity-50"
-                          title="Stop all pending writing tasks and shelve every story in this panel"
-                        >
-                          {clearWriteM.isPending ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <Trash2 className="h-3 w-3" />
-                          )}
-                          Clear
-                        </button>
-                      )}
+                      {(stage.id === "prepare" || stage.id === "write_verify") &&
+                        (byStage[stage.id]?.length ?? 0) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfirmClearStage(stage.id as "prepare" | "write_verify")
+                            }
+                            disabled={clearPrepareM.isPending || clearWriteM.isPending}
+                            className="inline-flex items-center gap-1 rounded-md border border-destructive/40 px-2 py-0.5 text-[10px] font-semibold text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                            title={
+                              stage.id === "prepare"
+                                ? "Archive every stale lead waiting in this panel before writing"
+                                : "Stop all pending writing tasks and shelve every story in this panel"
+                            }
+                          >
+                            {(stage.id === "prepare"
+                              ? clearPrepareM.isPending
+                              : clearWriteM.isPending) ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3 w-3" />
+                            )}
+                            Clear
+                          </button>
+                        )}
                       <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold">
                         {byStage[stage.id]?.length ?? 0}
                       </span>
@@ -1208,6 +1261,49 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                 </div>
               ))}
             </div>
+            <AlertDialog
+              open={confirmClearStage !== null}
+              onOpenChange={(open) => {
+                if (!open && !clearPrepareM.isPending && !clearWriteM.isPending) {
+                  setConfirmClearStage(null);
+                }
+              }}
+            >
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>
+                    {confirmClearStage === "prepare"
+                      ? "Clear Discover, Prepare & Verify backlog?"
+                      : "Clear the Write panel?"}
+                  </AlertDialogTitle>
+                  <AlertDialogDescription>
+                    {confirmClearStage === "prepare"
+                      ? `All ${byStage.prepare?.length ?? 0} stale stories waiting before writing will be archived so you start with a clean backlog.`
+                      : `All ${byStage.write_verify?.length ?? 0} stories in Write will be shelved and pending writing tasks stopped.`}
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel
+                    disabled={clearPrepareM.isPending || clearWriteM.isPending}
+                  >
+                    Cancel
+                  </AlertDialogCancel>
+                  <AlertDialogAction
+                    disabled={clearPrepareM.isPending || clearWriteM.isPending}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      if (confirmClearStage === "prepare") clearPrepareM.mutate();
+                      else if (confirmClearStage === "write_verify") clearWriteM.mutate();
+                    }}
+                  >
+                    {(clearPrepareM.isPending || clearWriteM.isPending) && (
+                      <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                    )}
+                    Clear panel
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
           </>
         )}
 

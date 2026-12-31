@@ -36,6 +36,18 @@ export function isTimelessOrigin(origin: string | null | undefined): boolean {
   return (TIMELESS_ORIGINS as readonly string[]).includes(String(origin ?? ""));
 }
 
+/** Statuses that make up the Discover, Prepare & Verify backlog before writing. */
+export const PREPARE_STATUSES = [
+  "discovered",
+  "shortlisted",
+  "researching",
+  "fact_checking",
+] as const;
+
+export function isPrepareStage(status: string): boolean {
+  return (PREPARE_STATUSES as readonly string[]).includes(status);
+}
+
 /** Statuses that make up the Writing stage. Verification now happens in
  *  Discover & Prepare, so the writing window covers drafting only. */
 export const WRITE_VERIFY_STATUSES = ["writing", "scored", "needs_review", "failed"] as const;

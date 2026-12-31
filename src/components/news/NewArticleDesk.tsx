@@ -75,18 +75,22 @@ export function NewArticleDesk({ role, start, onStart, onSaved, onCancel }: Prop
       {open === "sources" ? (
         <div className="mt-5 space-y-3">
           <IntakePanel
-            onDone={() => void qc.invalidateQueries({ queryKey: ["newsroom-overview"] })}
+            onDone={() => {
+              void qc.invalidateQueries({ queryKey: ["newsroom-overview"] });
+              void qc.invalidateQueries({ queryKey: ["newsroom-board"] });
+              void qc.invalidateQueries({ queryKey: ["newsroom-articles"] });
+            }}
           />
           <p className="text-xs text-muted-foreground">
-            Stories started here are written in the background.{" "}
+            Stories started here appear immediately on the unified board.{" "}
             <Link
               to="/newsroom"
-              search={{ section: "Editorial", view: "progress", tab: "leads" }}
+              search={{ section: "Editorial", view: "progress", tab: "board" }}
               className="font-semibold text-primary underline"
             >
               Follow them under In progress
-            </Link>
-            ; finished articles appear on the workflow board.
+            </Link>{" "}
+            and manage live stories under Articles.
           </p>
         </div>
       ) : (

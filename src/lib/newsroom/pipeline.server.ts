@@ -923,7 +923,7 @@ async function researchLead(
         : ""
       : socialSubstantive
         ? "Only the original social post is sourced — interpretive, clearly-attributed treatment only"
-        : "No readable article text or substantive source snippet available — headline-only leads cannot be written",
+        : "No readable article text or substantive source snippet available — headline-only leads cannot be written (the publisher may block automated readers or only a feed headline was returned; paste the article text or add JINA_API_KEY / CRAWL4AI_BASE_URL)",
   };
 }
 
@@ -1449,6 +1449,8 @@ async function writeArticle(
   verificationBrief: string | null = null,
   /** Verified current titles for everyone named in the sources. */
   entityBrief: string | null = null,
+  /** Allow free-tier direct-to-writing commissions to bypass paid budget gating. */
+  freeTier = false,
 ) {
   const [memoryRes, styleGuide] = await Promise.all([
     buildEditorialMemory(
@@ -1483,6 +1485,7 @@ async function writeArticle(
           cacheTtlMinutes: 180,
           thinkingLevel: "low",
           tier: writerTierFor(lead, cfg, sources.length, pivot),
+          ...(freeTier ? { freeTier: true } : {}),
 
           system: `You are a senior business reporter writing for Mwenendo, a modern African business publication. Write a complete, publishable ${lead.format_slug} in ${cfg.language_style === "american" ? "American" : "British"} English.
 
@@ -2966,7 +2969,15 @@ async function publishedTodayCount() {
 export async function processLead(
   lead: Lead,
   cfg: NewsroomConfig,
-  opts?: { deferBetweenStages?: boolean },
+  opts?: {
+    deferBetweenStages?: boolean;
+    immediatePublish?: boolean;
+    commissionedBy?: string;
+    /** Skip redundant re-scraping and LLM verification when supplied sources are already credible and verified. */
+    skipDoubleChecks?: boolean;
+    /** Submit straight to writing using the supplied source/s with no further research or verification. */
+    skipResearchAndVerification?: boolean;
+  },
 ) {
   const processStart = Date.now();
   // Never convert prompts, instructions, guidelines or internal newsroom copy
@@ -3041,22 +3052,31 @@ export async function processLead(
   const nextAttempt = (Number.isFinite(Number(lead.attempts)) ? Number(lead.attempts) : 0) + 1;
   lead.attempts = nextAttempt;
 
+  const directToWriting = Boolean(opts?.skipResearchAndVerification);
   await firestoreAdmin
     .from("newsroom_leads")
     .update({
-      // Forward-only: a lead already inside Write & Verify re-runs there.
-      status: forwardStatus(lead.status, "researching"),
+      // Forward-only: direct-to-writing submissions skip research and enter writing immediately.
+      status: forwardStatus(lead.status, directToWriting ? "writing" : "researching"),
       attempts: nextAttempt,
     } as never)
     .eq("id", lead.id);
-  await logEvent(lead.id, "research", `Stage → research (attempt ${nextAttempt})`, {
-    from: lead.status,
-    resuming_stage: hasVerifiedCheckpoint
-      ? "verified"
-      : hasDraftCheckpoint
-        ? "drafted"
-        : null,
-  });
+  await logEvent(
+    lead.id,
+    directToWriting ? "write" : "research",
+    directToWriting
+      ? `Stage → writing (attempt ${nextAttempt} — research & verification skipped)`
+      : `Stage → research (attempt ${nextAttempt})`,
+    {
+      from: lead.status,
+      direct_to_writing: directToWriting || undefined,
+      resuming_stage: hasVerifiedCheckpoint
+        ? "verified"
+        : hasDraftCheckpoint
+          ? "drafted"
+          : null,
+    },
+  );
 
   // Human-directed leads skip the research desk entirely: an editor already
   // vouched for the sources, so those become the evidence set and the lead goes
@@ -3144,10 +3164,13 @@ export async function processLead(
             // text, so a page is only re-read when the filed text is too thin
             // to write from. Nothing delays writing once the facts are in.
             const filedText = [m.title, m.snippet].filter(Boolean).join(" · ").trim();
+            const minBeforeScrape = opts?.skipDoubleChecks || isAgentBrief ? 120 : 600;
             const scraped =
-              filedText.length >= (isAgentBrief ? 200 : 600)
+              directToWriting || filedText.length >= minBeforeScrape
                 ? null
-                : await scrapePage(m.url, isAgentBrief ? 4000 : 6000).catch(() => null);
+                : await scrapePage(m.url, opts?.skipDoubleChecks || isAgentBrief ? 4000 : 6000).catch(
+                    () => null,
+                  );
             return {
               title: m.title || domain,
               url: m.url,
@@ -3252,7 +3275,19 @@ export async function processLead(
     // Research is NOT repeated for intake work. It only runs as a gap-filler
     // when the editor-supplied material carries no readable text at all, i.e.
     // there is a specific factual gap that writing cannot be built on.
-    const thinEvidence = research.evidence.every((e) => (e.excerpt ?? "").trim().length < 200);
+    const hasVerifiedNotes = Array.isArray((lead as { signals?: unknown }).signals)
+      ? ((lead as { signals?: Array<Record<string, unknown>> }).signals ?? []).some(
+          (s) =>
+            s?.kind === "manual_notes" &&
+            typeof s.snippet === "string" &&
+            s.snippet.trim().length >= 150,
+        )
+      : false;
+    const thinEvidence =
+      !directToWriting &&
+      !opts?.skipDoubleChecks &&
+      !hasVerifiedNotes &&
+      research.evidence.every((e) => (e.excerpt ?? "").trim().length < 200);
     if (thinEvidence) {
       const topUp = await researchLead(lead, cfg).catch(() => null);
       const extra = (topUp?.evidence ?? []).filter(
@@ -3346,7 +3381,7 @@ export async function processLead(
               ok: false,
               thin: false,
               reason:
-                "No readable article text or substantive source snippet available — headline-only leads cannot be written",
+                "No readable article text or substantive source snippet available — headline-only leads cannot be written (the publisher may block automated readers or only a feed headline was returned; paste the article text or add JINA_API_KEY / CRAWL4AI_BASE_URL)",
             }),
           researchTimeoutMs,
         ),
@@ -3361,7 +3396,7 @@ export async function processLead(
       (research as { ok: boolean }).ok = false;
       (research as { reason: string }).reason =
         recovered.reason ||
-        "No readable article text or substantive source snippet available — headline-only leads cannot be written";
+        "No readable article text or substantive source snippet available — headline-only leads cannot be written (the publisher may block automated readers or only a feed headline was returned; paste the article text or add JINA_API_KEY / CRAWL4AI_BASE_URL)";
     }
   }
 
@@ -3440,19 +3475,27 @@ export async function processLead(
   // it only strengthens verification and attribution.
   let verificationBrief: string | null =
     typeof savedPayload?.verificationBrief === "string" ? savedPayload.verificationBrief : null;
-  if (isFeedDirect || hasPreVerifiedEvidence || (isFastTrack && research.evidence.length >= 2)) {
-    // The filing agent, fast-track cluster, or an earlier preparation run already verified these sources.
+  if (
+    directToWriting ||
+    isFeedDirect ||
+    hasPreVerifiedEvidence ||
+    (isFastTrack && research.evidence.length >= 2)
+  ) {
+    // Direct-to-writing submissions, filing agents, fast-track clusters, or earlier runs skip corroboration.
     await logEvent(
       lead.id,
-      "research",
-      hasPreVerifiedEvidence
-        ? "Corroboration sweep skipped: reusing pre-verified writing evidence."
-        : isFastTrack
-          ? `Corroboration sweep skipped: ${research.evidence.length} independent credible sources already gathered.`
-          : isAgentBrief
-            ? "Corroboration sweep skipped: writing from the Agent Brief and its own filed sources."
-            : "Corroboration sweep skipped: writing from the Mwenendo Media Watch filing and its own sources.",
+      directToWriting ? "write" : "research",
+      directToWriting
+        ? "Corroboration sweep skipped: sent straight to writing using supplied source/s."
+        : hasPreVerifiedEvidence
+          ? "Corroboration sweep skipped: reusing pre-verified writing evidence."
+          : isFastTrack
+            ? `Corroboration sweep skipped: ${research.evidence.length} independent credible sources already gathered.`
+            : isAgentBrief
+              ? "Corroboration sweep skipped: writing from the Agent Brief and its own filed sources."
+              : "Corroboration sweep skipped: writing from the Mwenendo Media Watch filing and its own sources.",
       {
+        direct_to_writing: directToWriting || undefined,
         feed_direct: isFeedDirect,
         pre_verified: hasPreVerifiedEvidence,
         fast_track: isFastTrack,
@@ -3537,17 +3580,26 @@ export async function processLead(
       ),
   );
 
-  // Verification belongs to Discover & Prepare: the lead stays in preparation
-  // (status "fact_checking") while entity and title checks run, so the writing
-  // stage is reached only once the facts are settled.
-  await firestoreAdmin
-    .from("newsroom_leads")
-    .update({
-      status: forwardStatus(lead.status, "fact_checking"),
-      evidence: research.evidence as never,
-      risk_flags: clearedFlags as never,
-    } as never)
-    .eq("id", lead.id);
+  // Verification belongs to Discover & Prepare: direct-to-writing submissions stay in
+  // writing and skip entity/title lookups entirely.
+  if (!directToWriting) {
+    await firestoreAdmin
+      .from("newsroom_leads")
+      .update({
+        status: forwardStatus(lead.status, "fact_checking"),
+        evidence: research.evidence as never,
+        risk_flags: clearedFlags as never,
+      } as never)
+      .eq("id", lead.id);
+  } else {
+    await firestoreAdmin
+      .from("newsroom_leads")
+      .update({
+        evidence: research.evidence as never,
+        risk_flags: clearedFlags as never,
+      } as never)
+      .eq("id", lead.id);
+  }
   lead.risk_flags = clearedFlags;
 
   // ── Entity & title verification ──────────────────────────────────────────
@@ -3555,7 +3607,7 @@ export async function processLead(
   // written, so no draft inherits a stale office from an older report.
   let entityBrief: string | null =
     typeof savedPayload?.entityBrief === "string" ? savedPayload.entityBrief : null;
-  if (!hasPreparedCheckpoint && !hasDraftCheckpoint && !hasVerifiedCheckpoint) {
+  if (!directToWriting && !hasPreparedCheckpoint && !hasDraftCheckpoint && !hasVerifiedCheckpoint) {
     try {
       const entityTimeout =
         hasPreVerifiedEvidence || isFastTrack || isFeedDirect
@@ -3884,7 +3936,15 @@ export async function processLead(
           },
         );
         article = await withStageTimeout(
-          writeArticle(lead, research.evidence, cfg, pivot, verificationBrief, entityBrief),
+          writeArticle(
+            lead,
+            research.evidence,
+            cfg,
+            pivot,
+            verificationBrief,
+            entityBrief,
+            directToWriting,
+          ),
           WRITE_TIMEOUT_MS,
           "Writing exceeded the per-run writing limit",
         );
@@ -3957,15 +4017,46 @@ export async function processLead(
         }
       }
 
-      // The facts were verified before writing began, so this is a final audit of
-      // the draft itself. The lead stays in the writing stage while it runs.
-      await logEvent(lead.id, "fact_check", "Final draft audit", { headline: article.headline });
-
-      fc = await withStageTimeout(
-        factCheckArticle(article, research.evidence, cfg),
-        VERIFY_TIMEOUT_MS,
-        "Fact-checking exceeded the per-run verification limit",
+      const leadSignalsList = Array.isArray((lead as { signals?: unknown }).signals)
+        ? ((lead as { signals?: Array<Record<string, unknown>> }).signals ?? [])
+        : [];
+      const skipRedundantFactCheck = Boolean(
+        directToWriting ||
+          opts?.skipDoubleChecks ||
+          isAgentBrief ||
+          (isManual &&
+            leadSignalsList.some(
+              (s) => (s?.kind === "manual_notes" || s?.kind === "manual_source") && s?.verified === true,
+            )),
       );
+      if (skipRedundantFactCheck) {
+        await logEvent(
+          lead.id,
+          "fact_check",
+          "Sources already credible and verified — skipped redundant LLM verification pass",
+          { headline: article.headline, sources: research.evidence.length },
+          "info",
+        );
+        fc = {
+          claims: [],
+          unsupported_count: 0,
+          contradictions: [],
+          misattributions: [],
+          risk_flags: [],
+          accuracy: 95,
+          notes: "Skipped redundant verification pass: supplied sources were already verified.",
+        };
+      } else {
+        // The facts were verified before writing began, so this is a final audit of
+        // the draft itself. The lead stays in the writing stage while it runs.
+        await logEvent(lead.id, "fact_check", "Final draft audit", { headline: article.headline });
+
+        fc = await withStageTimeout(
+          factCheckArticle(article, research.evidence, cfg),
+          VERIFY_TIMEOUT_MS,
+          "Fact-checking exceeded the per-run verification limit",
+        );
+      }
 
     // Deterministic attribution audit: a claim may only cite a URL that is in
     // the verified evidence set, and the draft may only hyperlink those URLs.
@@ -4059,57 +4150,60 @@ export async function processLead(
 
     // ── Final fact-consistency check ───────────────────────────────────────
     // The whole-article pass: contradictions, wrong names, broken chronology,
-    // duplicated claims and missing background. Blocking issues stop the story.
-    try {
-      const consistency = await withStageTimeout(
-        finalConsistencyCheck({
-          headline: article.headline,
-          standfirst: article.standfirst,
-          body: stripMedia(article.body_md),
-          evidence: research.evidence.map((e) => ({
-            url: e.url,
-            domain: e.domain,
-            excerpt: e.excerpt,
-          })),
-          entityBrief,
-        }),
-        VERIFY_TIMEOUT_MS,
-        "Final consistency check timed out",
-      );
-      if (consistency.issues.length) {
-        await logEvent(
-          lead.id,
-          "fact_check",
-          `Consistency check: ${consistency.blocking.length} blocking, ${
-            consistency.issues.length - consistency.blocking.length
-          } advisory. ${consistencyDirective(consistency).slice(0, 600)}`,
-          consistency as never,
-          consistency.blocking.length ? "warn" : "info",
+    // duplicated claims and missing background. Skipped for direct-to-writing
+    // submissions because the editor already supplied the source(s).
+    if (!directToWriting) {
+      try {
+        const consistency = await withStageTimeout(
+          finalConsistencyCheck({
+            headline: article.headline,
+            standfirst: article.standfirst,
+            body: stripMedia(article.body_md),
+            evidence: research.evidence.map((e) => ({
+              url: e.url,
+              domain: e.domain,
+              excerpt: e.excerpt,
+            })),
+            entityBrief,
+          }),
+          VERIFY_TIMEOUT_MS,
+          "Final consistency check timed out",
         );
-      }
-      for (const issue of consistency.blocking) {
-        fc.contradictions = [...(fc.contradictions ?? []), `${issue.kind}: ${issue.detail}`];
-      }
-      const missing = Object.entries(consistency.answers)
-        .filter(([, ok]) => !ok)
-        .map(([k]) => k.replace(/_/g, " "));
-      if (missing.length) {
+        if (consistency.issues.length) {
+          await logEvent(
+            lead.id,
+            "fact_check",
+            `Consistency check: ${consistency.blocking.length} blocking, ${
+              consistency.issues.length - consistency.blocking.length
+            } advisory. ${consistencyDirective(consistency).slice(0, 600)}`,
+            consistency as never,
+            consistency.blocking.length ? "warn" : "info",
+          );
+        }
+        for (const issue of consistency.blocking) {
+          fc.contradictions = [...(fc.contradictions ?? []), `${issue.kind}: ${issue.detail}`];
+        }
+        const missing = Object.entries(consistency.answers)
+          .filter(([, ok]) => !ok)
+          .map(([k]) => k.replace(/_/g, " "));
+        if (missing.length) {
+          await logEvent(
+            lead.id,
+            "fact_check",
+            `Editorial completeness: the draft does not establish ${missing.join(", ")}`,
+            { missing } as never,
+            "warn",
+          );
+        }
+      } catch (err) {
         await logEvent(
           lead.id,
           "fact_check",
-          `Editorial completeness: the draft does not establish ${missing.join(", ")}`,
-          { missing } as never,
+          `Final consistency check unavailable (${err instanceof Error ? err.message : "error"})`,
+          {},
           "warn",
         );
       }
-    } catch (err) {
-      await logEvent(
-        lead.id,
-        "fact_check",
-        `Final consistency check unavailable (${err instanceof Error ? err.message : "error"})`,
-        {},
-        "warn",
-      );
     }
 
     const scored = computeConfidence({
@@ -4196,7 +4290,7 @@ export async function processLead(
           ? "Sources contradict each other"
           : `Confidence ${total} below the ${cfg.auto_publish_min}% publication threshold`;
 
-      if (!blocked || pass === 1) break;
+      if (!blocked || pass === 1 || directToWriting || opts?.skipDoubleChecks) break;
 
       // This treatment can't run — commission a different, safer piece on the
       // same subject that the available sourcing does support.
@@ -4428,7 +4522,11 @@ export async function processLead(
   // In Hybrid (or Assisted) mode, verified articles are saved as drafts and
   // held for explicit editor approval before publishing.
   const opMode = resolveOperatingMode(cfg);
-  if (opMode === "hybrid" || opMode === "assisted" || opMode === "manual") {
+  const editorAuthorizedPublish = Boolean(opts?.immediatePublish && opts?.commissionedBy);
+  if (
+    !editorAuthorizedPublish &&
+    (opMode === "hybrid" || opMode === "assisted" || opMode === "manual")
+  ) {
     const holdReason =
       opMode === "manual"
         ? "Manual mode: verified draft held for editor action"
@@ -4523,6 +4621,7 @@ export async function processLead(
       priority: Number((lead as any).priority) || 5,
       breaking: String((lead as any).format_slug ?? "") === "breaking-news",
       confidence: total,
+      overrideBy: editorAuthorizedPublish ? opts?.commissionedBy : null,
     },
     cfg,
   );

@@ -8,6 +8,7 @@ import { IntelligenceFeedPanel } from "@/components/news/IntelligenceFeedPanel";
 import { IntelligenceSignalsPanel } from "@/components/news/IntelligencePanel";
 import { NewsroomRadar } from "@/components/news/NewsroomRadar";
 import { TrendingIdeasPanel } from "@/components/news/StoryDeskPanel";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { VIEW_TABS } from "@/lib/newsroom/roles";
 
 /** The lists inside a desk view, as a quiet underlined row beneath the view tabs. */
@@ -85,17 +86,25 @@ function useIncomingCounts() {
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   });
+  const radarCount = radar.data?.events?.length;
+  const signalsCount = intel.data?.signals.filter((s) => s.status === "detected" && !s.lead_id).length;
+  const liveCount =
+    radarCount != null || signalsCount != null
+      ? (radarCount ?? 0) + (signalsCount ?? 0)
+      : undefined;
   return {
     brief: board.data?.board?.total,
-    radar: radar.data?.events?.length,
-    signals: intel.data?.signals.filter((s) => s.status === "detected" && !s.lead_id).length,
+    radar: liveCount,
+    radarEvents: radarCount,
+    signals: signalsCount,
     followups: intel.data?.followups.filter((f) => f.status !== "dismissed").length,
   };
 }
 
 /**
- * Incoming stories: the four places the desk finds news, one list at a time.
- * Each item is still only a lead; commissioning sends it to writing and verification.
+ * Incoming stories: the four distinct places the desk finds news, one list at a time.
+ * Radar combines multi-source story clusters and last-hour developing signals.
+ * Commissioning sends every item straight into Write from sources.
  */
 export function DeskIncoming({ tab, onTab }: { tab: string; onTab: (id: string) => void }) {
   const counts = useIncomingCounts();
@@ -106,7 +115,11 @@ export function DeskIncoming({ tab, onTab }: { tab: string; onTab: (id: string) 
         tabs={VIEW_TABS.discover}
         active={tab}
         onOpen={onTab}
-        counts={counts}
+        counts={{
+          brief: counts.brief,
+          radar: counts.radar,
+          followups: counts.followups,
+        }}
       />
 
       {tab === "brief" && (
@@ -125,8 +138,26 @@ export function DeskIncoming({ tab, onTab }: { tab: string; onTab: (id: string) 
           </details>
         </div>
       )}
-      {tab === "radar" && <NewsroomRadar part="radar" />}
-      {tab === "signals" && <IntelligenceSignalsPanel sections={["signals"]} />}
+      {tab === "radar" && (
+        <Tabs defaultValue="clusters" className="w-full">
+          <TabsList>
+            <TabsTrigger value="clusters">
+              Story clusters
+              {counts.radarEvents != null ? ` (${counts.radarEvents})` : ""}
+            </TabsTrigger>
+            <TabsTrigger value="signals">
+              Developing now
+              {counts.signals != null ? ` (${counts.signals})` : ""}
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="clusters" className="mt-3">
+            <NewsroomRadar part="radar" />
+          </TabsContent>
+          <TabsContent value="signals" className="mt-3">
+            <IntelligenceSignalsPanel sections={["signals"]} />
+          </TabsContent>
+        </Tabs>
+      )}
       {tab === "followups" && <IntelligenceSignalsPanel sections={["followups"]} />}
       {tab === "trends" && <TrendingIdeasPanel />}
     </div>

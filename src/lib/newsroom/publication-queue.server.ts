@@ -71,6 +71,8 @@ export type QueueInput = {
   priority?: number | null;
   breaking?: boolean;
   confidence?: number | null;
+  /** Authenticated editor ID explicitly authorizing immediate publication. */
+  overrideBy?: string | null;
 };
 
 /** Put a finished story into the queue, or return the entry it already has. */
@@ -84,10 +86,27 @@ export async function enqueuePublication(
     .select("*")
     .eq("lead_id", input.leadId)
     .maybeSingle();
-  if (existing) return existing as unknown as QueueEntry;
+  if (existing) {
+    const row = existing as unknown as QueueEntry;
+    if (input.overrideBy && row.status === "queued" && !row.override_by) {
+      const { data: updated } = await db
+        .from("newsroom_publication_queue")
+        .update({
+          override_by: input.overrideBy,
+          release_after: new Date().toISOString(),
+          note: "Editor-commissioned story released immediately.",
+        } as never)
+        .eq("id", row.id)
+        .select("*")
+        .single();
+      if (updated) return updated as unknown as QueueEntry;
+    }
+    return row;
+  }
 
   const breaking = Boolean(input.breaking);
-  const immediate = breaking && cfg.publishing.breaking_override;
+  const overrideBy = input.overrideBy?.trim() || null;
+  const immediate = Boolean(overrideBy) || (breaking && cfg.publishing.breaking_override);
   const base = Math.max(Date.now(), (await lastPublishedAt()) + gapMs(cfg));
 
   // Everything already waiting is respected, so entries never collide.
@@ -116,8 +135,13 @@ export async function enqueuePublication(
       breaking,
       confidence: input.confidence ?? null,
       status: "queued",
+      override_by: overrideBy,
       release_after: new Date(releaseAfter).toISOString(),
-      note: immediate ? "Breaking news released immediately." : null,
+      note: overrideBy
+        ? "Editor-commissioned story released immediately."
+        : immediate
+          ? "Breaking news released immediately."
+          : null,
     } as never)
     .select("*")
     .single();

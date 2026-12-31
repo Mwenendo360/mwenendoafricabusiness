@@ -1107,14 +1107,16 @@ const SocialPlatformEnum = z.enum(["x", "facebook", "both"]);
 export type SocialPost = {
   platform: "x" | "facebook";
   url: string;
-  author: string; // real display name when we can resolve it
-  handle: string; // path segment after the domain
+  author: string; // real display name of the page or person
+  handle: string; // path segment / @handle
   snippet: string;
   publishedAt: string | null;
   domain: string;
   hasVideo: boolean;
   hasImage: boolean;
   monitored: boolean; // author is on our enabled social accounts list
+  verified?: boolean; // author is a verified account of a real page or person
+  accountType?: string; // government, agency, spokesperson, official, company, public_figure
 };
 
 function socialDomain(u: string): string {
@@ -1149,29 +1151,79 @@ function isFacebookPostUrl(u: string): boolean {
   }
 }
 
+const RESERVED_SOCIAL_SEGMENTS = new Set([
+  "share",
+  "sharer",
+  "reel",
+  "reels",
+  "watch",
+  "story.php",
+  "permalink.php",
+  "photo",
+  "photo.php",
+  "photos",
+  "videos",
+  "video",
+  "posts",
+  "groups",
+  "events",
+  "marketplace",
+  "profile.php",
+  "search",
+  "hashtag",
+  "i",
+  "intent",
+  "home",
+  "explore",
+  "p",
+  "pages",
+]);
+
+function isGenericSocialAuthor(name: string): boolean {
+  const n = name
+    .replace(/^@+/, "")
+    .trim()
+    .toLowerCase();
+  if (!n || n.length < 2) return true;
+  if (RESERVED_SOCIAL_SEGMENTS.has(n)) return true;
+  return /^(x user|x post|twitter user|facebook user|facebook page|facebook post|unknown|anonymous|story php|permalink php|profile php|photo php)$/i.test(
+    n,
+  );
+}
+
+function cleanSocialDisplayName(name: string): string {
+  return name
+    .replace(/\s*\((?:facebook|x|twitter|fb)\)\s*$/i, "")
+    .replace(/\s*[|\-–]\s*(?:facebook|x|twitter)\s*$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function parseXHandle(u: string): { handle: string; author: string } {
   try {
     const path = new URL(u).pathname.replace(/^\/+/, "");
     const first = path.split("/")[0] ?? "";
-    return { handle: first, author: first ? `@${first}` : "X user" };
+    if (!first || RESERVED_SOCIAL_SEGMENTS.has(first.toLowerCase())) {
+      return { handle: "", author: "" };
+    }
+    return { handle: first.replace(/^@/, ""), author: "" };
   } catch {
-    return { handle: "", author: "X user" };
+    return { handle: "", author: "" };
   }
 }
 
 function parseFacebookHandle(u: string): { handle: string; author: string } {
   try {
     const path = new URL(u).pathname.replace(/^\/+/, "");
-    const first = path.split("/")[0] ?? "";
-    // Facebook page slugs look like "BBCNews", "cnn", etc.
-    const author = first
-      .replace(/[-_.]+/g, " ")
-      .replace(/\bfb\b/i, "Facebook")
-      .replace(/\s+/g, " ")
-      .trim();
-    return { handle: first, author: author || "Facebook page" };
+    const parts = path.split("/").filter(Boolean);
+    const first = parts[0] ?? "";
+    if (!first || RESERVED_SOCIAL_SEGMENTS.has(first.toLowerCase())) {
+      return { handle: "", author: "" };
+    }
+    const author = titleCaseSlug(first);
+    return { handle: first, author: isGenericSocialAuthor(author) ? "" : author };
   } catch {
-    return { handle: "", author: "Facebook page" };
+    return { handle: "", author: "" };
   }
 }
 
@@ -1314,7 +1366,12 @@ async function jinaSocialSearch(opts: {
  * article id; if that fails, fall back to a search on the platform itself so
  * "View post" never lands on a blocked page.
  */
-function unwrapIndexedUrl(rawUrl: string, platform: "x" | "facebook", headline: string): string {
+function unwrapIndexedUrl(
+  rawUrl: string,
+  platform: "x" | "facebook",
+  headline: string,
+  accountHandle?: string,
+): string {
   let host = "";
   try {
     host = new URL(rawUrl).hostname;
@@ -1346,10 +1403,21 @@ function unwrapIndexedUrl(rawUrl: string, platform: "x" | "facebook", headline: 
     /* fall through to platform search */
   }
 
-  const q = encodeURIComponent(headline.slice(0, 120));
-  return platform === "x"
-    ? `https://x.com/search?q=${q}&f=live`
-    : `https://www.facebook.com/search/posts?q=${q}`;
+  const cleanHandle = (accountHandle ?? "").replace(/^@/, "").trim();
+  const cleanHead = headline.replace(/\s*[-–|]\s*(X|Twitter|Facebook)\s*$/i, "").trim();
+  const q = encodeURIComponent(
+    (platform === "x" && cleanHandle ? `from:${cleanHandle} ${cleanHead}` : cleanHead).slice(
+      0,
+      120,
+    ),
+  );
+  if (platform === "x") {
+    return `https://x.com/search?q=${q}&f=live`;
+  }
+  const fbQuery = encodeURIComponent(
+    (cleanHandle ? `${cleanHandle} ${cleanHead}` : cleanHead).slice(0, 120),
+  );
+  return `https://www.facebook.com/search/posts?q=${fbQuery}`;
 }
 
 async function indexedSocialSearch(opts: {
@@ -1358,11 +1426,15 @@ async function indexedSocialSearch(opts: {
   platform: "x" | "facebook";
   freshness: string;
   limit: number;
+  siteOverride?: string;
+  accountHandle?: string;
+  accountName?: string;
 }): Promise<
   Array<{ url: string; title?: string; description?: string; metadata?: Record<string, unknown> }>
 > {
   const loc = gnLocale(opts.region);
-  const site = opts.platform === "x" ? "site:x.com" : "site:facebook.com";
+  const site =
+    opts.siteOverride || (opts.platform === "x" ? "site:x.com" : "site:facebook.com");
   const when = gnWhen(opts.freshness);
   const q = [opts.query, site, when ? `when:${when}` : ""].filter(Boolean).join(" ");
   const url = `https://news.google.com/rss/search?${new URLSearchParams({
@@ -1376,16 +1448,26 @@ async function indexedSocialSearch(opts: {
     const res = await fetch(url, { headers: { "User-Agent": "Mwenendo/1.0" } });
     if (!res.ok) return [];
     const items = parseGoogleNewsRss(await res.text()).slice(0, opts.limit);
-    return items.map((item) => ({
-      url: unwrapIndexedUrl(item.url, opts.platform, item.headline),
-      title: item.headline,
-      description: item.snippet || item.headline,
-      metadata: {
-        publishedDate: item.publishedAt,
-        indexedPlatform: opts.platform,
-        sourceDomain: item.domain,
-      },
-    }));
+    return items.map((item) => {
+      const cleanedTitle = item.headline
+        .replace(/\s*[-–|]\s*(X|Twitter|Facebook)\s*$/i, "")
+        .trim();
+      const cleanedSnippet = (item.snippet || cleanedTitle)
+        .replace(/\s*[-–|]\s*(X|Twitter|Facebook)\s*$/i, "")
+        .trim();
+      return {
+        url: unwrapIndexedUrl(item.url, opts.platform, cleanedTitle, opts.accountHandle),
+        title: cleanedTitle,
+        description: cleanedSnippet,
+        metadata: {
+          publishedDate: item.publishedAt,
+          indexedPlatform: opts.platform,
+          sourceDomain: item.domain,
+          ...(opts.accountHandle ? { accountHandle: opts.accountHandle } : {}),
+          ...(opts.accountName ? { accountName: opts.accountName } : {}),
+        },
+      };
+    });
   } catch {
     return [];
   }
@@ -1403,15 +1485,17 @@ export const fetchTrendingSocialPosts = createServerFn({ method: "POST" })
         customFrom: z.string().trim().optional(),
         customTo: z.string().trim().optional(),
         viralOnly: z.boolean().default(true),
+        verifiedOnly: z.boolean().default(true),
         count: z.number().int().min(3).max(20).default(10),
       })
       .parse(d),
   )
   .handler(async ({ data }) => {
-    // Social search uses Jina Reader search (works keyless, optional JINA_API_KEY)
-    // and falls back gracefully to the indexed feed when throttled.
-    const apiKey = process.env.JINA_API_KEY ?? "";
-    const liveEnabled = true;
+    // Direct Jina search requires JINA_API_KEY on shared cloud IPs (anonymous
+    // requests return HTTP 401). Without a key we go straight to per-account
+    // indexed search so verified posts load cleanly with zero false auth errors.
+    const apiKey = (process.env.JINA_API_KEY ?? "").trim();
+    const liveEnabled = Boolean(apiKey);
     const connectorUnavailable = false;
 
     let tbs: string | undefined = FRESHNESS[data.freshness];
@@ -1446,20 +1530,75 @@ export const fetchTrendingSocialPosts = createServerFn({ method: "POST" })
     } catch {
       roster = [];
     }
-    const rosterByHandle = new Map<string, { name: string; platform: string }>();
+    type RosterEntry = {
+      name: string;
+      handle: string;
+      platform: "x" | "facebook";
+      verified: boolean;
+      accountType?: string;
+    };
+    const rosterByHandle = new Map<string, RosterEntry>();
+    const rosterByName = new Map<string, RosterEntry>();
     for (const s of roster) {
-      rosterByHandle.set(`${s.platform}:${s.handle.toLowerCase()}`, {
-        name: s.name,
+      if (s.platform !== "x" && s.platform !== "facebook") continue;
+      const entry: RosterEntry = {
+        name: cleanSocialDisplayName(s.name),
+        handle: s.handle.replace(/^@/, "").trim(),
         platform: s.platform,
-      });
+        verified: Boolean(s.verified),
+        accountType: s.accountType,
+      };
+      rosterByHandle.set(`${s.platform}:${entry.handle.toLowerCase()}`, entry);
+      const normName = entry.name.toLowerCase();
+      if (normName.length >= 3 && !isGenericSocialAuthor(normName)) {
+        rosterByName.set(`${s.platform}:${normName}`, entry);
+      }
     }
-    const rosterName = (platform: "x" | "facebook", handle: string) =>
-      handle ? (rosterByHandle.get(`${platform}:${handle.toLowerCase()}`)?.name ?? "") : "";
+    const matchRoster = (
+      platform: "x" | "facebook",
+      handle: string,
+      parsedName = "",
+      haystack = "",
+    ): RosterEntry | undefined => {
+      const cleanHandle = handle.replace(/^@/, "").trim().toLowerCase();
+      if (cleanHandle) {
+        const hit = rosterByHandle.get(`${platform}:${cleanHandle}`);
+        if (hit) return hit;
+      }
+      const normParsed = cleanSocialDisplayName(parsedName).toLowerCase();
+      if (normParsed) {
+        const byName = rosterByName.get(`${platform}:${normParsed}`);
+        if (byName) return byName;
+      }
+      if (haystack) {
+        const lowerHay = haystack.toLowerCase();
+        for (const entry of rosterByHandle.values()) {
+          if (entry.platform !== platform) continue;
+          if (entry.name.length >= 5 && lowerHay.includes(entry.name.toLowerCase())) {
+            return entry;
+          }
+          if (
+            entry.handle.length >= 4 &&
+            new RegExp(`@${entry.handle.toLowerCase()}\\b`).test(lowerHay)
+          ) {
+            return entry;
+          }
+        }
+      }
+      return undefined;
+    };
+
+    const verifiedRoster = roster.filter(
+      (s) => (s.platform === "x" || s.platform === "facebook") && s.verified,
+    );
+    const activeRoster = data.verifiedOnly ? verifiedRoster : roster;
 
     const posts: SocialPost[] = [];
     const seen = new Set<string>();
+    const seenText = new Set<string>();
     let connectorRateLimited = false;
     let usedCache = false;
+    let skippedUnverified = 0;
 
     const addFromX = (r: {
       url: string;
@@ -1468,23 +1607,34 @@ export const fetchTrendingSocialPosts = createServerFn({ method: "POST" })
       metadata?: Record<string, unknown>;
     }) => {
       if (!isXPostUrl(r.url) || seen.has(r.url)) return;
-      seen.add(r.url);
-      const { handle } = parseXHandle(r.url);
+      const urlHandle = parseXHandle(r.url).handle;
       const parsed = authorFromResult("x", r);
-      const listed = rosterName("x", handle);
-      const author = listed || parsed.name || (handle ? `@${handle}` : "X user");
+      const handle = urlHandle || parsed.handle;
       const snippet = (r.description || r.title || "").toString().trim().slice(0, 320);
+      const matched = matchRoster("x", handle, parsed.name, `${r.title ?? ""} ${snippet}`);
+      if (data.verifiedOnly && !matched?.verified) {
+        skippedUnverified++;
+        return;
+      }
+      const resolvedName = cleanSocialDisplayName(matched?.name || parsed.name);
+      if (isGenericSocialAuthor(resolvedName) && (!handle || data.verifiedOnly)) {
+        skippedUnverified++;
+        return;
+      }
+      seen.add(r.url);
       posts.push({
         platform: "x",
         url: r.url,
-        author,
-        handle,
+        author: !isGenericSocialAuthor(resolvedName) ? resolvedName : `@${handle}`,
+        handle: matched?.handle || handle,
         snippet,
         publishedAt: extractDate(r.metadata, r.url),
         domain: socialDomain(r.url),
         hasVideo: /\/video\b|\/status\/\d+\/video/.test(r.url) || /video/i.test(snippet),
         hasImage: /photo|image|\/status\/\d+\/photo/i.test(r.url) || /photo/i.test(snippet),
-        monitored: Boolean(listed),
+        monitored: Boolean(matched),
+        verified: Boolean(matched?.verified),
+        accountType: matched?.accountType,
       });
     };
 
@@ -1495,23 +1645,36 @@ export const fetchTrendingSocialPosts = createServerFn({ method: "POST" })
       metadata?: Record<string, unknown>;
     }) => {
       if (!isFacebookPostUrl(r.url) || seen.has(r.url)) return;
-      seen.add(r.url);
-      const { handle } = parseFacebookHandle(r.url);
+      const urlParsed = parseFacebookHandle(r.url);
       const parsed = authorFromResult("facebook", r);
-      const listed = rosterName("facebook", handle);
-      const author = listed || parsed.name || titleCaseSlug(handle) || "Facebook page";
+      const handle = urlParsed.handle || parsed.handle;
       const snippet = (r.description || r.title || "").toString().trim().slice(0, 320);
+      const matched = matchRoster("facebook", handle, parsed.name, `${r.title ?? ""} ${snippet}`);
+      if (data.verifiedOnly && !matched?.verified) {
+        skippedUnverified++;
+        return;
+      }
+      const resolvedName = cleanSocialDisplayName(
+        matched?.name || parsed.name || urlParsed.author,
+      );
+      if (isGenericSocialAuthor(resolvedName)) {
+        skippedUnverified++;
+        return;
+      }
+      seen.add(r.url);
       posts.push({
         platform: "facebook",
         url: r.url,
-        author,
-        handle,
+        author: resolvedName,
+        handle: matched?.handle || handle,
         snippet,
         publishedAt: extractDate(r.metadata, r.url),
         domain: socialDomain(r.url),
         hasVideo: /\/videos\/|\/reel\/|fb\.watch/.test(r.url),
         hasImage: /\/photos\//.test(r.url),
-        monitored: Boolean(listed),
+        monitored: Boolean(matched),
+        verified: Boolean(matched?.verified),
+        accountType: matched?.accountType,
       });
     };
 
@@ -1520,54 +1683,82 @@ export const fetchTrendingSocialPosts = createServerFn({ method: "POST" })
       r: { url: string; title?: string; description?: string; metadata?: Record<string, unknown> },
     ) => {
       if (seen.has(r.url)) return;
-      seen.add(r.url);
       const snippet = (r.description || r.title || "").toString().trim().slice(0, 320);
       const sourceDomain =
         socialDomain(r.url) ||
         (typeof r.metadata?.sourceDomain === "string" ? r.metadata.sourceDomain : "") ||
         (platform === "x" ? "x.com" : "facebook.com");
+      const metaHandle =
+        typeof r.metadata?.accountHandle === "string" ? r.metadata.accountHandle : "";
+      const urlHandle =
+        platform === "x" ? parseXHandle(r.url).handle : parseFacebookHandle(r.url).handle;
       const parsed = authorFromResult(platform, r);
-      const handle = parsed.handle;
-      const listed = rosterName(platform, handle);
+      const handle = metaHandle || urlHandle || parsed.handle;
+      const matched = matchRoster(platform, handle, parsed.name, `${r.title ?? ""} ${snippet}`);
+      if (data.verifiedOnly && !matched?.verified) {
+        skippedUnverified++;
+        return;
+      }
+      const resolvedName = cleanSocialDisplayName(matched?.name || parsed.name);
+      if (isGenericSocialAuthor(resolvedName)) {
+        skippedUnverified++;
+        return;
+      }
+      const textKey = `${platform}:${(matched?.handle || handle).toLowerCase()}:${snippet
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim()
+        .slice(0, 72)}`;
+      if (textKey.length > 16 && seenText.has(textKey)) return;
+      seen.add(r.url);
+      if (textKey.length > 16) seenText.add(textKey);
       posts.push({
         platform,
         url: r.url,
-        author: listed || parsed.name || (platform === "x" ? "X post" : "Facebook post"),
-        handle,
+        author: resolvedName,
+        handle: matched?.handle || handle,
         snippet,
         publishedAt: extractDate(r.metadata, r.url),
         domain: sourceDomain,
         hasVideo: /video|watch|reel/i.test(snippet),
         hasImage: /photo|image|picture/i.test(snippet),
-        monitored: Boolean(listed),
+        monitored: Boolean(matched),
+        verified: Boolean(matched?.verified),
+        accountType: matched?.accountType,
       });
     };
 
-    // Sweep our enabled accounts first so fresh updates from the monitored
-    // roster always get a shot at the top of the list.
+    // Sweep verified/enabled accounts first so real, attributed pages and people
+    // always populate the feed. When verifiedOnly is true, stay strictly within
+    // verified accounts (never pulling unverified random accounts from open search).
     const rosterHandles = (p: "x" | "facebook") =>
-      roster
+      activeRoster
         .filter((s) => s.platform === p)
-        .slice(0, 8)
-        .map((s) => s.handle);
+        .slice(0, 16)
+        .map((s) => s.handle.replace(/^@/, "").trim())
+        .filter(Boolean);
     const sweep = async (p: "x" | "facebook") => {
       const handles = rosterHandles(p);
       if (handles.length === 0) return;
       const host = p === "x" ? "x.com" : "facebook.com";
-      const q = [topicTerm || "", `(${handles.map((h) => `site:${host}/${h}`).join(" OR ")})`]
-        .filter(Boolean)
-        .join(" ");
-      const res = await jinaSocialSearch({ apiKey, query: q, tbs, limit: perPlatformLimit });
-      connectorRateLimited ||= res.rateLimited;
-      usedCache ||= res.fromCache && res.results.length > 0;
-      for (const r of res.results) if (r.url) (p === "x" ? addFromX : addFromFb)(r);
+      const chunks: string[][] = [];
+      for (let i = 0; i < handles.length; i += 8) chunks.push(handles.slice(i, i + 8));
+      for (const chunk of chunks) {
+        const q = [topicTerm || "", `(${chunk.map((h) => `site:${host}/${h}`).join(" OR ")})`]
+          .filter(Boolean)
+          .join(" ");
+        const res = await jinaSocialSearch({ apiKey, query: q, tbs, limit: perPlatformLimit });
+        connectorRateLimited ||= res.rateLimited;
+        usedCache ||= res.fromCache && res.results.length > 0;
+        for (const r of res.results) if (r.url) (p === "x" ? addFromX : addFromFb)(r);
+        if (connectorRateLimited) break;
+      }
     };
     if (liveEnabled) {
       await Promise.all([wantX ? sweep("x") : null, wantFb ? sweep("facebook") : null]);
     }
 
-    // Progressive fallbacks: narrow query first, then broaden query and widen the
-    // freshness window so a strict filter never leaves the picker empty.
+    // Open web search only runs when the editor explicitly turns off "Verified accounts only".
     const widerTbs: Array<string | undefined> = [
       tbs,
       tbs === "qdr:w" ? "qdr:m" : "qdr:w",
@@ -1581,8 +1772,10 @@ export const fetchTrendingSocialPosts = createServerFn({ method: "POST" })
     ];
 
     const attempts: Array<{ query: string; tbs: string | undefined }> = [];
-    for (const q of Array.from(new Set(queries))) {
-      for (const t of Array.from(new Set(widerTbs))) attempts.push({ query: q, tbs: t });
+    if (!data.verifiedOnly) {
+      for (const q of Array.from(new Set(queries))) {
+        for (const t of Array.from(new Set(widerTbs))) attempts.push({ query: q, tbs: t });
+      }
     }
 
     for (const attempt of liveEnabled ? attempts : []) {
@@ -1620,49 +1813,86 @@ export const fetchTrendingSocialPosts = createServerFn({ method: "POST" })
       for (const r of xRaw.results) if (r.url) addFromX(r);
       for (const r of fbRaw.results) if (r.url) addFromFb(r);
 
-      // Throttled: stop retrying live and let the indexed/cached path finish.
       if (connectorRateLimited) break;
       if (posts.length >= Math.min(data.count, 4)) break;
     }
 
-    // Search-engine indexing remains available when the primary connector is
-    // rate-limited or social networks block direct crawling. These are still
-    // source-platform posts, surfaced through an indexed redirect URL.
+    // Indexed fallback queries each verified account individually so Google
+    // News RSS results are attributed accurately to the real page or person.
     const indexedPass = async (query: string, freshness: string) => {
-      const [indexedX, indexedFb] = await Promise.all([
-        wantX
-          ? indexedSocialSearch({
-              query,
-              region: data.region,
-              platform: "x",
-              freshness,
-              limit: perPlatformLimit,
-            })
-          : Promise.resolve([]),
-        wantFb
-          ? indexedSocialSearch({
-              query,
-              region: data.region,
-              platform: "facebook",
-              freshness,
-              limit: perPlatformLimit,
-            })
-          : Promise.resolve([]),
+      const perAccountLimit = Math.max(2, Math.ceil(perPlatformLimit / 3));
+      const regionOnly =
+        query.trim().toLowerCase() === "news" ||
+        (!topicTerm && !isGlobal && query.trim().toLowerCase() === data.region.trim().toLowerCase());
+      const accountQuery = regionOnly ? "" : query;
+
+      const sweepIndexedPlatform = async (platform: "x" | "facebook") => {
+        const host = platform === "x" ? "x.com" : "facebook.com";
+        const accounts = activeRoster
+          .filter((s) => s.platform === platform)
+          .slice(0, 6);
+        if (data.verifiedOnly || accounts.length > 0) {
+          if (accounts.length === 0) return;
+          const batches = await Promise.all(
+            accounts.map((acc) => {
+              const handle = acc.handle.replace(/^@/, "").trim();
+              if (!handle) return Promise.resolve([]);
+              return indexedSocialSearch({
+                query: accountQuery,
+                region: data.region,
+                platform,
+                freshness,
+                limit: perAccountLimit,
+                siteOverride: `site:${host}/${handle}`,
+                accountHandle: handle,
+                accountName: acc.name,
+              });
+            }),
+          );
+          for (const batch of batches) {
+            for (const r of batch) {
+              (platform === "x"
+                ? isXPostUrl(r.url)
+                  ? addFromX
+                  : addIndexed.bind(null, "x")
+                : isFacebookPostUrl(r.url)
+                  ? addFromFb
+                  : addIndexed.bind(null, "facebook"))(r);
+            }
+          }
+          if (data.verifiedOnly || posts.length > 0) return;
+        }
+        const openResults = await indexedSocialSearch({
+          query,
+          region: data.region,
+          platform,
+          freshness,
+          limit: perPlatformLimit,
+        });
+        for (const r of openResults) {
+          (platform === "x"
+            ? isXPostUrl(r.url)
+              ? addFromX
+              : addIndexed.bind(null, "x")
+            : isFacebookPostUrl(r.url)
+              ? addFromFb
+              : addIndexed.bind(null, "facebook"))(r);
+        }
+      };
+
+      await Promise.all([
+        wantX ? sweepIndexedPlatform("x") : Promise.resolve(),
+        wantFb ? sweepIndexedPlatform("facebook") : Promise.resolve(),
       ]);
-      for (const r of indexedX) (isXPostUrl(r.url) ? addFromX : addIndexed.bind(null, "x"))(r);
-      for (const r of indexedFb)
-        (isFacebookPostUrl(r.url) ? addFromFb : addIndexed.bind(null, "facebook"))(r);
     };
 
     if (posts.length < Math.min(data.count, 4)) {
-      const fallbackQuery = [topicTerm || "news", isGlobal ? "" : data.region.trim()]
+      const fallbackQuery = [topicTerm || "", isGlobal ? "" : data.region.trim()]
         .filter(Boolean)
         .join(" ");
-      await indexedPass(fallbackQuery, data.freshness);
+      await indexedPass(fallbackQuery || "news", data.freshness);
     }
-    // Last resort: broaden topic and window so a throttled connector still
-    // leaves the desk with something to work from.
-    if (posts.length === 0) {
+    if (posts.length === 0 && (!data.verifiedOnly || activeRoster.length > 0)) {
       await indexedPass(topicTerm || (isGlobal ? "news" : data.region.trim()) || "news", "w1");
     }
 
@@ -1684,28 +1914,41 @@ export const fetchTrendingSocialPosts = createServerFn({ method: "POST" })
     const { socialSearchStatus } = await import("@/lib/newsroom/social-health.server");
     const status = socialSearchStatus(liveEnabled);
     const degraded =
-      connectorUnavailable || connectorRateLimited || status.throttled || status.blocked;
+      connectorUnavailable ||
+      connectorRateLimited ||
+      status.throttled ||
+      (liveEnabled && status.blocked);
     const resumeHint = status.cooldown_seconds_remaining
       ? ` Live monitoring resumes automatically in about ${status.cooldown_seconds_remaining}s.`
       : "";
-    // "No social signals found" and "we could not search" are different facts,
-    // so the notice never claims things are quiet when we never searched.
+    // "No social signals found", "indexed backup active without a Jina key",
+    // and "configured credentials were rejected" are distinct facts.
     const unavailableReason =
       status.state === "unconfigured"
-        ? "the social-search provider is not connected"
+        ? "no JINA_API_KEY is configured for direct Jina search"
         : status.state === "disconnected"
-          ? "the social-search provider rejected our credentials"
+          ? "the social-search provider (Jina) rejected the API key"
           : status.state === "rate_limited"
-            ? "the social-search provider is rate limiting us"
-            : "the social-search provider returned an error";
+            ? "the social-search provider (Jina) is rate limiting us"
+            : "the social-search provider (Jina) returned an error";
     const notice =
-      degraded || status.state === "error"
-        ? trimmed.length === 0
-          ? `Social Pulse temporarily unavailable, ${unavailableReason}. Other newsroom monitoring remains active.${resumeHint}${status.action_required ? ` Fix: ${status.action_required}` : ""}`
-          : `Social Pulse degraded, ${unavailableReason}. These are cached or indexed backup results, and other newsroom monitoring remains active.${resumeHint}`
-        : trimmed.length === 0
-          ? "No publicly indexed social posts matched these filters."
-          : null;
+      data.verifiedOnly && verifiedRoster.length === 0
+        ? "No verified social accounts are enabled yet. Add verified pages and people under Monitored social accounts below, or turn off Verified accounts only."
+        : degraded || (liveEnabled && status.state === "error")
+          ? trimmed.length === 0
+            ? `Social Pulse temporarily unavailable, ${unavailableReason}. Other newsroom monitoring remains active.${resumeHint}${status.action_required ? ` Fix: ${status.action_required}` : ""}`
+            : `Social Pulse degraded, ${unavailableReason}. These are cached or indexed backup results, and other newsroom monitoring remains active.${resumeHint}`
+          : status.state === "unconfigured"
+            ? trimmed.length > 0
+              ? "Showing live indexed posts from verified accounts. Add JINA_API_KEY in server secrets for direct Jina search."
+              : data.verifiedOnly && skippedUnverified > 0
+                ? `No recent indexed posts from verified pages or people matched these filters (${skippedUnverified} unverified or unnamed result${skippedUnverified === 1 ? "" : "s"} filtered out).`
+                : "No publicly indexed posts from verified pages or people matched these filters. Try widening the freshness window or topic."
+            : trimmed.length === 0
+              ? data.verifiedOnly && skippedUnverified > 0
+                ? `No recent posts from verified pages or people matched these filters (${skippedUnverified} unverified or unnamed result${skippedUnverified === 1 ? "" : "s"} filtered out).`
+                : "No publicly indexed posts from verified pages or people matched these filters."
+              : null;
 
     return {
       posts: trimmed,
@@ -1919,20 +2162,28 @@ export const getSocialSearchStatus = createServerFn({ method: "GET" })
   .middleware([requireFirebaseAuth])
   .handler(async () => {
     const { socialSearchStatus } = await import("@/lib/newsroom/social-health.server");
-    return socialSearchStatus(true);
+    const configured = Boolean((process.env.JINA_API_KEY ?? "").trim());
+    return socialSearchStatus(configured);
   });
 
 /**
  * Admin probe: clears any latched credential block and makes ONE live call to
- * the provider so the console can report exactly what is wrong right now.
+ * the provider when JINA_API_KEY is configured so the console can report
+ * accurately without triggering false 401 blocks on anonymous cloud IPs.
  */
 export const testSocialConnection = createServerFn({ method: "POST" })
   .middleware([requireFirebaseAuth])
   .handler(async () => {
     const health = await import("@/lib/newsroom/social-health.server");
-    const apiKey = process.env.JINA_API_KEY ?? "";
+    const apiKey = (process.env.JINA_API_KEY ?? "").trim();
 
     health.clearSocialBlock();
+
+    if (!apiKey) {
+      const status = health.socialSearchStatus(false);
+      return { ok: false, message: status.reason, status };
+    }
+
     health.recordSocialAttempt();
 
     try {
@@ -1940,7 +2191,7 @@ export const testSocialConnection = createServerFn({ method: "POST" })
         headers: {
           Accept: "application/json",
           "X-Respond-With": "no-content",
-          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+          Authorization: `Bearer ${apiKey}`,
         },
       });
       const bodyText = await res.text().catch(() => "");
@@ -1950,7 +2201,7 @@ export const testSocialConnection = createServerFn({ method: "POST" })
         health.recordSocialRateLimit(Number(res.headers.get("retry-after")) || 0);
       } else if (!res.ok) {
         health.recordSocialError(
-          `Social search provider error ${res.status}: ${bodyText.slice(0, 200)}`,
+          `Social search provider (Jina) error ${res.status}: ${bodyText.slice(0, 200)}`,
         );
       } else {
         health.recordSocialSuccess();
@@ -1958,12 +2209,12 @@ export const testSocialConnection = createServerFn({ method: "POST" })
       const status = health.socialSearchStatus(true);
       return {
         ok: res.ok,
-        message: res.ok ? "Social search is connected and responding." : status.reason,
+        message: res.ok ? "Direct Jina social search is connected and responding." : status.reason,
         status,
       };
     } catch (e) {
       health.recordSocialError(
-        e instanceof Error ? e.message : "Could not reach the social-search provider",
+        e instanceof Error ? e.message : "Could not reach the social-search provider (Jina)",
       );
       const status = health.socialSearchStatus(true);
       return { ok: false, message: status.reason, status };

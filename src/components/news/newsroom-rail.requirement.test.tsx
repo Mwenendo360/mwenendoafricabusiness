@@ -104,6 +104,13 @@ describe("People in the newsroom only see the tools for their role", () => {
 
     expect(viewFor("Editorial", "Desk", "trends", "editor")).toBe("discover");
     expect(tabFor("discover", undefined, "Desk", "trends", "editor")).toBe("trends");
+    expect(tabsFor("discover", "editor").map((t) => t.id)).toEqual([
+      "brief",
+      "radar",
+      "followups",
+      "trends",
+    ]);
+    expect(tabFor("discover", "signals", undefined, undefined, "editor")).toBe("radar");
 
     expect(viewFor("Editorial", "Desk", "stories", "editor")).toBe("write");
     expect(tabFor("write", undefined, "Desk", "stories", "editor")).toBe("format");

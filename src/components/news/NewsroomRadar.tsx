@@ -28,12 +28,16 @@ import {
   dismissEvent,
   getEventDetail,
   getNewsroomRadar,
-  promoteEventToLead,
   runRadarSweep,
   saveRadarConfig,
   seedRadarRegistry,
   setFeedEnabled,
 } from "@/lib/newsroom/radar.functions";
+import {
+  hasRecommendedSources,
+  RECOMMENDED_CREDIBLE_SOURCES,
+  sendToIntake,
+} from "@/lib/newsroom/intake-handoff";
 
 const BANDS = [
   { id: "breaking", label: "Breaking", dot: "bg-destructive" },
@@ -274,13 +278,15 @@ export function NewsroomRadar({ part = "radar" }: { part?: RadarPart }) {
   const sweepFn = useServerFn(runRadarSweep);
   const seedFn = useServerFn(seedRadarRegistry);
   const saveFn = useServerFn(saveRadarConfig);
-  const promoteFn = useServerFn(promoteEventToLead);
+  const detailFn = useServerFn(getEventDetail);
   const dismissFn = useServerFn(dismissEvent);
   const feedFn = useServerFn(setFeedEnabled);
 
   const view = part;
   const [band, setBand] = useState<string>("all");
+  const [multiSourceOnly, setMultiSourceOnly] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const [sendingId, setSendingId] = useState<string | null>(null);
   const [weights, setWeights] = useState<Record<string, number> | null>(null);
   const [thresholds, setThresholds] = useState<Record<string, number> | null>(null);
 
@@ -312,16 +318,85 @@ export function NewsroomRadar({ part = "radar" }: { part?: RadarPart }) {
     },
     onError: (e: any) => toast.error(e.message),
   });
-  const promote = useMutation({
-    mutationFn: (id: string) => promoteFn({ data: { id } }),
-    onSuccess: () => {
-      toast.success("Sent straight to writing and verification");
-      invalidate();
-      void qc.invalidateQueries({ queryKey: ["newsroom-overview"] });
-      void qc.invalidateQueries({ queryKey: ["intelligence-board"] });
-    },
-    onError: (e: any) => toast.error(e.message),
-  });
+  const openInWriter = async (e: any) => {
+    setSendingId(e.id);
+    try {
+      const detail = (await detailFn({ data: { id: e.id } })) as {
+        signals?: Array<{
+          url?: string;
+          headline?: string;
+          source_name?: string;
+          source_domain?: string;
+          official?: boolean;
+          published_at?: string | null;
+          channel?: string;
+        }>;
+        conflicts?: Array<{ field?: string; detail?: string }>;
+      } | null;
+      const signals = detail?.signals ?? [];
+      const conflicts = detail?.conflicts ?? [];
+      const notes = [
+        `Radar story: ${e.title}`,
+        e.category ? `Pillar: ${categoryLabel(e.category)}` : "",
+        `Signal score: ${Math.round(finiteOr(e.score, 0))} · ${signals.length || 1} source record(s)${e.official_source_count > 0 ? ` (${e.official_source_count} official)` : ""}`,
+        conflicts.length
+          ? `SOURCE CONFLICTS TO RESOLVE BEFORE WRITING:\n${conflicts
+              .map((c) => `- ${c.field ?? "Conflict"}: ${c.detail ?? ""}`)
+              .join("\n")}`
+          : "",
+        signals.length
+          ? `Cluster headlines & sources:\n${signals
+              .map(
+                (s) =>
+                  `- ${s.official ? "[OFFICIAL] " : ""}${s.source_name || s.source_domain || "Source"}: ${s.headline ?? ""}`,
+              )
+              .join("\n")}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      sendToIntake({
+        origin: "radar",
+        replace: true,
+        title: e.title,
+        angle: conflicts.length
+          ? "Resolve conflicting reports using primary/official sources and explain what is confirmed."
+          : undefined,
+        notes,
+        urls: signals.map((s) => s.url).filter((u): u is string => Boolean(u)),
+        sources: signals
+          .filter((s) => Boolean(s.url))
+          .map((s) => ({
+            url: String(s.url),
+            name: s.source_name || s.source_domain || undefined,
+            domain: s.source_domain || undefined,
+            headline: s.headline || undefined,
+            official: Boolean(s.official),
+            published_at: s.published_at ?? null,
+          })),
+        format: e.recommended_format ?? undefined,
+        category: e.category ?? undefined,
+        breaking: e.band === "breaking" || e.recommended_format === "breaking-news",
+        verification_status:
+          conflicts.length > 0
+            ? "conflicting_sources"
+            : e.official_source_count > 0
+              ? "official_sources"
+              : signals.length >= 2
+                ? "multi_source"
+                : "single_source",
+        meta: {
+          source_name: signals[0]?.source_name || signals[0]?.source_domain || "Radar",
+          captured_at: e.last_signal_at ?? undefined,
+        },
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not load Radar sources");
+    } finally {
+      setSendingId(null);
+    }
+  };
   const dismiss = useMutation({
     mutationFn: (id: string) => dismissFn({ data: { id } }),
     onSuccess: invalidate,
@@ -339,9 +414,20 @@ export function NewsroomRadar({ part = "radar" }: { part?: RadarPart }) {
   const w = weights ?? (data?.weights as any) ?? {};
   const t = thresholds ?? (data?.thresholds as any) ?? {};
 
+  const radarSourceCount = (e: any) =>
+    finiteOr(e.source_count ?? e.signal_count ?? (e.official_source_count > 0 ? 1 : 0), 0);
+  const multiSourceCount = useMemo(
+    () => (data?.events ?? []).filter((e: any) => hasRecommendedSources(radarSourceCount(e))).length,
+    [data],
+  );
   const events = useMemo(
-    () => (data?.events ?? []).filter((e: any) => band === "all" || e.band === band),
-    [data, band],
+    () =>
+      (data?.events ?? []).filter(
+        (e: any) =>
+          (band === "all" || e.band === band) &&
+          (!multiSourceOnly || hasRecommendedSources(radarSourceCount(e))),
+      ),
+    [data, band, multiSourceOnly],
   );
   const counts = useMemo(() => {
     const map: Record<string, number> = {};
@@ -357,10 +443,14 @@ export function NewsroomRadar({ part = "radar" }: { part?: RadarPart }) {
       bucket.items.push(e);
     }
     for (const b of buckets)
-      b.items.sort(
-        (a, z) =>
-          finiteOr(z.opportunity_score ?? z.score, 0) - finiteOr(a.opportunity_score ?? a.score, 0),
-      );
+      b.items.sort((a, z) => {
+        const aOk = hasRecommendedSources(radarSourceCount(a)) ? 1 : 0;
+        const zOk = hasRecommendedSources(radarSourceCount(z)) ? 1 : 0;
+        if (aOk !== zOk) return zOk - aOk;
+        return (
+          finiteOr(z.opportunity_score ?? z.score, 0) - finiteOr(a.opportunity_score ?? a.score, 0)
+        );
+      });
     return buckets.filter((b) => b.items.length > 0);
   }, [events]);
 
@@ -437,18 +527,28 @@ export function NewsroomRadar({ part = "radar" }: { part?: RadarPart }) {
                 {b.label} ({counts[b.id] ?? 0})
               </Button>
             ))}
+            <Button
+              size="sm"
+              variant={multiSourceOnly ? "secondary" : "outline"}
+              className="ml-auto"
+              onClick={() => setMultiSourceOnly((v) => !v)}
+            >
+              {RECOMMENDED_CREDIBLE_SOURCES}+ credible sources ({multiSourceCount})
+            </Button>
           </div>
 
           {events.length === 0 && (
             <Card className="p-6 text-center text-sm text-muted-foreground">
-              Nothing on the radar yet. Run a sweep, or install the source registry under Sources,
-              Channels.
+              {multiSourceOnly
+                ? `No clusters with ${RECOMMENDED_CREDIBLE_SOURCES}+ sources yet. Toggle the filter off to view single-source leads.`
+                : "Nothing on the radar yet. Run a sweep, or install the source registry under Sources, Channels."}
             </Card>
           )}
 
           {events.length > 0 && (
             <p className="text-[11px] text-muted-foreground">
-              Fresh leads only. Items sent to the desk, or older than 12 hours, clear automatically.
+              Fresh leads only. Clusters with {RECOMMENDED_CREDIBLE_SOURCES}+ credible sources are
+              recommended and ranked first; older items clear automatically after 12 hours.
             </p>
           )}
 
@@ -479,6 +579,21 @@ export function NewsroomRadar({ part = "radar" }: { part?: RadarPart }) {
                             {e.recommended_format && (
                               <span>· {e.recommended_format.replace(/-/g, " ")}</span>
                             )}
+                            {(() => {
+                              const sc = radarSourceCount(e);
+                              const ok = hasRecommendedSources(sc);
+                              return (
+                                <span
+                                  className={`font-medium ${
+                                    ok
+                                      ? "text-emerald-700 dark:text-emerald-300"
+                                      : "text-amber-700 dark:text-amber-300"
+                                  }`}
+                                >
+                                  · {ok ? `${sc} sources` : `${sc || 1} source (2+ rec.)`}
+                                </span>
+                              );
+                            })()}
                             {e.official_source_count > 0 && (
                               <span className="inline-flex items-center gap-1 text-green-700">
                                 <ShieldCheck className="h-3 w-3" /> official
@@ -491,15 +606,21 @@ export function NewsroomRadar({ part = "radar" }: { part?: RadarPart }) {
                           <Button
                             size="sm"
                             variant="outline"
-                            onClick={() => promote.mutate(e.id)}
-                            disabled={e.status === "promoted"}
+                            onClick={() => void openInWriter(e)}
+                            disabled={e.status === "promoted" || sendingId === e.id}
                           >
-                            {e.status === "promoted" ? (
+                            {sendingId === e.id ? (
+                              <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                            ) : e.status === "promoted" ? (
                               <Check className="mr-1 h-3 w-3" />
                             ) : (
                               <ArrowUpRight className="mr-1 h-3 w-3" />
                             )}
-                            {e.status === "promoted" ? "In pipeline" : "Send to desk"}
+                            {e.status === "promoted"
+                              ? "In pipeline"
+                              : sendingId === e.id
+                                ? "Loading…"
+                                : "Write from source"}
                           </Button>
                           <Button
                             size="sm"

@@ -14,16 +14,119 @@ export type BoardCard = {
   mine: boolean;
   updated_at: string | null;
   published_at: string | null;
+  kind?: "post" | "lead";
+  lead_status?: string | null;
+  lead_origin?: string | null;
+  needs_review?: boolean;
+  last_error?: string | null;
 };
 
 export type BoardData = {
   role: NewsroomRole;
   columns: Record<BoardColumn, { total: number; cards: BoardCard[] }>;
+  activeLeadCount?: number;
 };
 
 const COLS =
   "id, title, slug, status, desk_stage, priority, author_name, category, user_id, updated_at, published_at";
 const PER_COLUMN = 30;
+
+const ACTIVE_LEAD_STATUSES = [
+  "discovered",
+  "shortlisted",
+  "researching",
+  "fact_checking",
+  "writing",
+  "written",
+  "scored",
+  "needs_review",
+  "failed",
+  "publishing",
+] as const;
+
+type LeadRow = {
+  id: string;
+  title: string;
+  status: string;
+  priority?: number | null;
+  domain?: string | null;
+  topic?: string | null;
+  origin?: string | null;
+  needs_review?: boolean | null;
+  last_error?: string | null;
+  discovered_at?: string | null;
+  post_id?: string | null;
+};
+
+function leadToBoardColumn(status: string): "draft" | "in_work" | "ready" | null {
+  if (status === "discovered" || status === "shortlisted") return "draft";
+  if (
+    status === "researching" ||
+    status === "fact_checking" ||
+    status === "writing" ||
+    status === "written" ||
+    status === "scored" ||
+    status === "publishing"
+  ) {
+    return "in_work";
+  }
+  if (status === "needs_review" || status === "failed") return "ready";
+  return null;
+}
+
+function mergeActiveLeadsIntoColumns(
+  columns: BoardData["columns"],
+  leads: LeadRow[],
+  existingPostIds: Set<string>,
+): number {
+  const addedByCol: Record<"draft" | "in_work" | "ready", BoardCard[]> = {
+    draft: [],
+    in_work: [],
+    ready: [],
+  };
+  let activeLeadCount = 0;
+
+  for (const lead of leads) {
+    const col = leadToBoardColumn(lead.status);
+    if (!col) continue;
+    if (lead.post_id && existingPostIds.has(lead.post_id)) continue;
+    activeLeadCount += 1;
+    addedByCol[col].push({
+      id: lead.id,
+      title: lead.title || "Untitled lead",
+      slug: null,
+      status: lead.status,
+      desk_stage: col,
+      priority: lead.priority ?? null,
+      author_name: lead.domain || "Pipeline",
+      category: lead.topic ?? null,
+      mine: false,
+      updated_at: lead.discovered_at ?? null,
+      published_at: null,
+      kind: "lead",
+      lead_status: lead.status,
+      lead_origin: lead.origin ?? null,
+      needs_review: Boolean(lead.needs_review),
+      last_error: lead.last_error ?? null,
+    });
+  }
+
+  for (const col of ["draft", "in_work", "ready"] as const) {
+    const extras = addedByCol[col];
+    if (!extras.length) continue;
+    const merged = [...columns[col].cards, ...extras].sort((a, b) => {
+      const ta = a.updated_at ? Date.parse(a.updated_at) : 0;
+      const tb = b.updated_at ? Date.parse(b.updated_at) : 0;
+      return tb - ta;
+    });
+    columns[col] = {
+      total: columns[col].total + extras.length,
+      cards: merged.slice(0, PER_COLUMN),
+    };
+  }
+
+  return activeLeadCount;
+}
 
 // In-memory newsroom board cards state for fast workflow updates
 const inMemoryCards: Map<string, BoardCard & { user_id: string | null }> = new Map();
@@ -169,11 +272,35 @@ export async function loadBoard(
           >;
           columns[id] = {
             total: count ?? rows.length,
-            cards: rows.map(({ user_id, ...r }) => ({ ...r, mine: user_id === userId })),
+            cards: rows.map(({ user_id, ...r }) => ({ ...r, mine: user_id === userId, kind: "post" })),
           };
         }),
       );
-      return { role, columns };
+      let activeLeadCount = 0;
+      if (!own) {
+        try {
+          const { data: leadRows } = await firestoreAdmin
+            .from("newsroom_leads")
+            .select(
+              "id, title, status, priority, domain, topic, origin, needs_review, last_error, discovered_at, post_id",
+            )
+            .in("status", [...ACTIVE_LEAD_STATUSES])
+            .order("discovered_at", { ascending: false })
+            .limit(120);
+          const existingPostIds = new Set<string>();
+          for (const { id } of BOARD_COLUMNS) {
+            for (const c of columns[id].cards) existingPostIds.add(c.id);
+          }
+          activeLeadCount = mergeActiveLeadsIntoColumns(
+            columns,
+            (leadRows ?? []) as unknown as LeadRow[],
+            existingPostIds,
+          );
+        } catch {
+          // Keep board usable even if leads collection is temporarily unavailable
+        }
+      }
+      return { role, columns, activeLeadCount };
     } catch {
       // Fall through to memory / Firestore board
     }
@@ -184,6 +311,7 @@ export async function loadBoard(
 
   const allCards = Array.from(inMemoryCards.values()).map((c) => ({
     ...c,
+    kind: "post" as const,
     mine: own ? true : c.user_id === userId,
   }));
 
@@ -216,7 +344,22 @@ export async function loadBoard(
     };
   });
 
-  return { role, columns };
+  let activeLeadCount = 0;
+  if (!own) {
+    try {
+      const { getFallbackActiveLeads } = await import("./commandcentre.functions");
+      const existingPostIds = new Set<string>(allCards.map((c) => c.id));
+      activeLeadCount = mergeActiveLeadsIntoColumns(
+        columns,
+        getFallbackActiveLeads() as LeadRow[],
+        existingPostIds,
+      );
+    } catch {
+      // Best-effort fallback merge
+    }
+  }
+
+  return { role, columns, activeLeadCount };
 }
 
 /** Moves a draft between Draft, In work and Ready. Publishing and scheduling go through the article's own publish path. */

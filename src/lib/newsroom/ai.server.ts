@@ -8,8 +8,10 @@ import {
   type GeminiThinkingLevel,
   classifyGeminiError,
   clearModelRateLimits,
+  geminiGoogleSearch,
   geminiJsonWithUsage,
   hasGeminiApiKey,
+  isGoogleSearchCooldownActive,
   noteModelRateLimited,
   resolveFallbackModel,
 } from "@/lib/gemini/server";
@@ -785,6 +787,51 @@ async function bingWebSearch(query: string, limit = 8): Promise<WebResult[]> {
   }
 }
 
+export async function googleWebSearch(
+  query: string,
+  limit = 8,
+  opts?: { system?: string },
+): Promise<{ results: WebResult[]; summary: string; error?: string }> {
+  const q = query.trim().slice(0, 380);
+  if (!q || !hasGeminiApiKey() || isGoogleSearchCooldownActive()) {
+    return { results: [], summary: "" };
+  }
+  try {
+    const grounded = await geminiGoogleSearch({
+      query: q,
+      system:
+        opts?.system ??
+        "Search the live web for credible, recent news articles, official statements, and primary sources matching the query. Cite original publisher pages directly and avoid social-media aggregators.",
+      maxSources: Math.max(limit * 2, 10),
+      timeoutMs: 12_000,
+    });
+    const seen = new Set<string>();
+    const out: WebResult[] = [];
+    for (const c of grounded.citations) {
+      if (!c.url || seen.has(c.url) || isAggregatorUrl(c.url)) continue;
+      seen.add(c.url);
+      out.push({
+        title: (c.title || domainOf(c.url)).trim(),
+        url: c.url,
+        snippet: (c.snippet || grounded.summary.slice(0, 260)).trim().slice(0, 400),
+        domain: domainOf(c.url),
+        publishedAt: null,
+      });
+    }
+    const gated = await filterAllowed(out, (r) => r.url);
+    return {
+      results: gated.kept.slice(0, limit),
+      summary: grounded.summary,
+    };
+  } catch (err) {
+    return {
+      results: [],
+      summary: "",
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export async function webSearch(query: string, limit = 8): Promise<WebResult[]> {
   const key = process.env.JINA_API_KEY;
   if (Date.now() >= jinaSearchOpenUntil) {
@@ -830,11 +877,17 @@ export async function webSearch(query: string, limit = 8): Promise<WebResult[]> 
         if (gated.kept.length > 0) return gated.kept.slice(0, limit);
       }
     } catch {
-      // fall through to Bing News RSS
+      // fall through to Google Search grounding / Bing News RSS
     }
   }
 
-  // Fallback 1: Bing News RSS returns direct publisher article URLs + 150-205 char summaries.
+  // Fallback 1: Gemini Google Search grounding (live Google web index + citations).
+  if (hasGeminiApiKey() && !isGoogleSearchCooldownActive()) {
+    const grounded = await googleWebSearch(query, limit);
+    if (grounded.results.length > 0) return grounded.results.slice(0, limit);
+  }
+
+  // Fallback 2: Bing News RSS returns direct publisher article URLs + 150-205 char summaries.
   const newsHits = await bingNews({ query, limit: Math.max(limit * 2, 16), gate: false });
   if (newsHits.length) {
     const seen = new Set<string>();
@@ -854,7 +907,26 @@ export async function webSearch(query: string, limit = 8): Promise<WebResult[]> 
     if (gated.kept.length > 0) return gated.kept.slice(0, limit);
   }
 
-  // Fallback 2: Bing Web RSS reaches institutional press releases and primary portals.
+  // Fallback 3: Google News RSS (free, no key, returns recent news coverage).
+  const gnHits = await googleNews({ query: query.slice(0, 220), withinHours: 168 }).catch(() => []);
+  if (gnHits.length) {
+    const seen = new Set<string>();
+    const out: WebResult[] = [];
+    for (const item of gnHits) {
+      if (!item.url || seen.has(item.url)) continue;
+      seen.add(item.url);
+      out.push({
+        title: item.title,
+        url: item.url,
+        snippet: item.snippet.slice(0, 400),
+        domain: domainOf(item.url),
+        publishedAt: item.publishedAt,
+      });
+    }
+    if (out.length > 0) return out.slice(0, limit);
+  }
+
+  // Fallback 4: Bing Web RSS reaches institutional press releases and primary portals.
   return bingWebSearch(query, limit);
 }
 

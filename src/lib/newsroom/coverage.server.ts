@@ -8,7 +8,7 @@
 // Research → Verify → Write → Review/Score → Publish workflow.
 
 import { firestoreAdmin } from "@/lib/firebase/db.server";
-import { googleNews, clusterKeyFor, domainOf, type FeedItem } from "./ai.server";
+import { googleNews, googleWebSearch, clusterKeyFor, domainOf, type FeedItem } from "./ai.server";
 import { fingerprint, similarity, tokenise } from "./dedupe";
 import { independentCredibleSources, FAST_TRACK_MIN_SOURCES } from "./fasttrack";
 import type { NewsroomConfig } from "./config";
@@ -25,7 +25,7 @@ export type ClusterSource = {
   tier: 1 | 2 | 3;
   primary_source: boolean;
   match: number;
-  origin: "seed" | "google_news" | "provided";
+  origin: "seed" | "google_news" | "google_search" | "provided";
 };
 
 export type StoryCluster = {
@@ -199,7 +199,7 @@ export async function buildStoryCluster(input: ClusterInput): Promise<StoryClust
     ];
   });
 
-  const [gnMain, gnQuoted, gnOfficial] = await Promise.all([
+  const [gnMain, gnQuoted, gnOfficial, gWeb] = await Promise.all([
     googleNews({ query, region: gnRegion, withinHours: 72 }).catch(() => []),
     googleNews({ query: `"${title.slice(0, 90)}"`, region: gnRegion, withinHours: 168 }).catch(
       () => [],
@@ -209,12 +209,28 @@ export async function buildStoryCluster(input: ClusterInput): Promise<StoryClust
       region: gnRegion,
       withinHours: 168,
     }).catch(() => []),
+    googleWebSearch(`${query} ${title.slice(0, 80)}`, 6).catch(() => ({
+      results: [],
+      summary: "",
+    })),
   ]);
 
   const harvested: ClusterSource[] = [
     ...gnMain.map((i) => toItemSource(i, "google_news")),
     ...gnQuoted.map((i) => toItemSource(i, "google_news")),
     ...gnOfficial.map((i) => toItemSource(i, "google_news")),
+    ...gWeb.results.map((r) =>
+      toItemSource(
+        {
+          title: r.title,
+          url: r.url,
+          snippet: r.snippet,
+          source: r.domain,
+          publishedAt: r.publishedAt,
+        },
+        "google_search",
+      ),
+    ),
   ].filter(Boolean) as ClusterSource[];
 
   // Source control: a disabled or unregistered publisher never enters a

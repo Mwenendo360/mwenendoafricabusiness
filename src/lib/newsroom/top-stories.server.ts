@@ -21,6 +21,7 @@ import {
   domainOf,
   fetchFeed,
   googleNews,
+  googleWebSearch,
   type FeedItem,
 } from "./ai.server";
 import { similarity, tokenise } from "./dedupe";
@@ -655,6 +656,29 @@ async function googleNewsSearch(
   }
 }
 
+/** Grounded live Google Search via Gemini Interactions API. */
+async function googleGroundedSearch(query: string, limit: number): Promise<ProviderResult> {
+  const res = await googleWebSearch(query, limit);
+  if (res.results.length) {
+    return {
+      hits: res.results
+        .slice(0, limit)
+        .map((r) => ({
+          title: (r.title ?? "").trim(),
+          url: (r.url ?? "").trim(),
+          snippet: (r.snippet ?? "").trim().slice(0, 320),
+          publishedAt: r.publishedAt ?? null,
+        }))
+        .filter((h) => h.title && h.url),
+    };
+  }
+  if (res.error) {
+    const fatal = /401|402|403|prepayment|api key/i.test(res.error);
+    return { hits: [], error: res.error, fatal };
+  }
+  return { hits: [] };
+}
+
 /**
  * Runs the provider chain until one returns usable results. Providers in a
  * cooldown are skipped; a fatal error (no key, credits gone) puts a provider
@@ -671,6 +695,7 @@ async function webSearch(opts: {
 
   const chain: Array<{ name: string; run: () => Promise<ProviderResult> }> = [
     { name: "jina", run: () => jinaSearch(opts.query, opts.limit) },
+    { name: "google_search", run: () => googleGroundedSearch(opts.query, opts.limit) },
     { name: "bingnews", run: () => bingNewsSearch(opts.query, opts.limit) },
     {
       name: "googlenews",

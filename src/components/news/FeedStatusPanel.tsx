@@ -232,6 +232,8 @@ export function FeedStatusPanel({ part = "status" }: { part?: "status" | "histor
       })),
     onSuccess: (r) => {
       sendToIntake({
+        origin: "agent_brief",
+        replace: true,
         notes: r.notes ?? "",
         urls: r.urls ?? [],
         // The brief's facts and links are already verified: the desk writes
@@ -240,7 +242,7 @@ export function FeedStatusPanel({ part = "status" }: { part?: "status" | "histor
         ...(r.source_name ? { meta: { source_name: r.source_name } } : {}),
       });
       qc.invalidateQueries({ queryKey: ["feed-health"] });
-      toast.success("Loaded into New article");
+      toast.success("Loaded into Write from sources");
     },
     onError: (e: Error) => toast.error(e.message),
   });

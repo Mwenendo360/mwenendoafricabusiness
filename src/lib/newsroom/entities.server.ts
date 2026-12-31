@@ -11,7 +11,7 @@
 // lookup is cached by name.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { aiJsonOptional, webSearch } from "./ai.server";
+import { aiJsonOptional, googleWebSearch, webSearch } from "./ai.server";
 import {
   auditTitles,
   findHolder,
@@ -57,9 +57,11 @@ export function candidateEntities(text: string): string[] {
  * guess: an unverified title is omitted, never invented.
  */
 async function lookupTitle(name: string): Promise<EntityFact> {
-  const results = await webSearch(`"${name}" current position official title 2026`, 6).catch(
-    () => [],
-  );
+  const query = `"${name}" current position official title 2026`;
+  const grounded = await googleWebSearch(query, 6).catch(() => ({ results: [], summary: "" }));
+  const results = grounded.results.length
+    ? grounded.results
+    : await webSearch(query, 6).catch(() => []);
   if (!results.length) {
     return {
       name,

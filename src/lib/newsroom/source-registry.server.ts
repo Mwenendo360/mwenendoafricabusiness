@@ -15,6 +15,8 @@ export type RegistrySocial = {
   name: string;
   host: string;
   url: string;
+  verified?: boolean;
+  accountType?: string;
 };
 
 function hostOf(value: string | null | undefined): string {
@@ -71,7 +73,7 @@ async function fetchSourceRegistry(): Promise<SourceRegistrySnapshot> {
       .limit(300),
     firestoreAdmin
       .from("newsroom_social_accounts")
-      .select("platform, handle, display_name, enabled, priority, tier")
+      .select("platform, handle, display_name, account_type, verified, enabled, priority, tier")
       .eq("enabled", true)
       .order("priority", { ascending: false })
       .order("tier", { ascending: true })
@@ -101,6 +103,8 @@ async function fetchSourceRegistry(): Promise<SourceRegistrySnapshot> {
     platform?: string | null;
     handle?: string | null;
     display_name?: string | null;
+    account_type?: string | null;
+    verified?: boolean | null;
   }>) {
     const handle = (row.handle ?? "").replace(/^@/, "").trim();
     if (!handle) continue;
@@ -115,6 +119,8 @@ async function fetchSourceRegistry(): Promise<SourceRegistrySnapshot> {
       name: (row.display_name || `@${handle}`).trim(),
       host,
       url: platform === "x" ? `https://x.com/${handle}` : `https://${host}/${handle}`,
+      verified: Boolean(row.verified),
+      accountType: row.account_type ? String(row.account_type).trim() : undefined,
     });
   }
 

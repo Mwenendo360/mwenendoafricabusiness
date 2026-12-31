@@ -513,13 +513,19 @@ export function TrendingHeadlinesPicker({
                       <span>{formatDate(t.publishedAt)}</span>
                       <span className="truncate">· {t.domain}</span>
                       {typeof t.source_count === "number" && t.source_count > 1 && (
-                        <Badge variant="outline" className="text-[10px]">
+                        <Badge
+                          variant="outline"
+                          className="border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-300"
+                        >
                           {t.source_count} credible sources
                         </Badge>
                       )}
                       {typeof t.source_count === "number" && t.source_count === 1 && (
-                        <Badge variant="outline" className="text-[10px]">
-                          1 credible source (2+ preferred)
+                        <Badge
+                          variant="outline"
+                          className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-800 dark:text-amber-300"
+                        >
+                          1 source · 2+ recommended
                         </Badge>
                       )}
                       {(t as { via_aggregator?: boolean }).via_aggregator && (

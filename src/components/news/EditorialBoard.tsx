@@ -12,6 +12,7 @@ import {
   Plus,
   Trash2,
   Undo2,
+  Zap,
 } from "lucide-react";
 import {
   getBoard,
@@ -19,6 +20,8 @@ import {
   recallBoardArticle,
   removeBoardDraft,
 } from "@/lib/newsroom/board.functions";
+import { writeLeadWithAiNow } from "@/lib/newsroom/commandcentre.functions";
+import { STATUS_STEP_LABEL } from "@/lib/newsroom/config";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -71,6 +74,7 @@ export function EditorialBoard({
   const qc = useQueryClient();
   const boardFn = useServerFn(getBoard);
   const moveFn = useServerFn(moveBoardCard);
+  const writeLeadFn = useServerFn(writeLeadWithAiNow);
   const staff = can(role, "editAnyArticle");
   const [onlyMine, setOnlyMine] = useState(false);
 
@@ -80,10 +84,27 @@ export function EditorialBoard({
     refetchInterval: 60_000,
     staleTime: 45_000,
   });
+  const syncAll = () => {
+    void qc.invalidateQueries({ queryKey: ["newsroom-board"] });
+    void qc.invalidateQueries({ queryKey: ["newsroom-overview"] });
+    void qc.invalidateQueries({ queryKey: ["newsroom-articles"] });
+  };
   const move = useMutation({
     mutationFn: (v: { id: string; to: Move["to"] }) => moveFn({ data: v }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["newsroom-board"] }),
+    onSuccess: () => syncAll(),
     onError: (e) => toast.error(e instanceof Error ? e.message : "Could not move the article"),
+  });
+  const publishLead = useMutation({
+    mutationFn: (leadId: string) => writeLeadFn({ data: { id: leadId } }),
+    onSuccess: (res) => {
+      if (res.outcome === "published") {
+        toast.success("Article written, verified and published live!");
+      } else {
+        toast.info(res.reason ?? `Pipeline status: ${res.outcome.replace(/_/g, " ")}`);
+      }
+      syncAll();
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not publish pipeline lead"),
   });
 
   const removeFn = useServerFn(removeBoardDraft);
@@ -100,8 +121,7 @@ export function EditorialBoard({
           ? "Draft removed"
           : "Article recalled from the site and returned to Draft",
       );
-      qc.invalidateQueries({ queryKey: ["newsroom-board"] });
-      qc.invalidateQueries({ queryKey: ["newsroom-articles"] });
+      syncAll();
     },
     onError: (e, v) =>
       toast.error(
@@ -144,9 +164,28 @@ export function EditorialBoard({
             Only my articles
           </button>
         )}
+        {staff && (q.data?.activeLeadCount ?? 0) > 0 && (
+          <Link
+            to="/newsroom"
+            search={{ section: "Editorial", view: "progress", tab: "leads" }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-700 hover:bg-sky-500/15 dark:text-sky-300"
+          >
+            {q.data?.activeLeadCount} active pipeline{" "}
+            {q.data?.activeLeadCount === 1 ? "lead" : "leads"} synced
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        )}
+        <Link
+          to="/newsroom"
+          search={{ section: "Editorial", view: "articles" }}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-xs font-semibold text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          Manage live articles
+          <ArrowRight className="h-3.5 w-3.5" />
+        </Link>
         <span className="ml-auto text-xs text-muted-foreground">
-          {staff ? "Showing every article." : "Showing your articles."} You are signed in as{" "}
-          {ROLE_LABEL[role]}.
+          {staff ? "Showing drafts, pipeline leads & articles." : "Showing your articles."} You are
+          signed in as {ROLE_LABEL[role]}.
         </span>
       </div>
 
@@ -187,13 +226,15 @@ export function EditorialBoard({
                     )}
                     {data.cards.map((card) => (
                       <BoardCardItem
-                        key={card.id}
+                        key={card.kind === "lead" ? `lead:${card.id}` : card.id}
                         card={card}
                         column={col.id}
                         role={role}
                         busy={move.isPending && move.variables?.id === card.id}
+                        publishing={publishLead.isPending && publishLead.variables === card.id}
                         onMove={(to) => move.mutate({ id: card.id, to })}
                         onAsk={(kind) => setAsk({ kind, card })}
+                        onPublishLead={() => publishLead.mutate(card.id)}
                       />
                     ))}
                     {data.total > data.cards.length && (
@@ -249,28 +290,58 @@ function BoardCardItem({
   column,
   role,
   busy,
+  publishing,
   onMove,
   onAsk,
+  onPublishLead,
 }: {
   card: BoardCard;
   column: BoardColumn;
   role: NewsroomRole;
   busy: boolean;
+  publishing: boolean;
   onMove: (to: Move["to"]) => void;
   onAsk: (kind: "remove" | "recall") => void;
+  onPublishLead: () => void;
 }) {
   const staff = can(role, "editAnyArticle");
+  const isLead = card.kind === "lead";
+  const needsAttention =
+    isLead &&
+    (Boolean(card.needs_review) || card.lead_status === "needs_review" || card.lead_status === "failed");
   // A writer may open their own article until an editor has cleared it.
-  const canOpen = staff || (card.mine && column !== "published" && column !== "scheduled");
+  const canOpen =
+    !isLead && (staff || (card.mine && column !== "published" && column !== "scheduled"));
   const label = categoryLabel(card.category);
+  const stepLabel = isLead
+    ? (STATUS_STEP_LABEL[card.lead_status ?? ""] ?? card.lead_status ?? "Pipeline lead")
+    : null;
+  const accentClass = isLead
+    ? needsAttention
+      ? "border-l-amber-500"
+      : "border-l-sky-500"
+    : "border-l-primary";
+
   return (
-    <li className="rounded-lg border border-border border-l-4 border-l-primary bg-surface p-2.5">
+    <li className={`rounded-lg border border-border border-l-4 ${accentClass} bg-surface p-2.5`}>
       <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
         <span className="truncate">{label ?? "No pillar yet"}</span>
-        {card.mine && (
-          <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-semibold text-foreground">
-            Mine
+        {isLead ? (
+          <span
+            className={`shrink-0 rounded px-1.5 py-0.5 font-semibold ${
+              needsAttention
+                ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                : "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+            }`}
+          >
+            {needsAttention ? "Lead · Attention" : "Pipeline lead"}
           </span>
+        ) : (
+          card.mine && (
+            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-semibold text-foreground">
+              Mine
+            </span>
+          )
         )}
       </div>
       {canOpen ? (
@@ -285,68 +356,104 @@ function BoardCardItem({
         <p className="mt-1 text-xs font-medium leading-snug">{card.title || "Untitled article"}</p>
       )}
       <p className="mt-1 text-[10px] text-muted-foreground">
+        {isLead && stepLabel ? <span className="font-semibold text-foreground/80">{stepLabel} · </span> : null}
         {card.author_name ? `${card.author_name} · ` : ""}
         {when(
           column === "published" || column === "scheduled" ? card.published_at : card.updated_at,
         )}
       </p>
+      {isLead && card.last_error && (
+        <p className="mt-1 line-clamp-2 text-[10px] text-amber-700 dark:text-amber-300">
+          {card.last_error}
+        </p>
+      )}
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        {movesFor(column, role).map((m) => (
-          <button
-            key={m.to}
-            type="button"
-            disabled={busy}
-            onClick={() => onMove(m.to)}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-semibold disabled:opacity-50 ${m.back ? "border-border text-muted-foreground hover:bg-muted" : "border-primary/40 text-primary hover:bg-primary/10"}`}
-          >
-            {m.back && <ArrowLeft className="h-3 w-3" />}
-            {m.label}
-            {!m.back && <ArrowRight className="h-3 w-3" />}
-          </button>
-        ))}
-        {column === "draft" && (staff || card.mine) && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onAsk("remove")}
-            aria-label={`Remove ${card.title || "untitled article"}`}
-            className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] font-semibold text-muted-foreground hover:border-destructive/50 hover:text-destructive disabled:opacity-50"
-          >
-            <Trash2 className="h-3 w-3" /> Remove
-          </button>
-        )}
-        {column === "published" && staff && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onAsk("recall")}
-            aria-label={`Recall ${card.title || "untitled article"}`}
-            className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] font-semibold text-muted-foreground hover:bg-muted disabled:opacity-50"
-          >
-            <Undo2 className="h-3 w-3" /> Recall
-          </button>
-        )}
-        {column === "published" && <PendingEditBadge role={role} postId={card.id} />}
-        {column === "ready" && staff && (
-          <Link
-            to="/news/edit/$id"
-            params={{ id: card.id }}
-            className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-[10px] font-semibold text-primary-foreground hover:opacity-90"
-          >
-            <PenSquare className="h-3 w-3" /> Review and publish
-          </Link>
-        )}
-        {column === "ready" && !staff && (
-          <span className="text-[10px] text-muted-foreground">With the editors</span>
-        )}
-        {column === "published" && card.slug && (
-          <Link
-            to="/news/$slug"
-            params={{ slug: card.slug }}
-            className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] font-semibold text-muted-foreground hover:bg-muted"
-          >
-            <ExternalLink className="h-3 w-3" /> View on site
-          </Link>
+        {isLead ? (
+          <>
+            {staff && (
+              <button
+                type="button"
+                disabled={publishing}
+                onClick={onPublishLead}
+                className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-[10px] font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50"
+              >
+                {publishing ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Zap className="h-3 w-3" />
+                )}
+                Finish &amp; publish now
+              </button>
+            )}
+            <Link
+              to="/newsroom"
+              search={{ section: "Editorial", view: "progress", tab: "leads" }}
+              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] font-semibold text-muted-foreground hover:bg-muted"
+            >
+              View in Leads
+              <ArrowRight className="h-3 w-3" />
+            </Link>
+          </>
+        ) : (
+          <>
+            {movesFor(column, role).map((m) => (
+              <button
+                key={m.to}
+                type="button"
+                disabled={busy}
+                onClick={() => onMove(m.to)}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-semibold disabled:opacity-50 ${m.back ? "border-border text-muted-foreground hover:bg-muted" : "border-primary/40 text-primary hover:bg-primary/10"}`}
+              >
+                {m.back && <ArrowLeft className="h-3 w-3" />}
+                {m.label}
+                {!m.back && <ArrowRight className="h-3 w-3" />}
+              </button>
+            ))}
+            {column === "draft" && (staff || card.mine) && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onAsk("remove")}
+                aria-label={`Remove ${card.title || "untitled article"}`}
+                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] font-semibold text-muted-foreground hover:border-destructive/50 hover:text-destructive disabled:opacity-50"
+              >
+                <Trash2 className="h-3 w-3" /> Remove
+              </button>
+            )}
+            {column === "published" && staff && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onAsk("recall")}
+                aria-label={`Recall ${card.title || "untitled article"}`}
+                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] font-semibold text-muted-foreground hover:bg-muted disabled:opacity-50"
+              >
+                <Undo2 className="h-3 w-3" /> Recall
+              </button>
+            )}
+            {column === "published" && <PendingEditBadge role={role} postId={card.id} />}
+            {column === "ready" && staff && (
+              <Link
+                to="/news/edit/$id"
+                params={{ id: card.id }}
+                className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-[10px] font-semibold text-primary-foreground hover:opacity-90"
+              >
+                <PenSquare className="h-3 w-3" /> Review and publish
+              </Link>
+            )}
+            {column === "ready" && !staff && (
+              <span className="text-[10px] text-muted-foreground">With the editors</span>
+            )}
+            {column === "published" && card.slug && (
+              <Link
+                to="/news/$slug"
+                params={{ slug: card.slug }}
+                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] font-semibold text-muted-foreground hover:bg-muted"
+              >
+                <ExternalLink className="h-3 w-3" /> View on site
+              </Link>
+            )}
+          </>
         )}
       </div>
     </li>

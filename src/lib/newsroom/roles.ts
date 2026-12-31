@@ -115,7 +115,7 @@ export const SECTION_VIEWS = {
       id: "discover",
       label: "Discover",
       needs: "intelligence",
-      blurb: "Incoming pitches, radar events, developing signals, follow-ups and trending topics.",
+      blurb: "News briefs, Radar (clusters & last-hour signals), follow-ups and trending topics.",
     },
     {
       id: "write",
@@ -151,7 +151,6 @@ export const VIEW_TABS = {
   discover: [
     { id: "brief", label: "News brief" },
     { id: "radar", label: "Radar" },
-    { id: "signals", label: "Developing now" },
     { id: "followups", label: "Follow-ups" },
     { id: "trends", label: "Trending now" },
   ],
@@ -279,6 +278,8 @@ export function tabFor(
 ): string {
   const tabs = tabsFor(view, role);
   const moved = movedTarget(askedSection, askedView);
-  const wanted = asked || (moved && (!moved.view || moved.view === view) ? moved.tab : undefined);
+  const rawWanted =
+    asked || (moved && (!moved.view || moved.view === view) ? moved.tab : undefined);
+  const wanted = view === "discover" && rawWanted === "signals" ? "radar" : rawWanted;
   return tabs.find((t) => t.id === wanted)?.id ?? tabs[0]?.id ?? "";
 }

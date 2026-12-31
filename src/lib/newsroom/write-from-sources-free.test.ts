@@ -164,7 +164,7 @@ describe("Write from sources free-tier AI configuration", () => {
 
   it("exposes free-tier drafting controls inside the Write from sources IntakePanel", () => {
     expect(intakePanelSource).toContain("Free AI · No credits required");
-    expect(intakePanelSource).toContain("Write article now (free AI)");
+    expect(intakePanelSource).toContain("Preview draft");
     expect(intakePanelSource).toContain("Save &amp; open in editor");
   });
 });

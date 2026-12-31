@@ -8,6 +8,7 @@ import {
   Globe,
   Loader2,
   Plus,
+  ShieldCheck,
   Sparkles,
   Twitter,
   Inbox,
@@ -75,19 +76,26 @@ export function SocialServiceStatus() {
   const tone =
     s.state === "connected"
       ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+      : s.state === "unconfigured"
+        ? "bg-sky-500/10 text-sky-700 dark:text-sky-300"
+        : s.state === "rate_limited"
+          ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+          : s.state === "disconnected" || s.state === "error"
+            ? "bg-destructive/10 text-destructive"
+            : "bg-muted text-muted-foreground";
+  const Icon =
+    s.state === "connected" || s.state === "unconfigured"
+      ? Wifi
       : s.state === "rate_limited"
-        ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
-        : s.state === "disconnected" || s.state === "error"
-          ? "bg-destructive/10 text-destructive"
-          : "bg-muted text-muted-foreground";
-  const Icon = s.state === "connected" ? Wifi : s.state === "rate_limited" ? Timer : WifiOff;
+        ? Timer
+        : WifiOff;
   const label =
     s.state === "connected"
       ? "Social search: connected"
       : s.state === "rate_limited"
         ? `Social search: rate limited, resumes in ${Math.max(1, s.cooldown_seconds_remaining)}s`
         : s.state === "unconfigured"
-          ? "Social search: not connected"
+          ? "Social search: indexed backup active"
           : s.state === "disconnected"
             ? "Social search: disconnected"
             : "Social search: error";
@@ -113,8 +121,12 @@ export function SocialServiceStatus() {
       </Button>
       <p className="w-full text-[11px] text-muted-foreground">
         {s.reason}
-        {s.action_required ? ` Fix: ${s.action_required}` : ""} Other newsroom monitoring (Signals,
-        Desk, writing, verification, publishing) is unaffected.
+        {s.action_required
+          ? s.state === "unconfigured"
+            ? ` ${s.action_required}`
+            : ` Fix: ${s.action_required}`
+          : ""}{" "}
+        Other newsroom monitoring (Signals, Desk, writing, verification, publishing) is unaffected.
       </p>
     </div>
   );
@@ -162,6 +174,18 @@ export type TrendingSocialPost = {
   hasVideo: boolean;
   hasImage: boolean;
   monitored?: boolean;
+  verified?: boolean;
+  accountType?: string;
+};
+
+const ACCOUNT_TYPE_LABELS: Record<string, string> = {
+  government: "Government",
+  agency: "Agency",
+  spokesperson: "Spokesperson",
+  official: "Official",
+  public_figure: "Public figure",
+  company: "Company",
+  influencer: "Influencer",
 };
 
 function formatDate(iso: string | null) {
@@ -200,8 +224,26 @@ function exportPosts(list: TrendingSocialPost[]) {
   if (!list.length) return;
   const first = list[0];
   sendToIntake({
+    origin: "trending_social",
+    replace: true,
+    title: (first.snippet || first.author).slice(0, 140),
     notes: list.map(postToNotes).join("\n\n---\n\n"),
     urls: list.map((p) => p.url),
+    sources: list
+      .filter((p) => Boolean(p.url))
+      .map((p) => ({
+        url: p.url,
+        name: p.author,
+        domain: p.domain,
+        headline: (p.snippet || p.author).slice(0, 140),
+        official: Boolean(p.verified || p.monitored),
+        published_at: p.publishedAt,
+      })),
+    verification_status: first.verified
+      ? "verified_social"
+      : first.monitored
+        ? "monitored_social"
+        : "unverified_social",
     meta: {
       source_name: list.length === 1 ? first.author : `${list.length} social posts`,
       platform:
@@ -213,8 +255,8 @@ function exportPosts(list: TrendingSocialPost[]) {
   });
   toast.success(
     list.length === 1
-      ? "Post loaded into New article"
-      : `${list.length} posts loaded into New article`,
+      ? "Post loaded into Write from sources"
+      : `${list.length} posts loaded into Write from sources`,
   );
 }
 
@@ -250,6 +292,7 @@ export function TrendingSocialPicker({
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
   const [viralOnly, setViralOnly] = useState(true);
+  const [verifiedOnly, setVerifiedOnly] = useState(true);
   const [posts, setPosts] = useState<TrendingSocialPost[]>(
     () => (qc.getQueryData(SOCIAL_CACHE_KEY) as TrendingSocialPost[] | undefined) ?? [],
   );
@@ -267,6 +310,7 @@ export function TrendingSocialPicker({
           topic: topic.trim() || undefined,
           freshness,
           viralOnly,
+          verifiedOnly,
           ...(freshness === "custom" ? { customFrom, customTo } : {}),
           count: 12,
         },
@@ -395,6 +439,10 @@ export function TrendingSocialPicker({
             )}
           </Button>
           <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Switch checked={verifiedOnly} onCheckedChange={setVerifiedOnly} />
+            Verified accounts only
+          </label>
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
             <Switch checked={viralOnly} onCheckedChange={setViralOnly} />
             Viral / breaking bias
           </label>
@@ -412,14 +460,16 @@ export function TrendingSocialPicker({
             <span className="text-xs text-muted-foreground">
               {posts.length} posts · {region} ·{" "}
               {platform === "both" ? "X + Facebook" : platform === "x" ? "X" : "Facebook"}
+              {verifiedOnly ? " · verified only" : ""}
               {topic.trim() ? ` · ${topic.trim()}` : ""}
             </span>
           )}
         </div>
 
         <p className="text-[11px] text-muted-foreground">
-          Results are public posts surfaced by web search. Verify engagement counts and context on
-          the source platform before publishing.
+          {verifiedOnly
+            ? "Showing only posts authored by verified real pages and people from your monitored roster. Author names appear on every post."
+            : "Showing public posts surfaced by web search. Verify account authenticity, engagement counts, and context before publishing."}
         </p>
 
         {posts.length === 0 && !mut.isPending && (
@@ -437,22 +487,37 @@ export function TrendingSocialPicker({
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 space-y-1">
-                    <p className="font-semibold leading-tight text-sm">
-                      <span className="mr-2 text-muted-foreground">{i + 1}.</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-medium text-muted-foreground">{i + 1}.</span>
                       <a
                         href={p.url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="hover:underline break-words"
+                        className="text-sm font-bold leading-tight text-foreground hover:underline break-words"
                       >
                         {p.author}
                       </a>
+                      {p.verified ? (
+                        <Badge
+                          variant="outline"
+                          className="gap-1 border-emerald-500/40 bg-emerald-500/10 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300"
+                        >
+                          <ShieldCheck className="h-3 w-3" /> Verified
+                        </Badge>
+                      ) : !p.monitored ? (
+                        <Badge
+                          variant="outline"
+                          className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-800 dark:text-amber-300"
+                        >
+                          Unverified
+                        </Badge>
+                      ) : null}
                       {p.handle && (
-                        <span className="ml-1.5 font-normal text-muted-foreground">
-                          {p.platform === "x" ? `@${p.handle}` : `· ${p.handle}`}
+                        <span className="text-xs text-muted-foreground">
+                          {p.platform === "x" ? `@${p.handle}` : p.handle}
                         </span>
                       )}
-                    </p>
+                    </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                       <Badge variant="secondary" className="gap-1 text-[10px]">
                         {p.platform === "x" ? (
@@ -465,7 +530,12 @@ export function TrendingSocialPicker({
                           </>
                         )}
                       </Badge>
-                      {p.monitored && (
+                      {p.accountType && ACCOUNT_TYPE_LABELS[p.accountType] && (
+                        <Badge variant="outline" className="text-[10px]">
+                          {ACCOUNT_TYPE_LABELS[p.accountType]}
+                        </Badge>
+                      )}
+                      {p.monitored && !p.verified && (
                         <Badge variant="outline" className="text-[10px]">
                           Monitored account
                         </Badge>

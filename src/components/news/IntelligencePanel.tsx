@@ -33,11 +33,14 @@ import { Badge } from "@/components/ui/badge";
 import {
   getNewsroomIntelligence,
   runIntelligenceNow,
-  promoteSignal,
   dismissSignal,
-  promoteFollowUpItem,
   dismissFollowUpItem,
 } from "@/lib/newsroom/intelligence.functions";
+import {
+  hasRecommendedSources,
+  RECOMMENDED_CREDIBLE_SOURCES,
+  sendToIntake,
+} from "@/lib/newsroom/intake-handoff";
 
 const RANGES = [
   { value: "today", label: "Today" },
@@ -336,11 +339,10 @@ export function IntelligenceSignalsPanel({
   const qc = useQueryClient();
   const loadFn = useServerFn(getNewsroomIntelligence);
   const runFn = useServerFn(runIntelligenceNow);
-  const promoteSignalFn = useServerFn(promoteSignal);
   const dismissSignalFn = useServerFn(dismissSignal);
-  const promoteFollowFn = useServerFn(promoteFollowUpItem);
   const dismissFollowFn = useServerFn(dismissFollowUpItem);
   const [busy, setBusy] = useState(false);
+  const [multiSourceOnly, setMultiSourceOnly] = useState(false);
   // Which row is mid-action. Kept per id so a click gives instant feedback and
   // the row cannot be fired twice while the server call is still running.
   const [pending, setPending] = useState<string | null>(null);
@@ -394,11 +396,25 @@ export function IntelligenceSignalsPanel({
   const signals = Array.isArray(q.data?.signals) ? q.data.signals : [];
   const followups = Array.isArray(q.data?.followups) ? q.data.followups : [];
   const openSignals = signals.filter((s) => s.status === "detected" && !s.lead_id);
-  const sortedSignals = [...openSignals].sort(
-    (a, b) =>
-      finiteOr((b as any).confidence ?? b.newsworthiness, 0) -
-      finiteOr((a as any).confidence ?? a.newsworthiness, 0),
-  );
+  const signalSourceCount = (s: (typeof signals)[number]) =>
+    finiteOr(
+      (s as any).source_count ?? (Array.isArray(s.sources) ? s.sources.length || 1 : 1),
+      1,
+    );
+  const multiSourceSignalCount = openSignals.filter((s) =>
+    hasRecommendedSources(signalSourceCount(s)),
+  ).length;
+  const sortedSignals = [...openSignals]
+    .filter((s) => !multiSourceOnly || hasRecommendedSources(signalSourceCount(s)))
+    .sort((a, b) => {
+      const aOk = hasRecommendedSources(signalSourceCount(a)) ? 1 : 0;
+      const bOk = hasRecommendedSources(signalSourceCount(b)) ? 1 : 0;
+      if (aOk !== bOk) return bOk - aOk;
+      return (
+        finiteOr((b as any).confidence ?? b.newsworthiness, 0) -
+        finiteOr((a as any).confidence ?? a.newsworthiness, 0)
+      );
+    });
   const openFollowups = followups.filter((f) => f.status !== "dismissed");
 
   return (
@@ -406,6 +422,13 @@ export function IntelligenceSignalsPanel({
       {/* Controls */}
       {showSignals && (
         <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button
+            size="sm"
+            variant={multiSourceOnly ? "secondary" : "outline"}
+            onClick={() => setMultiSourceOnly((v) => !v)}
+          >
+            {RECOMMENDED_CREDIBLE_SOURCES}+ credible sources ({multiSourceSignalCount})
+          </Button>
           <Button
             size="sm"
             variant="outline"
@@ -442,8 +465,8 @@ export function IntelligenceSignalsPanel({
           icon={Radar}
           action={
             <span className="text-[11px] text-muted-foreground">
-              Uncommissioned stories from the last hour only. Older signals are deleted
-              automatically. Verification still mandatory.
+              Last hour only. Signals with {RECOMMENDED_CREDIBLE_SOURCES}+ credible sources are
+              recommended and ranked first.
             </span>
           }
         >
@@ -481,8 +504,17 @@ export function IntelligenceSignalsPanel({
                         Confidence {confidence}%
                       </Badge>
                       <Badge variant="secondary">Momentum {momentum}</Badge>
-                      <Badge variant="secondary">
-                        {sourceCount} source{sourceCount === 1 ? "" : "s"}
+                      <Badge
+                        variant="outline"
+                        className={
+                          hasRecommendedSources(sourceCount)
+                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                            : "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                        }
+                      >
+                        {hasRecommendedSources(sourceCount)
+                          ? `${sourceCount} credible sources`
+                          : `${sourceCount} source · 2+ recommended`}
                       </Badge>
                       {s.coverage_gap ? (
                         <Badge className="bg-amber-500/15 text-amber-600">Coverage gap</Badge>
@@ -554,21 +586,71 @@ export function IntelligenceSignalsPanel({
                             type="button"
                             variant={ready ? "default" : "outline"}
                             className={ready ? "ml-auto" : ""}
-                            disabled={pending === s.id}
-                            onClick={() =>
-                              act(
-                                () => promoteSignalFn({ data: { id: s.id } }),
-                                "Commissioned to News Intake",
-                                s.id,
-                              )
-                            }
+                            onClick={() => {
+                              const extraSources = Array.isArray(s.sources)
+                                ? (s.sources as Array<{
+                                    url?: string;
+                                    domain?: string;
+                                    name?: string;
+                                    official?: boolean;
+                                  }>)
+                                : [];
+                              const notes = [
+                                s.summary ? `Summary:\n${s.summary}` : "",
+                                s.rationale ? `Editorial rationale:\n${s.rationale}` : "",
+                                s.topic ? `Topic: ${s.topic}` : "",
+                                s.region ? `Region: ${s.region}` : "",
+                                aggregators.length ? `Also seen via: ${aggregators.join(", ")}` : "",
+                              ]
+                                .filter(Boolean)
+                                .join("\n\n");
+                              sendToIntake({
+                                origin: "developing",
+                                replace: true,
+                                title: s.title || s.headline,
+                                angle: s.rationale || undefined,
+                                notes: notes || s.title || s.headline || "",
+                                urls: [
+                                  s.url,
+                                  ...extraSources.map((src) => src?.url),
+                                ].filter((u): u is string => Boolean(u)),
+                                sources: [
+                                  ...(s.url
+                                    ? [
+                                        {
+                                          url: s.url,
+                                          domain: s.domain ?? undefined,
+                                          name: s.domain ?? undefined,
+                                          headline: s.title || s.headline,
+                                          published_at: stamp
+                                            ? new Date(stamp).toISOString()
+                                            : null,
+                                        },
+                                      ]
+                                    : []),
+                                  ...extraSources
+                                    .filter((src) => Boolean(src?.url))
+                                    .map((src) => ({
+                                      url: String(src.url),
+                                      domain: src.domain,
+                                      name: src.name || src.domain,
+                                      official: src.official,
+                                    })),
+                                ],
+                                category: s.topic ?? undefined,
+                                region: s.region ?? undefined,
+                                breaking: true,
+                                verification_status:
+                                  extraSources.length >= 2 ? "multi_source" : "needs_verification",
+                                meta: {
+                                  source_name: s.domain ?? undefined,
+                                  captured_at: stamp ? new Date(stamp).toISOString() : undefined,
+                                },
+                              });
+                            }}
                           >
-                            {pending === s.id ? (
-                              <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Check className="mr-1 h-3.5 w-3.5" />
-                            )}
-                            {pending === s.id ? "Commissioning…" : "Commission"}
+                            <Check className="mr-1 h-3.5 w-3.5" />
+                            Write from source
                           </Button>
                           <Button
                             size="sm"
@@ -653,14 +735,50 @@ export function IntelligenceSignalsPanel({
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() =>
-                            act(
-                              () => promoteFollowFn({ data: { id: f.id } }),
-                              "Follow-up commissioned",
-                            )
-                          }
+                          onClick={() => {
+                            const originBase =
+                              typeof window !== "undefined"
+                                ? window.location.origin
+                                : "https://mwenendoafrica.business";
+                            const origUrl = f.slug ? `${originBase}/news/${f.slug}` : "";
+                            const notes = [
+                              `Follow-up type: ${String(f.followup_type ?? "follow-up").replace(/_/g, " ")}`,
+                              f.rationale ? `Why follow up:\n${f.rationale}` : "",
+                              Array.isArray(f.questions) && f.questions.length
+                                ? `Reporting questions to answer:\n${f.questions
+                                    .map((qq: string) => `- ${qq}`)
+                                    .join("\n")}`
+                                : "",
+                              `Reader traction: ${f.views?.toLocaleString?.() ?? f.views ?? 0} views · ${f.velocity ?? 0}/h`,
+                            ]
+                              .filter(Boolean)
+                              .join("\n\n");
+                            sendToIntake({
+                              origin: "follow_up",
+                              replace: true,
+                              title: f.title,
+                              angle: f.angle || undefined,
+                              notes,
+                              urls: origUrl ? [origUrl] : [],
+                              sources: origUrl
+                                ? [
+                                    {
+                                      url: origUrl,
+                                      name: "Mwenendo (original story)",
+                                      headline: f.title,
+                                      official: true,
+                                    },
+                                  ]
+                                : [],
+                              category: f.topic ?? undefined,
+                              verification_status: "follow_up_needs_fresh_sources",
+                              meta: {
+                                source_name: "Mwenendo follow-up brief",
+                              },
+                            });
+                          }}
                         >
-                          <Check className="mr-1 h-3.5 w-3.5" /> Commission
+                          <Check className="mr-1 h-3.5 w-3.5" /> Write from source
                         </Button>
                         <Button
                           size="sm"

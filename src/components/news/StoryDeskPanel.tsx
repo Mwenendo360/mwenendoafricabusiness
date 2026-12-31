@@ -15,6 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TrendingHeadlinesPicker } from "@/components/news/TrendingHeadlinesPicker";
 import { TrendingSocialPicker } from "@/components/news/TrendingSocialPicker";
 import { SocialAccountsPanel } from "@/components/news/SocialAccountsPanel";
+import { sendToIntake } from "@/lib/newsroom/intake-handoff";
 
 /**
  * Desk sub-panels, split by job so the Desk tab stays focused:
@@ -56,10 +57,8 @@ function useStoryActions() {
   return { createM, archiveM, deleteM };
 }
 
-/** Trending headlines and social pulse — idea feeds that can each start a story. */
+/** Trending headlines and social pulse — idea feeds that send stories straight into Write from sources. */
 export function TrendingIdeasPanel() {
-  const { createM } = useStoryActions();
-
   return (
     <Tabs defaultValue="headlines" className="w-full">
       <TabsList>
@@ -69,22 +68,107 @@ export function TrendingIdeasPanel() {
       <TabsContent value="headlines" className="mt-3">
         <TrendingHeadlinesPicker
           compact
-          onUse={(h) =>
-            createM.mutate({ format_slug: "breaking-news", title: h.headline.slice(0, 180) })
-          }
-          useLabel="Start story"
+          onUse={(h) => {
+            const related = h.related_sources ?? [];
+            const notes = [
+              h.snippet ? `Lead summary:\n${h.snippet}` : "",
+              related.length
+                ? `Related coverage (${related.length}):\n${related
+                    .map(
+                      (r) =>
+                        `- ${r.source || r.domain}: ${r.title}${r.snippet ? ` — ${r.snippet}` : ""}`,
+                    )
+                    .join("\n")}`
+                : "",
+              h.topic ? `Topic: ${h.topic}` : "",
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+            sendToIntake({
+              origin: "trending_headline",
+              replace: true,
+              title: h.headline,
+              notes: notes || h.headline,
+              urls: [h.url, ...related.map((r) => r.url)].filter(Boolean),
+              sources: [
+                {
+                  url: h.url,
+                  name: h.source,
+                  domain: h.domain,
+                  headline: h.headline,
+                  published_at: h.publishedAt,
+                },
+                ...related.map((r) => ({
+                  url: r.url,
+                  name: r.source,
+                  domain: r.domain,
+                  headline: r.title,
+                  published_at: r.publishedAt ?? null,
+                })),
+              ],
+              format: h.lane === "breaking" ? "breaking-news" : "news-story",
+              category: h.category || undefined,
+              region: h.region as "KE" | "AF" | "WORLD" | undefined,
+              breaking: h.lane === "breaking",
+              verification_status:
+                related.length >= 1 ? "multi_source" : "single_source",
+              meta: {
+                source_name: h.source || h.domain,
+                captured_at: h.publishedAt ?? undefined,
+              },
+            });
+          }}
+          useLabel="Write from source"
         />
       </TabsContent>
       <TabsContent value="social" className="mt-3 space-y-4">
         <TrendingSocialPicker
           compact
-          onUse={(p) =>
-            createM.mutate({
-              format_slug: "breaking-news",
-              title: (p.snippet || p.author).slice(0, 180),
-            })
-          }
-          useLabel="Start story"
+          onUse={(p) => {
+            const platformLabel = p.platform === "x" ? "X (Twitter)" : "Facebook";
+            const snippet =
+              p.snippet ||
+              "(No post text captured. Open the link and transcribe the post before writing.)";
+            const notes = [
+              `Social post from ${p.author}${p.handle ? ` (${p.handle})` : ""} on ${platformLabel}`,
+              p.publishedAt ? `Posted: ${p.publishedAt}` : "",
+              snippet,
+              "Verification note: treat social claims as unverified until corroborated by a primary source or official statement.",
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+            sendToIntake({
+              origin: "trending_social",
+              replace: true,
+              title: (p.snippet || `${p.author} on ${platformLabel}`).slice(0, 140),
+              notes,
+              urls: p.url ? [p.url] : [],
+              sources: p.url
+                ? [
+                    {
+                      url: p.url,
+                      name: p.author,
+                      domain: p.domain,
+                      headline: (p.snippet || p.author).slice(0, 140),
+                      official: Boolean(p.verified || p.monitored),
+                      published_at: p.publishedAt,
+                    },
+                  ]
+                : [],
+              format: "news-story",
+              verification_status: p.verified
+                ? "verified_social"
+                : p.monitored
+                  ? "monitored_social"
+                  : "unverified_social",
+              meta: {
+                source_name: p.author,
+                platform: `${platformLabel}${p.handle ? ` · ${p.handle}` : ""}`,
+                captured_at: p.publishedAt ?? undefined,
+              },
+            });
+          }}
+          useLabel="Write from source"
         />
         <SocialAccountsPanel />
       </TabsContent>

@@ -14,8 +14,11 @@ export const GEMINI_MODELS = {
 } as const;
 
 let _ai: GoogleGenAI | null = null;
+let _aiKey: string | null = null;
 let _audioAi: GoogleGenAI | null = null;
+let _audioAiKey: string | null = null;
 let _mediaBetaAi: GoogleGenAI | null = null;
+let _mediaBetaAiKey: string | null = null;
 
 function requireGeminiApiKey(): string {
   const key = process.env["GEMINI_API_KEY"]?.trim();
@@ -33,7 +36,7 @@ export function hasGeminiApiKey(): boolean {
 
 export function getGeminiClient(): GoogleGenAI {
   const apiKey = requireGeminiApiKey();
-  if (!_ai) {
+  if (!_ai || _aiKey !== apiKey) {
     _ai = new GoogleGenAI({
       apiKey,
       httpOptions: {
@@ -41,30 +44,33 @@ export function getGeminiClient(): GoogleGenAI {
         retryOptions: { attempts: 1 },
       },
     });
+    _aiKey = apiKey;
   }
   return _ai;
 }
 
 export function getGeminiAudioClient(): GoogleGenAI {
   const apiKey = requireGeminiApiKey();
-  if (!_audioAi) {
+  if (!_audioAi || _audioAiKey !== apiKey) {
     _audioAi = new GoogleGenAI({
       apiKey,
       apiVersion: "v1beta",
       httpOptions: { headers: USER_AGENT_HEADER },
     });
+    _audioAiKey = apiKey;
   }
   return _audioAi;
 }
 
 export function getGeminiMediaBetaClient(): GoogleGenAI {
   const apiKey = requireGeminiApiKey();
-  if (!_mediaBetaAi) {
+  if (!_mediaBetaAi || _mediaBetaAiKey !== apiKey) {
     _mediaBetaAi = new GoogleGenAI({
       apiKey,
       apiVersion: "v1beta",
       httpOptions: { timeout: 300_000, headers: USER_AGENT_HEADER },
     });
+    _mediaBetaAiKey = apiKey;
   }
   return _mediaBetaAi;
 }
@@ -222,6 +228,31 @@ export function clearModelRateLimitsForTest(): void {
   rateLimitedModels.clear();
 }
 
+let googleSearchCooldownUntil = 0;
+
+export function isGoogleSearchCooldownActive(): boolean {
+  if (googleSearchCooldownUntil <= Date.now()) {
+    googleSearchCooldownUntil = 0;
+    return false;
+  }
+  return true;
+}
+
+export function noteGoogleSearchFailure(status: number): void {
+  if (status === 402 || status === 403 || status === 401) {
+    // Credit depletion or invalid key won't resolve on quick retries; pause for 15 minutes.
+    googleSearchCooldownUntil = Date.now() + 15 * 60_000;
+  } else if (status === 429) {
+    googleSearchCooldownUntil = Date.now() + 3 * 60_000;
+  } else if (status >= 500) {
+    googleSearchCooldownUntil = Date.now() + 60_000;
+  }
+}
+
+export function clearGoogleSearchCooldownForTest(): void {
+  googleSearchCooldownUntil = 0;
+}
+
 export function classifyGeminiError(err: unknown): GeminiApiError {
   if (err instanceof GeminiApiError) return err;
   const record =
@@ -253,7 +284,7 @@ export function classifyGeminiError(err: unknown): GeminiApiError {
   if (status === 402 || /prepayment credits/i.test(msg)) {
     return new GeminiApiError(
       402,
-      "Your Gemini API key's prepayment credits are depleted. Top up credits in Google AI Studio or switch to a free-tier API key in Settings > Secrets.",
+      "Your Gemini API key's prepayment credits are depleted. Because billing is linked to this key, Google rejects even free-tier models — switch to an unbilled free-tier key in Settings > Secrets or top up credits in Google AI Studio.",
     );
   }
   if (status === 403 || /PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
@@ -371,6 +402,151 @@ export async function geminiText(opts: {
         throw classifyGeminiError(fallbackErr);
       }
     }
+    throw classified;
+  }
+}
+
+export type GoogleSearchCitation = {
+  url: string;
+  title: string;
+  snippet: string;
+};
+
+export type GoogleSearchResult = {
+  summary: string;
+  citations: GoogleSearchCitation[];
+  model: string;
+};
+
+export function extractGoogleSearchCitations(
+  interaction: {
+    steps?: Array<{
+      type?: string;
+      content?: Array<{
+        type?: string;
+        text?: string;
+        annotations?: Array<{
+          type?: string;
+          url?: string;
+          title?: string;
+          start_index?: number;
+          end_index?: number;
+        }>;
+      }>;
+    }>;
+  },
+  maxSources = 12,
+): GoogleSearchCitation[] {
+  const byUrl = new Map<string, GoogleSearchCitation>();
+  for (const step of interaction.steps ?? []) {
+    if (step.type !== "model_output") continue;
+    for (const block of step.content ?? []) {
+      if (block.type !== "text") continue;
+      const text = typeof block.text === "string" ? block.text : "";
+      for (const ann of block.annotations ?? []) {
+        if (ann.type !== "url_citation" || !ann.url) continue;
+        const rawUrl = ann.url.trim();
+        if (!/^https?:\/\//i.test(rawUrl)) continue;
+        try {
+          new URL(rawUrl);
+        } catch {
+          continue;
+        }
+        if (byUrl.has(rawUrl)) continue;
+        let snippet = "";
+        if (text) {
+          const start =
+            typeof ann.start_index === "number" && ann.start_index >= 0
+              ? Math.max(0, ann.start_index - 120)
+              : 0;
+          const end =
+            typeof ann.end_index === "number" && ann.end_index > start
+              ? Math.min(text.length, ann.end_index + 160)
+              : Math.min(text.length, start + 280);
+          snippet = text
+            .slice(start, end)
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 320);
+        }
+        byUrl.set(rawUrl, {
+          url: rawUrl,
+          title: (ann.title ?? "").trim(),
+          snippet,
+        });
+        if (byUrl.size >= maxSources) return Array.from(byUrl.values());
+      }
+    }
+  }
+  return Array.from(byUrl.values());
+}
+
+/**
+ * Live Google Search grounding via the Gemini Interactions API.
+ * Uses `{ type: "google_search" }` and extracts clickable `url_citation`
+ * entries from `model_output` steps. Applies a cooldown breaker on 401/402/403/429
+ * so callers fall back immediately to RSS/Jina/Bing without stalling.
+ */
+export async function geminiGoogleSearch(opts: {
+  query: string;
+  system?: string;
+  model?: string;
+  maxSources?: number;
+  timeoutMs?: number;
+}): Promise<GoogleSearchResult> {
+  if (isGoogleSearchCooldownActive()) {
+    throw new GeminiApiError(
+      429,
+      "Google Search grounding is temporarily paused after an earlier quota or billing error.",
+    );
+  }
+  const requestedModel = opts.model ?? GEMINI_MODELS.text;
+  let model = resolveFallbackModel(requestedModel);
+  const runOnce = async (targetModel: string): Promise<GoogleSearchResult> => {
+    const ai = getGeminiClient();
+    const reqOpts = {
+      ...(opts.timeoutMs ? { timeout: opts.timeoutMs } : { timeout: 12_000 }),
+      ...(targetModel !== GEMINI_MODELS.lite ? { maxRetries: 0 } : {}),
+    };
+    const interaction = await ai.interactions.create(
+      {
+        model: targetModel,
+        input: opts.query,
+        ...(opts.system ? { system_instruction: opts.system } : {}),
+        tools: [{ type: "google_search" }],
+        store: false,
+      },
+      reqOpts,
+    );
+    const summary = extractInteractionText(interaction as never);
+    const citations = extractGoogleSearchCitations(interaction as never, opts.maxSources ?? 12);
+    return { summary, citations, model: targetModel };
+  };
+  try {
+    return await runOnce(model);
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const classified = classifyGeminiError(err);
+    if (
+      classified.status === 401 ||
+      classified.status === 402 ||
+      classified.status === 403
+    ) {
+      noteGoogleSearchFailure(classified.status);
+      throw classified;
+    }
+    if (isCapacityOrQuotaError(classified.status, rawMsg) && model !== GEMINI_MODELS.lite) {
+      noteModelRateLimited(model, rawMsg);
+      model = resolveFallbackModel(model);
+      try {
+        return await runOnce(model);
+      } catch (fallbackErr) {
+        const fbClassified = classifyGeminiError(fallbackErr);
+        noteGoogleSearchFailure(fbClassified.status);
+        throw fbClassified;
+      }
+    }
+    noteGoogleSearchFailure(classified.status);
     throw classified;
   }
 }

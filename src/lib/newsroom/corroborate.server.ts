@@ -8,7 +8,14 @@
 // Disabled sources never enter this process: everything passes through the
 // source-access policy first.
 
-import { googleNews, webSearch, scrapePage, domainOf, type FeedItem } from "./ai.server";
+import {
+  googleNews,
+  googleWebSearch,
+  webSearch,
+  scrapePage,
+  domainOf,
+  type FeedItem,
+} from "./ai.server";
 import { isGoogleNewsLink, resolveGoogleNewsUrls } from "./gnews-resolve.server";
 import { tokenise } from "./dedupe";
 import { sameStory, storySignature, type MatchVerdict } from "./corroboration";
@@ -129,7 +136,7 @@ export async function corroborateStory(input: CorroborateInput): Promise<{
   // 1. Sweep the enabled ecosystem for other reporting on the same story,
   //    including deliberate passes for the original/official statement,
   //    press release, report or institutional document.
-  const [gnMain, gnQuoted, gnOfficial, web, webPrimary] = await Promise.all([
+  const [gnMain, gnQuoted, gnOfficial, web, webPrimary, gWeb] = await Promise.all([
     googleNews({ query: phrase, region, withinHours: 96 }).catch(() => []),
     googleNews({ query: `"${title.slice(0, 90)}"`, region, withinHours: 240 }).catch(() => []),
     googleNews({
@@ -140,6 +147,9 @@ export async function corroborateStory(input: CorroborateInput): Promise<{
     webSearch(`${phrase} official statement`, 10).catch(() => []),
     webSearch(`${phrase} ("press release" OR announcement OR report OR filing OR speech)`, 8).catch(
       () => [],
+    ),
+    googleWebSearch(`${phrase} official statement OR "press release" OR announcement`, 8).catch(
+      () => ({ results: [], summary: "" }),
     ),
   ]);
 
@@ -165,8 +175,7 @@ export async function corroborateStory(input: CorroborateInput): Promise<{
       excerpt: i.snippet ?? "",
       published_at: i.publishedAt ?? null,
     })),
-
-    ...[...web, ...webPrimary].map((w) => ({
+    ...[...gWeb.results, ...web, ...webPrimary].map((w) => ({
       url: w.url,
       title: w.title,
       publisher: w.domain,
