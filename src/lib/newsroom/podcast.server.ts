@@ -171,7 +171,8 @@ export async function writePodcastTitles(source: PodcastSource): Promise<Podcast
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const out = await aiJsonOptional<{ titles: string[] }>({
       name: "podcast_title",
-      tier: "standard",
+      tier: "lite",
+      routine: true,
       temperature: 0.9,
       maxTokens: 400,
       essential: true,

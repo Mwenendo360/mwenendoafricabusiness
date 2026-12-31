@@ -596,7 +596,7 @@ export async function suggestStoryAngles(input: {
       name: "emit_angle_suggestions",
       model: GEMINI_MODELS.lite,
       routine: true,
-      tier: "standard",
+      tier: "lite",
       essential: true,
       freeTier: true,
       system: `You are the Mwenendo commissioning editor. From the supplied material, propose 3 DISTINCT story angles and sharp, publishable headlines.

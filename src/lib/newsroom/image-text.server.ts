@@ -385,7 +385,8 @@ export async function suggestImageTextOptions(args: {
     .filter(Boolean)
     .join("; ");
   const out = await aiJsonOptional<{ options: string[] }>({
-    tier: "standard",
+    tier: "lite",
+    routine: true,
     name: "image_text_options",
     // Editor pressed the button: this must run even when the budget governor
     // is degrading routine background calls.
@@ -445,7 +446,8 @@ ${(args.bodyMd ?? "").slice(0, 1800)}`,
       .map((o) => `"${o.text}" fails: ${(o.problems ?? []).join("; ")}`)
       .join("\n");
     const again = await aiJsonOptional<{ options: string[] }>({
-      tier: "standard",
+      tier: "lite",
+      routine: true,
       name: "image_text_options_retry",
       essential: true,
       temperature: 0.7,

@@ -237,7 +237,7 @@ type Judged = {
 async function judgeCandidates(candidates: TopStory[], avoid: string[]): Promise<Judged[]> {
   const res = await aiJsonOptional<{ items: Judged[] }>({
     name: "emit_evergreen_opportunities",
-    complex: true,
+    tier: "lite",
     essential: true,
     cacheable: true,
     dedupeKey: `evergreen-opp:${fingerprint(candidates.map((c) => c.headline).join("|"))}`,
@@ -919,7 +919,7 @@ export async function evergreenQualityReview(input: {
     reader_first_failures: string[];
   }>({
     name: "emit_evergreen_quality",
-    complex: true,
+    tier: "lite",
     essential: true,
     dedupeKey: `eg-quality:${fingerprint(input.headline)}:${input.body.length}`,
     cacheTtlMinutes: 120,

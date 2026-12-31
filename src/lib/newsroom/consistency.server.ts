@@ -138,7 +138,7 @@ export async function finalConsistencyCheck(input: {
     what_next: boolean;
   }>({
     name: "emit_consistency_check",
-    complex: true,
+    tier: "lite",
     essential: true,
     dedupeKey: `consistency:${input.headline.slice(0, 120)}:${input.body.length}:${input.evidence.length}`,
     cacheTtlMinutes: 180,

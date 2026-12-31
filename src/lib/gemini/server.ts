@@ -1,4 +1,5 @@
 import { GoogleGenAI } from "@google/genai";
+import { enforceFreeFirstModel } from "./cost-guard";
 
 const USER_AGENT_HEADER = { "User-Agent": "aistudio-build" } as const;
 
@@ -342,12 +343,20 @@ export async function geminiText(opts: {
   user: string;
   image?: InlineImageInput;
   model?: string;
+  taskName?: string;
+  routine?: boolean;
+  allowPaid?: boolean;
   maxTokens?: number;
   thinkingLevel?: GeminiThinkingLevel;
   timeoutMs?: number;
 }): Promise<string> {
-  const requestedModel = opts.model ?? GEMINI_MODELS.text;
-  let model = resolveFallbackModel(requestedModel);
+  const guarded = enforceFreeFirstModel({
+    requestedModel: opts.model ?? GEMINI_MODELS.lite,
+    taskName: opts.taskName,
+    routine: opts.routine,
+    allowPaidOverride: opts.allowPaid,
+  });
+  let model = resolveFallbackModel(guarded.model);
   const attemptText = async (targetModel: string): Promise<string> => {
     const ai = getGeminiClient();
     const generationConfig = buildGenerationConfig(targetModel, opts.maxTokens, opts.thinkingLevel);
@@ -500,8 +509,12 @@ export async function geminiGoogleSearch(opts: {
       "Google Search grounding is temporarily paused after an earlier quota or billing error.",
     );
   }
-  const requestedModel = opts.model ?? GEMINI_MODELS.text;
-  let model = resolveFallbackModel(requestedModel);
+  const guarded = enforceFreeFirstModel({
+    requestedModel: opts.model ?? GEMINI_MODELS.lite,
+    taskName: "google_search",
+    routine: true,
+  });
+  let model = resolveFallbackModel(guarded.model);
   const runOnce = async (targetModel: string): Promise<GoogleSearchResult> => {
     const ai = getGeminiClient();
     const reqOpts = {
@@ -591,12 +604,20 @@ export async function geminiJsonWithUsage<T>(opts: {
   image?: InlineImageInput;
   schema?: Record<string, unknown>;
   model?: string;
+  taskName?: string;
+  routine?: boolean;
+  allowPaid?: boolean;
   maxTokens?: number;
   thinkingLevel?: GeminiThinkingLevel;
   timeoutMs?: number;
 }): Promise<{ data: T; promptTokens: number; completionTokens: number; model: string }> {
-  const requestedModel = opts.model ?? GEMINI_MODELS.text;
-  let model = resolveFallbackModel(requestedModel);
+  const guarded = enforceFreeFirstModel({
+    requestedModel: opts.model ?? GEMINI_MODELS.lite,
+    taskName: opts.taskName,
+    routine: opts.routine,
+    allowPaidOverride: opts.allowPaid,
+  });
+  let model = resolveFallbackModel(guarded.model);
   const runOnce = async (targetModel: string) => {
     const ai = getGeminiClient();
     const generationConfig = buildGenerationConfig(targetModel, opts.maxTokens, opts.thinkingLevel);
@@ -681,6 +702,9 @@ export async function geminiJson<T>(opts: {
   image?: InlineImageInput;
   schema?: Record<string, unknown>;
   model?: string;
+  taskName?: string;
+  routine?: boolean;
+  allowPaid?: boolean;
   maxTokens?: number;
   thinkingLevel?: GeminiThinkingLevel;
   timeoutMs?: number;
@@ -694,12 +718,20 @@ export async function geminiMultimodalJson<T>(opts: {
   parts: MultimodalInputPart[];
   schema?: Record<string, unknown>;
   model?: string;
+  taskName?: string;
+  routine?: boolean;
+  allowPaid?: boolean;
   maxTokens?: number;
   thinkingLevel?: GeminiThinkingLevel;
   timeoutMs?: number;
 }): Promise<T> {
-  const requestedModel = opts.model ?? GEMINI_MODELS.pro;
-  let model = resolveFallbackModel(requestedModel);
+  const guarded = enforceFreeFirstModel({
+    requestedModel: opts.model ?? GEMINI_MODELS.lite,
+    taskName: opts.taskName,
+    routine: opts.routine,
+    allowPaidOverride: opts.allowPaid,
+  });
+  let model = resolveFallbackModel(guarded.model);
   const runOnce = async (targetModel: string): Promise<T> => {
     const ai = getGeminiClient();
     const generationConfig = buildGenerationConfig(targetModel, opts.maxTokens, opts.thinkingLevel);

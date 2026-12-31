@@ -37,8 +37,8 @@ async function scrubEditorialCopy(value: string | null | undefined): Promise<str
 
 // ─── Gemini AI helpers ────────────────────────────────────────────────────
 function resolveStoryModel(model?: string): string {
-  if (!model) return GEMINI_MODELS.text;
-  if (model.includes("pro") || model === GEMINI_MODELS.pro) return GEMINI_MODELS.pro;
+  const clean = String(model ?? "").trim().toLowerCase();
+  if (!clean || clean.includes("lite")) return GEMINI_MODELS.lite;
   return GEMINI_MODELS.text;
 }
 

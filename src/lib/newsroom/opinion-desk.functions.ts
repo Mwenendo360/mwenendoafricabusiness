@@ -19,7 +19,9 @@ export function isOpinionFormat(slug: string | null | undefined): boolean {
 
 async function callAIJson<T>(system: string, user: string): Promise<T> {
   return geminiJson<T>({
-    model: GEMINI_MODELS.text,
+    model: GEMINI_MODELS.lite,
+    taskName: "opinion_topics",
+    routine: true,
     system: `${system}\n\nReturn ONLY valid JSON. No prose. No fences.`,
     user,
   });

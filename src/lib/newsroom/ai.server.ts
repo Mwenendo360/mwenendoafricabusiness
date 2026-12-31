@@ -15,6 +15,7 @@ import {
   noteModelRateLimited,
   resolveFallbackModel,
 } from "@/lib/gemini/server";
+import { enforceFreeFirstModel, isFreeCapableTask } from "@/lib/gemini/cost-guard";
 import { AiNotRequested, aiIntentContext } from "./ai-intent.server";
 import { DEFAULT_AI_COST, estimateUsd, tierForComplexity, type AiCostConfig } from "./ai-cost";
 import { filterAllowed, sourceAllowed } from "./source-policy.server";
@@ -62,14 +63,19 @@ const CHEAPER: Record<AiTier, AiTier> = { standard: "lite", lite: "micro", micro
  * drops one rung so paid-grade capacity is reserved for real reasoning.
  */
 export function selectTier(opts: {
+  name?: string;
   tier?: AiTier;
   complexity?: number;
   routine?: boolean;
   /** Genuinely hard work (nuanced analysis, contested facts) — never downgraded. */
   complex?: boolean;
 }): AiTier {
+  const blockPaid = costCfg.block_paid_for_free_tasks !== false;
+  if (blockPaid && isFreeCapableTask(opts.name, opts)) {
+    return opts.routine ? "micro" : "lite";
+  }
   const auto = costCfg.enabled !== false && costCfg.auto_model_selection !== false;
-  let tier: AiTier = opts.tier ?? "standard";
+  let tier: AiTier = opts.tier ?? "lite";
   if (auto && typeof opts.complexity === "number") tier = tierForComplexity(opts.complexity);
   if (opts.complex) return tier === "micro" ? "lite" : tier;
   if (auto && opts.routine) return "micro";
@@ -531,12 +537,23 @@ export async function aiJson<T>(opts: {
         ? "medium"
         : "low");
   const rawModel = opts.model ?? AI_MODELS[tier];
-  const baseModel = rawModel.startsWith("google/")
+  const normalizedModel = rawModel.startsWith("google/")
     ? tier === "micro" || tier === "lite"
       ? GEMINI_MODELS.lite
       : GEMINI_MODELS.text
     : rawModel;
-  const model = resolveFallbackModel(baseModel);
+  const guarded = enforceFreeFirstModel({
+    requestedModel: normalizedModel,
+    taskName: opts.name,
+    routine: opts.routine,
+    complex: opts.complex,
+    tier,
+    blockPaidForFreeTasks: costCfg.block_paid_for_free_tasks !== false,
+  });
+  if (guarded.downgraded) {
+    console.info(`[ai-cost-guard] ${guarded.reason}`);
+  }
+  const model = resolveFallbackModel(guarded.model);
   const limit = MAX_INPUT_CHARS[tier];
   const user = opts.user.length > limit ? `${opts.user.slice(0, limit)}\n…[truncated]` : opts.user;
   const maxTokens = opts.maxTokens ?? DEFAULT_MAX_TOKENS[tier];
@@ -799,6 +816,7 @@ export async function googleWebSearch(
   try {
     const grounded = await geminiGoogleSearch({
       query: q,
+      model: GEMINI_MODELS.lite,
       system:
         opts?.system ??
         "Search the live web for credible, recent news articles, official statements, and primary sources matching the query. Cite original publisher pages directly and avoid social-media aggregators.",

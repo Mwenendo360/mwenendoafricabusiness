@@ -25,6 +25,8 @@ export type AiCostConfig = {
   auto_model_selection: boolean;
   /** Route routine work to the cheapest capable model before anything paid-tier. */
   prefer_cheapest_models: boolean;
+  /** Hard guardrail: block paid AI models for any task capable of running on free/lite AI. */
+  block_paid_for_free_tasks: boolean;
 };
 
 export const DEFAULT_AI_COST: AiCostConfig = {
@@ -35,9 +37,10 @@ export const DEFAULT_AI_COST: AiCostConfig = {
   daily_usd_budget: 3,
   daily_call_budget: 400,
   over_budget_mode: "degrade",
-  writer_tier: "standard",
+  writer_tier: "lite",
   auto_model_selection: true,
   prefer_cheapest_models: true,
+  block_paid_for_free_tasks: true,
 };
 
 /** Rough USD per 1M tokens, used only for budgeting/reporting estimates. */

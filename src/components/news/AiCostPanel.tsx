@@ -129,6 +129,17 @@ export function AiCostPanel({
         />
       </Row>
       <Row
+        label="Keep free-capable tasks on free AI"
+        hint="Blocks paid models for triage, angles, links, titles, search grounding, and checks."
+      >
+        <input
+          type="checkbox"
+          checked={ai.block_paid_for_free_tasks}
+          onChange={(e) => onPatch({ block_paid_for_free_tasks: e.target.checked })}
+          className="h-4 w-4 accent-[hsl(var(--primary))]"
+        />
+      </Row>
+      <Row
         label="Reuse recent judgements"
         hint="Identical prompts are served from the shared cache."
       >

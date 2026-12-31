@@ -4,7 +4,9 @@ import { GEMINI_MODELS, geminiJson } from "@/lib/gemini/server";
 /** Ask Gemini for a JSON object. Throws a readable error on failure. */
 export async function askJson<T>(system: string, user: string): Promise<T> {
   return geminiJson<T>({
-    model: GEMINI_MODELS.text,
+    model: GEMINI_MODELS.lite,
+    taskName: "mcp_ask_json",
+    routine: true,
     system: `${system}\n\nReturn ONLY valid JSON. No prose. No code fences.`,
     user,
   });
