@@ -90,7 +90,8 @@ Your objective is not to maximise the number of posts. It is to maximise the rea
   universalRules: [
     "News value first, then audience value, then platform fit, then frequency. Never post to fill a quota.",
     "Kenya and Africa business, economy, markets, entrepreneurs and wealth come first. A global story only travels when it clearly matters to Kenyan or African readers, businesses, consumers or investors.",
-    'Attribute inside the copy where the information is used: "According to…", "Data from…", "A report by…", "Company filings indicate…". Never imply third-party reporting is original Mwenendo reporting.',
+    'Attribute naturally inside the sentence where the fact sits: "[Source] reported…", "Company filings show…", "Figures from [Source] indicate…". Avoid stiff wrappers ("According to…", "A report by…") and never imply third-party reporting is original Mwenendo reporting.',
+    "Write for an ordinary reader in everyday English with zero unexplained finance or policy jargon.",
     "Never open a social headline with Why, How, What, When, Where, Who or Which. Write it declaratively.",
     "No clickbait, no engagement bait, no exaggerated claims, no long dashes.",
     "Where a financial value is material, give USD and Kenya Shillings, for example $10 million (KSh 1.3 billion), using a real, dated rate. Never fabricate a conversion.",

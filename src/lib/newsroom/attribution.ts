@@ -309,7 +309,14 @@ const KNOWN_NAMES: Record<string, string> = {
   "kenyans.co.ke": "Kenyans.co.ke",
   "theeastafrican.co.ke": "The EastAfrican",
   "businessinsider.africa": "Business Insider Africa",
+  "africa.businessinsider.com": "Business Insider Africa",
   "techcabal.com": "TechCabal",
+  "techpoint.africa": "Techpoint Africa",
+  "disruptafrica.com": "Disrupt Africa",
+  "businessday.ng": "BusinessDay",
+  "dailymaverick.co.za": "Daily Maverick",
+  "news24.com": "News24",
+  "theconversation.com": "The Conversation",
   "centralbank.go.ke": "the Central Bank of Kenya",
   "cbk.go.ke": "the Central Bank of Kenya",
   "knbs.or.ke": "the Kenya National Bureau of Statistics",
@@ -317,6 +324,8 @@ const KNOWN_NAMES: Record<string, string> = {
   "kra.go.ke": "the Kenya Revenue Authority",
   "cma.or.ke": "the Capital Markets Authority",
   "nse.co.ke": "the Nairobi Securities Exchange",
+  "epra.go.ke": "EPRA",
+  "safaricom.co.ke": "Safaricom",
   "imf.org": "the IMF",
   "worldbank.org": "the World Bank",
   "afdb.org": "the African Development Bank",
@@ -446,10 +455,150 @@ export function bodyCredits(body: string, credit: SourceCredit): boolean {
   return first.length >= 5 && new RegExp(`\\b${escapeRe(first)}\\b`, "i").test(hay);
 }
 
+const SAFE_LOWERCASE_STARTERS = new Set([
+  "the",
+  "a",
+  "an",
+  "this",
+  "that",
+  "these",
+  "those",
+  "its",
+  "their",
+  "more",
+  "fewer",
+  "most",
+  "some",
+  "several",
+  "many",
+  "new",
+  "higher",
+  "lower",
+  "rising",
+  "falling",
+  "commercial",
+  "local",
+  "regional",
+  "foreign",
+  "official",
+  "bankers",
+  "lenders",
+  "banks",
+  "traders",
+  "analysts",
+  "investors",
+  "borrowers",
+  "consumers",
+  "households",
+  "businesses",
+  "companies",
+  "firms",
+  "shoppers",
+  "drivers",
+  "farmers",
+  "workers",
+  "officials",
+  "policymakers",
+  "regulators",
+  "taxpayers",
+  "prices",
+  "costs",
+  "rates",
+  "sales",
+  "borrowing",
+  "spending",
+  "inflation",
+  "demand",
+  "supply",
+  "exports",
+  "imports",
+  "revenues",
+  "profits",
+  "losses",
+]);
+
+function alreadyAttributedSentence(sentence: string): boolean {
+  return (
+    /\]\(https?:\/\//i.test(sentence) ||
+    /\b(?:according to|reported(?: by| that)?|noted|said|told|citing|cited|announced|confirmed|revealed|warned|estimated|projected|data from|figures from|(?:figures?|records?|filings?|papers?|data|reports?)\s+(?:from|show|shows|showed|indicate|indicated)|in a statement)\b/i.test(
+      sentence,
+    )
+  );
+}
+
+function canLowercaseLeadWord(sentence: string): boolean {
+  const first = /^([A-Za-z]+)\b/.exec(sentence.trim())?.[1];
+  if (!first) return false;
+  return SAFE_LOWERCASE_STARTERS.has(first.toLowerCase());
+}
+
+function splitSentencesSafe(paragraph: string): string[] {
+  const out: string[] = [];
+  let cursor = 0;
+  const boundary = /[.!?]["')\]]?\s+(?=[\p{Lu}"'([])/gu;
+  let m: RegExpExecArray | null;
+  while ((m = boundary.exec(paragraph))) {
+    const end = m.index + m[0].length;
+    out.push(paragraph.slice(cursor, end));
+    cursor = end;
+  }
+  if (cursor < paragraph.length) out.push(paragraph.slice(cursor));
+  return out.filter(Boolean);
+}
+
+function formatJournalisticAttribution(
+  sentence: string,
+  credit: SourceCredit,
+  name: string,
+  variant: number,
+): string {
+  const trailingSpace = /\s+$/.exec(sentence)?.[0] ?? "";
+  const core = sentence.trimEnd();
+  const trimmed = core.replace(/[.!?]+\s*$/, "");
+  const punctuation = core.slice(trimmed.length).trim() || ".";
+  const isPrimary = credit.tier === "primary";
+  const hasFigure = /\d/.test(trimmed);
+
+  // When the sentence opens with an ordinary noun or determiner, lead cleanly
+  // with the action verb so the source sits naturally inside the clause.
+  if (canLowercaseLeadWord(trimmed) && !/^["'“‘]/.test(trimmed)) {
+    const lowered = trimmed.charAt(0).toLowerCase() + trimmed.slice(1);
+    const leadFrames = isPrimary
+      ? [
+          hasFigure
+            ? `Figures from ${name} show ${lowered}${punctuation}`
+            : `Records published by ${name} show ${lowered}${punctuation}`,
+          `In an update, ${name} noted that ${lowered}${punctuation}`,
+          `${name} reported that ${lowered}${punctuation}`,
+        ]
+      : [
+          `${name} reported that ${lowered}${punctuation}`,
+          `Reporting by ${name} notes that ${lowered}${punctuation}`,
+          `${name} noted that ${lowered}${punctuation}`,
+        ];
+    return leadFrames[variant % leadFrames.length]! + trailingSpace;
+  }
+
+  // Sentence starts with a proper noun or acronym: weave the credit cleanly at
+  // the end without defaulting to repetitive ", according to".
+  const tailFrames = isPrimary
+    ? [
+        `${trimmed}, ${name} figures show${punctuation}`,
+        `${trimmed}, ${name} noted${punctuation}`,
+        `${trimmed}, official records from ${name} show${punctuation}`,
+      ]
+    : [
+        `${trimmed}, ${name} reported${punctuation}`,
+        `${trimmed}, ${name} noted${punctuation}`,
+        `${trimmed}, reporting from ${name} shows${punctuation}`,
+      ];
+  return tailFrames[variant % tailFrames.length]! + trailingSpace;
+}
+
 /**
  * Write missing credits into the body itself, inside the paragraph where the
- * sourced information sits. Never appends a Sources block: house style puts
- * attribution in the prose, at the point the information is used.
+ * sourced information sits, using varied journalistic phrasing rather than
+ * tacked-on boilerplate. Never appends a Sources block.
  */
 export function weaveAttribution(
   bodyMd: string,
@@ -462,11 +611,14 @@ export function weaveAttribution(
 
   const blocks = body.split(/\n{2,}/);
   // Prose paragraphs only: skip headings, lists, quotes, tables and images.
+  // Keep punchy intros indexed at 0 so Paragraph 2+ stays eligible.
   const proseIndexes = blocks
     .map((b, i) => ({ b: b.trim(), i }))
-    .filter(({ b }) => b.length > 120 && !/^(#|[-*>|]|!\[|\d+\.)/.test(b))
+    .filter(({ b }) => b.length >= 30 && !/^(#|[-*>|]|!\[|\d+\.)/.test(b))
     .map(({ i }) => i);
-  const targetPool = proseIndexes.slice(1);
+  const afterIntro = proseIndexes.slice(1);
+  const substantiveTargets = afterIntro.filter((i) => blocks[i]!.trim().length >= 80);
+  const targetPool = substantiveTargets.length ? substantiveTargets : afterIntro;
   if (!targetPool.length) return { body, added };
 
   // Spread credits across distinct paragraphs starting from the second
@@ -480,14 +632,16 @@ export function weaveAttribution(
     const name = credit.linkable && credit.url ? `[${credit.name}](${credit.url})` : credit.name;
     const paragraph = blocks[target]!.trim();
     if (!paragraph) return;
-    // Attach the credit to the end of the sentence carrying the information.
-    // Never re-case the sentence: proper nouns and acronyms must survive.
-    const match = paragraph.match(/^[\s\S]*?[.!?](?=\s|$)/);
-    const sentence = match ? match[0] : paragraph;
-    const rest = paragraph.slice(sentence.length);
-    const trimmed = sentence.replace(/[.!?]+\s*$/, "");
-    const punctuation = sentence.slice(trimmed.length).trim() || ".";
-    blocks[target] = `${trimmed}, according to ${name}${punctuation}${rest}`;
+
+    const sentences = splitSentencesSafe(paragraph);
+    if (!sentences.length) return;
+    // Prefer an unattributed sentence inside the paragraph so we never double-cite.
+    const idx = Math.max(
+      0,
+      sentences.findIndex((s) => !alreadyAttributedSentence(s)),
+    );
+    sentences[idx] = formatJournalisticAttribution(sentences[idx]!, credit, name, n);
+    blocks[target] = sentences.join("").trim();
     used.add(target);
     added.push(credit.name);
   });

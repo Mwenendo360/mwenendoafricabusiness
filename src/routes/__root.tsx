@@ -88,6 +88,7 @@ function isInternalWorkspace(pathname: string) {
     pathname.startsWith("/news/edit") ||
     pathname.startsWith("/admin") ||
     pathname.startsWith("/auth") ||
+    pathname.startsWith("/oauth") ||
     pathname.startsWith("/reset-password")
   );
 }

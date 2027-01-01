@@ -21,6 +21,7 @@ const PASSTHROUGH = new Set([
   "api",
   "mcp",
   "mcp-public",
+  "oauth",
   "_serverFn",
   "_build",
   "assets",

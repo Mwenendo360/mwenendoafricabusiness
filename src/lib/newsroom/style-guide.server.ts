@@ -131,6 +131,76 @@ const BANNED_TERMS: Array<{ re: RegExp; to: string; label: string }> = [
 ];
 
 /**
+ * Dense financial, policy and bureaucratic jargon rewritten automatically in
+ * unquoted body prose so every story reads cleanly to an ordinary reader.
+ */
+const BODY_PLAIN_ENGLISH_TERMS: Array<{ re: RegExp; to: string }> = [
+  { re: /\brestrictive monetary policy stance\b/gi, to: "tight borrowing policy" },
+  { re: /\baccommodative monetary policy stance\b/gi, to: "easier borrowing policy" },
+  { re: /\bmonetary policy stance\b/gi, to: "interest-rate policy" },
+  { re: /\bmonetary policy easing\b/gi, to: "lower interest rates" },
+  { re: /\bmonetary policy tightening\b/gi, to: "higher interest rates" },
+  { re: /\bmonetary policy\b/gi, to: "interest-rate policy" },
+  { re: /\bdisinflationary pressures?\b/gi, to: "slowing price rises" },
+  { re: /\bdisinflation\b/gi, to: "slower price rises" },
+  { re: /\binflationary pressures?\b/gi, to: "rising price pressures" },
+  { re: /\bfiscal consolidation\b/gi, to: "government spending cuts and belt-tightening" },
+  { re: /\bmacroeconomic headwinds?\b/gi, to: "wider economic pressures" },
+  { re: /\beconomic headwinds?\b/gi, to: "economic pressures" },
+  { re: /\bheadwinds?\b/gi, to: "pressures" },
+  { re: /\btailwinds?\b/gi, to: "boosts" },
+  { re: /\bcapital flight\b/gi, to: "investors pulling money out" },
+  { re: /\bforeign exits?\b/gi, to: "foreign investors pulling out" },
+  { re: /\byield curve\b/gi, to: "short- and long-term borrowing rates" },
+  { re: /\bprice discovery\b/gi, to: "how market prices are set" },
+  { re: /\bmarket capitali[sz]ation\b/gi, to: "total share value" },
+  { re: /\bexcess liquidity\b/gi, to: "spare cash in the banking system" },
+  { re: /\bliquidity constraints?\b/gi, to: "tight cash supply" },
+  { re: /\bliquidity crunch\b/gi, to: "cash shortage" },
+  { re: /\bdeleverag(?:e|es|ed|ing)\b/gi, to: "cutting debt" },
+  { re: /\baggregate demand\b/gi, to: "overall spending" },
+  { re: /\bsubdued demand\b/gi, to: "weak buyer demand" },
+  { re: /\bcommenced operations\b/gi, to: "started operating" },
+  { re: /\bcommenc(?:e|es|ed|ing)\b/gi, to: "started" },
+  { re: /\butilis(?:e|es|ed|ing)\b/gi, to: "use" },
+  { re: /\bremuneration\b/gi, to: "pay" },
+  { re: /\bdue to the fact that\b/gi, to: "because" },
+  { re: /\bin order to\b/gi, to: "to" },
+  { re: /\bsubsequently\b/gi, to: "later" },
+  { re: /\bnevertheless,?\s+/gi, to: "even so, " },
+  { re: /\bYoY\b/g, to: "compared with a year earlier" },
+  { re: /\bQoQ\b/g, to: "compared with the previous quarter" },
+  { re: /\bMoM\b/g, to: "compared with the previous month" },
+];
+
+/**
+ * Stiff, robotic AI attribution wrappers rewritten into clean active journalism
+ * while preserving the exact source name and markdown link.
+ */
+const STIFF_ATTRIBUTION_REWRITES: Array<{ re: RegExp; to: string }> = [
+  {
+    re: /\bAs indicated in (?:a|an)\s+(\[[^\]]+\]\([^)]*\)|[A-Z][A-Za-z0-9 .&'’()-]{1,50})\s+report,\s*/gi,
+    to: "$1 reported that ",
+  },
+  {
+    re: /\bA similar report by\s+(\[[^\]]+\]\([^)]*\)|[A-Z][A-Za-z0-9 .&'’()-]{1,50})\s+(?:found|noted|indicates?|shows?|states?)\s+that\s*/gi,
+    to: "$1 also reported that ",
+  },
+  {
+    re: /\bA report by\s+(\[[^\]]+\]\([^)]*\)|[A-Z][A-Za-z0-9 .&'’()-]{1,50})\s+(?:indicates?|shows?|states?)\s+that\s*/gi,
+    to: "$1 reported that ",
+  },
+  {
+    re: /\bRecent reporting (?:by|from)\s+(\[[^\]]+\]\([^)]*\)|[A-Z][A-Za-z0-9 .&'’()-]{1,50})\s+(?:shows?|indicates?|notes?|reveals?)\s+that\s*/gi,
+    to: "$1 reported that ",
+  },
+  {
+    re: /\bA recent update from\s+(\[[^\]]+\]\([^)]*\)|[A-Z][A-Za-z0-9 .&'’()-]{1,50})\s+states?\s+that\s*/gi,
+    to: "$1 said in an update that ",
+  },
+];
+
+/**
  * Specialist language that must never reach a headline unexplained. These are
  * flagged rather than blindly replaced because the accurate plain-English
  * wording depends on the story.
@@ -351,6 +421,30 @@ export function mixedCaseAnomalies(headline: string): string[] {
   return words.filter((w, i) => i > 0 && /^\p{Ll}/u.test(w) && !small.test(w) && w.length > 2);
 }
 
+function maskForHouseScrub(input: string): {
+  masked: string;
+  restore: (text: string) => string;
+} {
+  const store: string[] = [];
+  const stash = (m: string) => {
+    store.push(m);
+    return `__MW_H${store.length - 1}__`;
+  };
+  // Preserve URLs (while keeping [Label](...) structure intact for link-aware
+  // rewrites) and verbatim quoted speech before replacing prose jargon/clichés.
+  const masked = input
+    .replace(/(\]\()([^)\s]+)(\))/g, (_m, open: string, url: string, close: string) => {
+      return `${open}${stash(url)}${close}`;
+    })
+    .replace(/https?:\/\/[^\s)>\]]+/g, stash)
+    .replace(/["“][^"”\n]{4,350}["”]/g, stash);
+  return {
+    masked,
+    restore: (text: string) =>
+      text.replace(/__MW_H(\d+)__/g, (_m, i: string) => store[Number(i)] ?? ""),
+  };
+}
+
 /** Replace every banned term with its house equivalent and tidy the spacing. */
 export function scrubHouseStyle(input: string | null | undefined): string {
   let s = stripEmDashes(input);
@@ -358,22 +452,53 @@ export function scrubHouseStyle(input: string | null | undefined): string {
   s = fixInstitutionNames(s);
   // Bare dangling attributions carry no information: drop them outright.
   s = removeDanglingAttributions(s);
+
+  const { masked, restore } = maskForHouseScrub(s);
+  let outText = masked;
+
+  for (const r of STIFF_ATTRIBUTION_REWRITES) {
+    outText = outText.replace(new RegExp(r.re.source, r.re.flags), r.to);
+  }
+
+  // Convert exact integer basis points / bps (e.g. "50 basis points" -> "0.5 percentage points").
+  outText = outText.replace(/\b(\d{1,4})\s+(?:basis\s+points|bps)\b/gi, (m, rawNum: string) => {
+    const n = Number(rawNum);
+    if (!Number.isFinite(n) || n <= 0 || n > 2500) return m;
+    const pct = Math.round((n / 100) * 100) / 100;
+    return `${pct} percentage ${pct === 1 ? "point" : "points"}`;
+  });
+
+  // Replace finance/policy jargon with plain everyday English.
+  for (const j of BODY_PLAIN_ENGLISH_TERMS) {
+    outText = outText.replace(new RegExp(j.re.source, j.re.flags), (match: string) => {
+      if (j.to && /^\p{Lu}/u.test(match)) {
+        return j.to.charAt(0).toUpperCase() + j.to.slice(1);
+      }
+      return j.to;
+    });
+  }
+
   // Keep the capitalisation of the word being replaced, so a title-cased
   // headline stays title-cased ("Fiscal Mechanics" -> "Fiscal Workings").
   for (const t of BANNED_TERMS) {
-    s = s.replace(new RegExp(t.re.source, t.re.flags), (match: string, ...groups: unknown[]) => {
-      const caps = groups.filter((g) => typeof g === "string") as string[];
-      let out = t.to.replace(/\$(\d)/g, (_m, n: string) => caps[Number(n) - 1] ?? "");
-      if (out && /^\p{Lu}/u.test(match)) {
-        const small = /^(?:a|an|the|of|to|in|on|at|for|and|or)$/i;
-        out = out
-          .split(" ")
-          .map((w, i) => (i > 0 && small.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
-          .join(" ");
-      }
-      return out;
-    });
+    outText = outText.replace(
+      new RegExp(t.re.source, t.re.flags),
+      (match: string, ...groups: unknown[]) => {
+        const caps = groups.filter((g) => typeof g === "string") as string[];
+        let out = t.to.replace(/\$(\d)/g, (_m, n: string) => caps[Number(n) - 1] ?? "");
+        if (out && /^\p{Lu}/u.test(match)) {
+          const small = /^(?:a|an|the|of|to|in|on|at|for|and|or)$/i;
+          out = out
+            .split(" ")
+            .map((w, i) => (i > 0 && small.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
+            .join(" ");
+        }
+        return out;
+      },
+    );
   }
+
+  s = restore(outText);
   return (
     s
       .replace(/[ \t]{2,}/g, " ")
@@ -458,10 +583,10 @@ VOICE & LANGUAGE (§2, mandatory):
 - The Mwenendo voice: a confident, modern international newsroom with a strong Kenyan and African perspective.
 - Write in clear British English, short readable paragraphs, natural conversational language, active voice wherever practical, precise and specific language, a calm authoritative tone, and an engaging but restrained style.
 - Concise and information-rich. Specific, never vague. Neutral when reporting; analytical when explaining.
-- Human and engaging without manufactured emotion. Explain any technical or financial term the moment you use it.
+- Human and engaging without manufactured emotion. Write with genuine human reporter rhythm: vary sentence length (pair a sharp 7-word statement with a 20-word explanation), put the actor and active verb first, and use everyday concrete nouns (rent, wages, loans, shop shelves, bus fares) so a reader with zero business training sees the human stake right away. Explain any unavoidable technical or financial term inside the same sentence.
 - British English is the default house language for every article, headline, kicker, summary and social post: colour, organisation, centre, analyse, favour, programme, defence, labour. American spellings are never used, with one exception: an official proper noun keeps its official spelling (World Health Organization, US Department of Labor).
 - Light wit and personality are welcome where the story allows. EXCEPTION: on tragedy, death, disaster, violence, abuse or suffering, drop all lightness, plain, respectful, serious.
-- BANNED: bureaucratic language, excessive jargon, corporate language, repetitive sentence structures, repetitive phrasing, empty adjectives, sensationalism, unsupported claims, artificially dramatic language, clickbait, exaggeration, press-release phrasing, AI-sounding phrases, excessive use of "according to", unnecessary repetition of facts, long complicated sentences, filler paragraphs.
+- BANNED: bureaucratic language, finance or boardroom jargon ("monetary policy stance", "fiscal consolidation", "disinflationary pressures", "yield curve", "liquidity crunch", "market capitalisation", "price discovery", "deleveraging", "aggregate demand"), excessive corporate language, robotic attribution wrappers ("As indicated in a X report", "A similar report by X found", "A recent update from X states"), repetitive sentence structures, empty adjectives, sensationalism, unsupported claims, clickbait, exaggeration, press-release phrasing, AI-sounding phrases, excessive use of "according to", unnecessary repetition of facts, long complicated sentences, filler paragraphs.
 - BANNED WORDS, never used in any Mwenendo article, headline, kicker, summary or social post: delve, delve into, landscape, underscore, underscore(s), crucial, multifaceted, tapestry, testament, ever-evolving, navigate the complexities, delve deeper, realm, game-changer, unlock(ing), leverage (as a verb), synergy, cutting-edge, delve deep, delve into the, mechanics. "Mechanics" is banned except when referring to actual machinery or car mechanics; never write "the mechanics of the economy/market/deal", say "how the economy/market/deal works".
 - NO AI JARGON: any phrase that sounds machine-generated is banned, including but not limited to "it is important to note", "in conclusion", "in today's fast-paced world", "shed light on", "pave the way", "raise eyebrows", "take a closer look", "deep dive", "at the end of the day", "the jury is out". If a sentence could appear in any AI output, rewrite it in plain human English.
 - BANNED OPENINGS, in every format without exception, news, explainer, analysis and opinion alike: never begin an article, a section or a social post with "Imagine", "Picture this", "In a world where" or "In today's". Open on the news, a named person, a checkable number or the question the reader is already asking. A draft that opens on a banned device is not publishable and will be rewritten automatically.`;
@@ -683,7 +808,7 @@ EDITORIAL INTEGRITY (§8, §9, §15, absolute):
 - NEVER fabricate quotes, sources, statistics, events, data, expert opinions or attributions. Quotes must be reproduced exactly as made. Never turn a paraphrase into a quotation. Never remove words in a way that materially changes meaning.
 - Where information is developing, state plainly what is known, what is claimed and what remains unconfirmed.
 - Breaking news order: accuracy → confirmation → speed → context. Publish verified information first, attribute claims clearly, avoid speculation, timestamp significant updates, preserve chronology, correct errors transparently.
-- RECENT DEVELOPMENTS: attribute every new update inside the paragraph that introduces it, using natural wording such as "A recent update from [Source] states that..." or "In its latest update, [Source] reported that...". Keep earlier reporting and new information clearly separated.
+- RECENT DEVELOPMENTS: weave each new update cleanly into the paragraph that introduces it with crisp journalist attribution, such as "[Source] reported on Tuesday that...", "Court papers show...", or "In its latest notice, [Source] said...". Keep earlier reporting and new information clearly separated.
 - Verify before publication: names, dates, locations, figures, titles, organisations, quotes, statistics, financial amounts, claims, links and source credibility. Fact-checking covers the headline as well as the body.
 - If something cannot be confirmed, say so clearly rather than smoothing it over.
 
@@ -792,11 +917,12 @@ STATEMENTS ARE NOT FACTS
 - Always separate what the source said from what Mwenendo has independently established. A chief executive's KSh10 billion figure is the company's claim until verified: '"KSh10 Billion Written Off": Lender Flags Losses on Its Loan Book'.
 - Distinguish announcements, claims, allegations, promises, predictions, opinions and verified facts. Government statements are primary sources for what the government says; their factual claims still need independent assessment. Seek a response to significant allegations where reasonably possible.
 
-ATTRIBUTION STYLE
-- Attribute information naturally inside the relevant paragraph, at the point where it is introduced or referenced. Never move attribution into a standalone note at the end.
-- Vary the wording to fit the context: "As reported by [Source]...", "In a report by [Source]...", "A report by [Source] indicates that...", "[Source] states that...", "A similar report by [Source] found that...", "As indicated in a [Source] report...", "According to [Source]...", "Recent reporting by [Source] shows...", or "A recent update from [Source] states that...".
-- Do not attribute mechanically sentence by sentence and do not repeatedly cite the same source once it is clearly established. Verified established facts need no repeated attribution.
-- NEVER write a bare dangling attribution: a sentence that is only an attribution with no fact attached, such as "According to [Source]." tacked onto the end of a paragraph. Every attribution must sit inside the sentence carrying the information it credits. If there is no specific fact to credit, omit the attribution entirely.
+ATTRIBUTION STYLE (write like a seasoned human journalist, never an AI citation bot)
+- Weave the credit cleanly inside the sentence that carries the claim, naming the person, filing, company or publication naturally at the verb or comma break. Never tack ", according to [Source]." onto the end of an unrelated sentence, and never move attribution into a standalone note at the bottom.
+- Use active, varied human reporting phrasing: "[Reuters](url) reported that...", "Figures published by [the Central Bank of Kenya](url) show...", "[Safaricom](url) told shareholders that...", "Treasury [budget papers](url) show...", "Lenders trimmed credit lines, [Bloomberg](url) noted.", or "The regulator [said in a Tuesday notice](url) that...".
+- NEVER use stiff, robotic filler wrappers such as "As indicated in a [Source] report...", "A similar report by [Source] found...", "A report by [Source] indicates...", "Recent reporting by [Source] shows...", or "A recent update from [Source] states...". Use "according to" at most once per story and only when it truly reads smoother than an active verb.
+- Do not attribute mechanically sentence by sentence and do not repeatedly cite the same source once established in that passage. Verified common-knowledge background needs no repeated citation.
+- NEVER write a bare dangling attribution: a sentence that is only an attribution with no fact attached, such as "According to [Source]." bolted onto a paragraph.
 - Preserve contextual attribution and clickable citations when copy is rewritten, summarised, translated, updated or repackaged.
 - Quotes must be accurate, faithful to intended meaning, clearly attributed, in quotation marks, never fabricated or materially altered, and linked to the original statement, speech or event where available.
 
@@ -1085,6 +1211,12 @@ EDITORIAL WRITING & CONTINUOUS IMPROVEMENT MANDATE (§0):
 - Continuous improvement is part of the job: corrections issued, editorial QC failures, audience behaviour and search performance feed back into later commissioning, headlines, structure and packaging. Fix the pattern, not just the single article.
 - This guide is the single source of truth on style. Extend it; never run a competing style guide.`;
 
+export const JOURNALISTIC_CRAFT_DIRECTIVE = `
+HUMAN JOURNALISTIC CRAFT & COMMON-PERSON CLARITY (mandatory on every story):
+- WRITE LIKE A SEASONED HUMAN REPORTER: lead with concrete action, real people, money and lived stakes. Mix crisp short sentences (6 to 12 words) with fuller explanatory sentences so prose breathes with human flair instead of flat uniform clauses.
+- SEAMLESS CITATIONS (zero robotic phrasing): put the source in the natural flow of the sentence using active journalistic verbs ("[Reuters](url) reported that...", "[Treasury figures](url) show...", "[Safaricom](url) told investors...", ", [Bloomberg](url) noted."). NEVER bolt ", according to [Source]." onto sentence ends or use AI wrappers ("As indicated in a X report...", "A similar report by X found...", "Recent reporting by X shows...", "A recent update from X states..."). Never cite sources in Key Highlights or Paragraph 1.
+- COMMON-PERSON ENGLISH: explain every business, finance or policy story in plain everyday language an ordinary commuter, shopkeeper, salaried worker or small trader immediately understands. Replace technical jargon ("restrictive monetary policy stance", "fiscal consolidation", "disinflationary pressures", "yield curve", "market capitalisation", "price discovery", "liquidity constraints", "basis points", "YoY") with plain English ("tight borrowing rules", "government spending cuts", "slowing price rises", "borrowing rates", "total share value", "0.5 percentage points", "compared with a year ago").`;
+
 /**
  * Full house style for anything that writes or edits article copy.
  * This is the canonical block, prefer it over importing fragments piecemeal.
@@ -1093,6 +1225,7 @@ export async function articleStyleGuide(): Promise<string> {
   const currency = await currencyDirective();
   return [
     "MWENENDO EDITORIAL STYLE GUIDE, this is the source of truth on all matters of style. Follow it exactly.",
+    JOURNALISTIC_CRAFT_DIRECTIVE,
     EDITORIAL_MANDATE_DIRECTIVE,
     MISSION_DIRECTIVE,
     AUDIENCE_DIRECTIVE,
@@ -1133,14 +1266,14 @@ export async function articleStyleGuide(): Promise<string> {
 
 /**
  * Compact house style for automated article drafting. Keeps core copy rules
- * (currency, plain language, punctuation, headline, key highlights, sourcing,
- * tense, byline) while omitting non-drafting policy/visual/checklist bloat
- * that inflated system prompts past ~70 KB and caused writing timeouts.
+ * (human journalistic craft, currency, plain language, punctuation, headline,
+ * key highlights, sourcing, tense, byline) while omitting non-drafting bloat.
  */
 export async function compactArticleStyleGuide(): Promise<string> {
   const currency = await currencyDirective();
   return [
     "MWENENDO COMPACT WRITING GUIDE — follow strictly.",
+    JOURNALISTIC_CRAFT_DIRECTIVE,
     "INVERTED PYRAMID (mandatory for all news): order facts strictly from most to least important — (1) lead with the core verified news (what, who, where, when) with zero source citation in paragraph 1; (2) supporting evidence, figures and exact inline source attribution from paragraph 2 onward; (3) significance and practical impact on readers, businesses or markets; (4) concise context and background; (5) what happens next. A reader stopping after two paragraphs must still know the news.",
     "NO AI FLUFF (mandatory): write crisp, concrete, active-voice human journalism. Cut throat-clearing, repetition, meta-commentary, empty adjectives and filler conclusions. Never use banned AI phrasing (delve, landscape, underscore, crucial, multifaceted, tapestry, testament to, ever-evolving, navigate the complexities, game-changer, synergy, leverage, unlock, shed light on, pave the way, deep dive, take a closer look, it is important/worth noting, this matters because, in today's fast-paced world, at the end of the day, only time will tell, the mechanics of, in conclusion).",
     PLAIN_LANGUAGE_DIRECTIVE,

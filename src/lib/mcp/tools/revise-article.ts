@@ -66,7 +66,16 @@ export default defineTool({
       .preprocess(blankToNull, z.string().url().nullish())
       .describe("Live article URL, e.g. https://mwenendoafrica.business/african-business/some-story."),
     slug: z.preprocess(blankToNull, z.string().trim().max(200).nullish()).describe("Article slug."),
-    id: z.preprocess(blankToNull, z.string().uuid().nullish()).describe("Article id."),
+    id: z
+      .preprocess(
+        blankToNull,
+        z
+          .string()
+          .trim()
+          .regex(/^[a-zA-Z0-9_-]{1,128}$/, "Invalid article id")
+          .nullish(),
+      )
+      .describe("Article id."),
     reason: z
       .string()
       .trim()

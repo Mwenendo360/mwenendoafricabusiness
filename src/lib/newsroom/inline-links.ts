@@ -401,13 +401,18 @@ export function ensureInlineSourceLinks(
   for (const e of list) {
     if (alreadyLinked.has(e.url)) continue;
     const label = outletLabel(e.domain || hostOf(e.url));
-    const re = new RegExp(`(?<!\\[)\\b${escapeRe(label)}\\b(?!\\]\\()`, "i");
+    const shortLabel = label.replace(/^the\s+/i, "").trim();
+    const candidates = shortLabel && shortLabel !== label ? [label, shortLabel] : [label];
     const tail = body.slice(searchOffset);
-    const m = tail.match(re);
-    if (m && m.index !== undefined) {
-      const at = searchOffset + m.index;
-      body = `${body.slice(0, at)}[${m[0]}](${e.url})${body.slice(at + m[0].length)}`;
-      alreadyLinked.add(e.url);
+    for (const candidate of candidates) {
+      const re = new RegExp(`(?<!\\[)\\b${escapeRe(candidate)}\\b(?!\\]\\()`, "i");
+      const m = tail.match(re);
+      if (m && m.index !== undefined) {
+        const at = searchOffset + m.index;
+        body = `${body.slice(0, at)}[${m[0]}](${e.url})${body.slice(at + m[0].length)}`;
+        alreadyLinked.add(e.url);
+        break;
+      }
     }
   }
 

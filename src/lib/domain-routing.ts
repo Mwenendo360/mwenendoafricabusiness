@@ -82,6 +82,8 @@ const RESERVED_SEGMENTS = new Set([
   "news",
   "newsroom",
   "mcp",
+  "mcp-public",
+  "oauth",
   "about",
   "auth",
   "admin",

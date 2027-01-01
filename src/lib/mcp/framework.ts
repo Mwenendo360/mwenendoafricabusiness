@@ -3,6 +3,7 @@ import type { z } from "zod";
 export type ToolContext = {
   isAuthenticated: () => boolean;
   getToken: () => string | undefined;
+  getUserId?: () => string | undefined;
   getClientId?: () => string | undefined | null;
   userId?: string;
   email?: string;

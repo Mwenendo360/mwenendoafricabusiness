@@ -14,7 +14,12 @@ export default defineTool({
       .min(1)
       .optional()
       .describe("Article slug from its URL, e.g. kenya-budget-reset."),
-    id: z.string().uuid().optional().describe("Article id, when the slug is unknown."),
+    id: z
+      .string()
+      .trim()
+      .regex(/^[a-zA-Z0-9_-]{1,128}$/, "Invalid article id")
+      .optional()
+      .describe("Article id, when the slug is unknown."),
   },
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   handler: async ({ slug, id }, ctx) => {

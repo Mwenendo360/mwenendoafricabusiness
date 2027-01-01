@@ -777,10 +777,11 @@ export async function draftArticleFromSources(input: {
 - Key Highlights (highlights): exactly 3 concise factual sentences (12–20 words each), no source attributions.
 - Excerpt: 1–2 sentences (120–200 chars), distinct from the headline.
 - Body (body_md): strict INVERTED PYRAMID structure, at least 420 words across 5+ prose paragraphs (350+ for breaking news):
-  * Paragraph 1 (lead): most important verified news (what, who, where, when) in a crisp hook — NEVER cite a reporting source ("According to...") in paragraph 1.
-  * Next paragraphs: supporting evidence, figures and exact inline Markdown links [Outlet Name](exact-url) using ONLY supplied URLs (from paragraph 2 onward). No trailing Sources/References/Conclusion section.
-  * Then: significance and practical impact on readers/businesses/markets, concise context and background, and what happens next.
+  * Paragraph 1 (lead): most important verified news (what, who, where, when) in a crisp human hook — NEVER cite a reporting source ("According to...") in paragraph 1.
+  * Next paragraphs: supporting evidence, figures and exact inline Markdown links [Outlet Name](exact-url) woven naturally into active journalist clauses ("[Reuters](url) reported that...", "Figures from [the Treasury](url) show...", ", [Bloomberg](url) noted."). NEVER tack ", according to [Source]." onto sentence ends or use robotic wrappers ("As indicated in a X report...", "A recent update from X states..."). Use ONLY supplied URLs from paragraph 2 onward; no trailing Sources/References/Conclusion section.
+  * Then: significance and practical impact on ordinary readers, small businesses and households, concise context and background, and what happens next.
   * Insert a descriptive ## H2 subheading (2–4 words, sentence case) every 220–300 words.
+  * Write with human cadence and common-person clarity: vary sentence lengths, lead with concrete actions and everyday stakes (prices, wages, rent, loans, jobs), and replace financial/policy jargon ("monetary policy stance", "fiscal consolidation", "yield curve", "basis points", "YoY") with plain everyday English.
   * Put KSh first with foreign amounts in brackets when relevant, max 2 decimal places.
   * Never fabricate quotes, figures, dates, names or facts.
   * Zero AI fluff: no throat-clearing, repetition, meta-commentary, em dashes, emojis, or banned AI phrases ("delve", "landscape", "underscore", "crucial", "tapestry", "testament to", "it is worth/important to note", "this matters because", "in conclusion", "only time will tell").

@@ -7,7 +7,8 @@ scripts:
 
 runConfig:
   minInstances: 0
-  maxInstances: 5
+  # Keep single instance while OAuth dynamic clients & single-use code replay cache live in memory.
+  maxInstances: 1
   concurrency: 80
   cpu: 1
   memoryMiB: 1024
@@ -27,6 +28,12 @@ env:
   #     - RUNTIME
   # - variable: CRON_SECRET
   #   secret: CRON_SECRET
+  #   availability:
+  #     - RUNTIME
+  # Optional: without OAUTH_SECRET/CRON_SECRET/GEMINI_API_KEY, the server generates an
+  # automatic in-memory key (clients just reconnect after a server restart).
+  # - variable: OAUTH_SECRET
+  #   secret: OAUTH_SECRET
   #   availability:
   #     - RUNTIME
   # - variable: JINA_API_KEY

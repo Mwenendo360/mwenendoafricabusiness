@@ -331,10 +331,40 @@ export function reviewEditorialStandards(article: ArticleForReview): StandardsRe
     }),
   );
 
+  const jargonPatterns: Array<[RegExp, string]> = [
+    [/\bmonetary policy stance\b/i, "monetary policy stance"],
+    [/\bdisinflation(?:ary)? pressures?\b/i, "disinflationary pressures"],
+    [/\bfiscal consolidation\b/i, "fiscal consolidation"],
+    [/\bmacroeconomic headwinds?\b/i, "macroeconomic headwinds"],
+    [/\bliquidity (?:constraints?|crunch)\b/i, "liquidity constraints"],
+    [/\byield curve\b/i, "yield curve"],
+    [/\bprice discovery\b/i, "price discovery"],
+    [/\bmarket capitali[sz]ation\b/i, "market capitalisation"],
+    [/\bdeleverag(?:e|es|ed|ing)\b/i, "deleveraging"],
+    [/\baggregate demand\b/i, "aggregate demand"],
+  ];
+  const bodyJargonHits = jargonPatterns
+    .filter(([re]) => re.test(body))
+    .map(([, label]) => label);
+  checks.push(
+    check({
+      id: "body-jargon",
+      label: "Common-person language",
+      level: "advisory",
+      ok: bodyJargonHits.length < 2,
+      detail:
+        bodyJargonHits.length >= 2
+          ? `Replace specialist finance jargon (${bodyJargonHits.slice(0, 3).join(", ")}) with everyday English a general reader understands.`
+          : "Written in accessible everyday English.",
+    }),
+  );
+
   // ── Sourcing ────────────────────────────────────────────────────────────
   const inlineLinks = (body.match(/\[[^\]]+\]\((https?:[^)]+)\)/g) ?? []).length;
   const attributionPhrases =
-    /\b(according to|said|told|reported by|data from|figures from|in a statement)\b/i.test(body);
+    /\b(according to|said|told|reported|noted|citing|cited|show|shows|showed|revealed|announced|confirmed|warned|argued|estimated|projected|wrote|data from|figures from|filings|budget papers|records from|in a statement)\b/i.test(
+      body,
+    );
   const danglingAttributions =
     body.match(
       /(?:^|(?<=[.!?]\s))(?:According to|As reported by|As indicated by|Per)\s+(?:\[[^\]]+\]\([^)]*\)|[A-Z][A-Za-z .&'-]{2,60})\.\s*/gm,

@@ -319,7 +319,7 @@ export function scorePublishability(input: PublishabilityInput): PublishabilityR
     const gaps: string[] = [];
     const primary = links.filter((u) => PRIMARY_DOMAIN.some((d) => u.toLowerCase().includes(d)));
     const attributed =
-      /\b(according to|said|told|data from|figures from|in a statement|filing|ruling|gazette)\b/i.test(
+      /\b(according to|said|told|reported|noted|citing|cited|show|shows|showed|revealed|announced|confirmed|data from|figures from|in a statement|filing|ruling|gazette)\b/i.test(
         body,
       );
     if (primary.length) s += 15;

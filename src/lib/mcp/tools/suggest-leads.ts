@@ -48,7 +48,7 @@ export default defineTool({
       ),
     count: z.number().int().min(2).max(10).default(5).describe("How many leads to return."),
   },
-  annotations: { readOnlyHint: true, openWorldHint: false },
+  annotations: { readOnlyHint: false, openWorldHint: false },
   handler: async ({ events, focus, count }, ctx) => {
     if (!ctx.isAuthenticated()) {
       return { content: [{ type: "text", text: "Not authenticated." }], isError: true };
@@ -56,10 +56,7 @@ export default defineTool({
 
     const db = dbForUser(ctx);
     const posts = await loadRecentPosts(db, 30, 120);
-    const [inHand, suggested] = await Promise.all([
-      loadWorkInHand(db),
-      loadRecentSuggestions(db),
-    ]);
+    const [inHand, suggested] = await Promise.all([loadWorkInHand(db), loadRecentSuggestions(db)]);
     const taken = [...inHand, ...suggested];
 
     const byId = new Map(posts.map((p) => [p.id, p]));

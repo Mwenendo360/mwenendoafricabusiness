@@ -38,7 +38,7 @@ export default defineTool({
       .describe("Optional theme to steer the ideas, e.g. tax policy, borrowing costs, fintech."),
     count: z.number().int().min(3).max(8).default(6).describe("How many ideas to return."),
   },
-  annotations: { readOnlyHint: true, openWorldHint: false },
+  annotations: { readOnlyHint: false, openWorldHint: false },
   handler: async ({ format, focus, count }, ctx) => {
     if (!ctx.isAuthenticated()) {
       return { content: [{ type: "text", text: "Not authenticated." }], isError: true };
@@ -55,10 +55,7 @@ export default defineTool({
       };
     }
 
-    const [inHand, suggested] = await Promise.all([
-      loadWorkInHand(db),
-      loadRecentSuggestions(db),
-    ]);
+    const [inHand, suggested] = await Promise.all([loadWorkInHand(db), loadRecentSuggestions(db)]);
     const taken = [...inHand, ...suggested];
 
     const byId = new Map(posts.map((p) => [p.id, p]));
