@@ -4242,11 +4242,27 @@ export function getFallbackActiveLeads() {
   return inMemoryLeads.filter((l) => !TERMINAL_LEAD_STATUSES.has(l.status));
 }
 
-/** Archives in-memory leads sitting in the Draft column (discovered / shortlisted). */
-export function clearFallbackDraftLeads(userId: string): number {
+const CLEARABLE_LEAD_STATUSES: Record<"draft" | "in_work" | "ready", ReadonlySet<string>> = {
+  draft: new Set(["discovered", "shortlisted"]),
+  in_work: new Set(["researching", "fact_checking", "writing", "written", "scored", "publishing"]),
+  ready: new Set(["needs_review", "failed"]),
+};
+
+const CLEARABLE_STAGE_LABEL: Record<"draft" | "in_work" | "ready", string> = {
+  draft: "Draft",
+  in_work: "In work",
+  ready: "Ready",
+};
+
+/** Archives in-memory leads sitting in the Draft, In work, or Ready column. */
+export function clearFallbackStageLeads(
+  stage: "draft" | "in_work" | "ready",
+  userId: string,
+): number {
+  const statuses = CLEARABLE_LEAD_STATUSES[stage];
   let cleared = 0;
   for (const lead of inMemoryLeads) {
-    if (lead.status === "discovered" || lead.status === "shortlisted") {
+    if (statuses.has(lead.status)) {
       lead.status = "archived";
       lead.needs_review = false;
       lead.review_hold_until = null;
@@ -4257,7 +4273,7 @@ export function clearFallbackDraftLeads(userId: string): number {
         lead.id,
         "human",
         "info",
-        "Editor action: clear Draft column on board (archived)",
+        `Editor action: clear ${CLEARABLE_STAGE_LABEL[stage]} column on board (archived)`,
         { by: userId },
       );
     }
@@ -4265,3 +4281,28 @@ export function clearFallbackDraftLeads(userId: string): number {
   return cleared;
 }
 
+/** Archives in-memory leads sitting in the Draft column (discovered / shortlisted). */
+export function clearFallbackDraftLeads(userId: string): number {
+  return clearFallbackStageLeads("draft", userId);
+}
+
+/** Moves an in-memory pipeline lead back one stage on the board (Ready -> In work, In work -> Draft). */
+export function moveFallbackLeadBack(
+  leadId: string,
+  to: "draft" | "in_work",
+  userId: string,
+): boolean {
+  const lead = inMemoryLeads.find((l) => l.id === leadId);
+  if (!lead) return false;
+  lead.status = to === "draft" ? "shortlisted" : "writing";
+  lead.needs_review = false;
+  lead.last_error = null;
+  pushInMemoryEvent(
+    lead.id,
+    "human",
+    "info",
+    `Editor action: returned lead to ${to === "draft" ? "Draft" : "In work"} on board`,
+    { by: userId },
+  );
+  return true;
+}

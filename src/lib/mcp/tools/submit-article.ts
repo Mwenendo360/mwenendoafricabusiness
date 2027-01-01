@@ -22,8 +22,6 @@ import {
   scorePublishability,
   publishabilityBadge,
   PUBLISHABILITY_FLOOR,
-  PUBLISHABILITY_PASS,
-  resolvePassMark,
 } from "@/lib/newsroom/publishability";
 import { TAXONOMY } from "@/lib/news-taxonomy";
 import { SECTORS } from "@/lib/news-sectors";
@@ -136,23 +134,45 @@ const STOPWORDS = new Set([
   "new",
 ]);
 
+type CoverSource = "supplied" | "gallery" | "generated" | "missing";
+
+type ResolvedCover = {
+  url: string | null;
+  source: CoverSource;
+  swapped: boolean;
+  type?: "ai" | "photo" | "collage";
+  alt?: string | null;
+  caption?: string | null;
+  credit?: string | null;
+};
+
 /**
- * The picture Mwenendo will actually publish. An agent-supplied picture is
- * used when it comes from a host that keeps serving it and it really loads.
- * Otherwise the library is searched for a reusable photograph on the same
- * subject, which costs nothing. Only when neither is available does the
- * filing come back to the agent to supply a picture.
+ * The picture Mwenendo will attach to an external AI submission:
+ * 1. Supplied `cover_image_url` when it loads from a permanent host (or is
+ *    copied out of a fragile host into permanent Mwenendo storage).
+ * 2. A relevant reusable picture already in the Gallery / image library
+ *    (`searchImageLibrary` + `loadImagePicker`, excluding retired pictures).
+ * 3. In-app editorial cover generation (`generateNewsroomCover`) when no
+ *    matching Gallery picture exists and image generation is available.
+ * If none yields a picture, the filing still lands in READY for an editor.
  */
-async function usableCover(
-  supplied: string | null,
-  title: string,
-  sector: string | null,
-  category: string,
-  tags: string[],
-): Promise<string | null> {
+async function usableCover(args: {
+  supplied: string | null;
+  title: string;
+  excerpt: string;
+  body: string;
+  sector: string | null;
+  category: string;
+  tags: string[];
+  ownerId: string;
+}): Promise<ResolvedCover> {
+  const { supplied, title, excerpt, body, sector, category, tags, ownerId } = args;
+
   if (supplied && !isDefaultPlaceholderImage(supplied)) {
     if (!isFragileImageHost(supplied)) {
-      if (await imageLoads(supplied)) return supplied;
+      if (await imageLoads(supplied)) {
+        return { url: supplied, source: "supplied", swapped: false };
+      }
     } else {
       // Agent-generated pictures (for example ChatGPT image links) expire later,
       // but they load now. Copy them into Mwenendo storage straight away; only
@@ -165,45 +185,128 @@ async function usableCover(
           purpose: "source-photo",
           source: "agent",
         });
-        if (stored !== supplied && /\/api\/public\/news-image\//.test(stored)) return stored;
+        if (stored !== supplied && /\/api\/public\/news-image\//.test(stored)) {
+          return { url: stored, source: "supplied", swapped: false };
+        }
       } catch {
-        /* fall through to the library */
+        /* fall through to the Gallery */
       }
     }
   }
-  try {
-    const { searchImageLibrary } = await import("@/lib/newsroom/visual-assets.server");
-    const words = title
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, " ")
-      .split(/\s+/)
-      .filter((w) => w.length > 3 && !STOPWORDS.has(w));
-    const pillarWords = category.replace(/^african-/, "");
-    const queries = [
+
+  const swapped = Boolean(supplied);
+  const words = title
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 3 && !STOPWORDS.has(w));
+  const pillarWords = category.replace(/^african-/, "");
+  const queries = [
+    ...new Set([
       ...words.slice(0, 4),
       ...tags.slice(0, 3),
       ...(sector ? [sector] : []),
       pillarWords,
-    ].filter(Boolean);
+    ]),
+  ].filter(Boolean);
+
+  // 2a. Search existing story image library (respects reuse limits & retired flag)
+  try {
+    const { searchImageLibrary } = await import("@/lib/newsroom/visual-assets.server");
     for (const q of queries) {
       const matches = await searchImageLibrary(q, 6);
       const hit = matches.find(
         (m) =>
           m.reusable && !isDefaultPlaceholderImage(m.asset_url) && !isFragileImageHost(m.asset_url),
       );
-      if (hit) return hit.asset_url;
+      if (hit) {
+        return {
+          url: hit.asset_url,
+          source: "gallery",
+          swapped,
+          alt: hit.headline || title,
+        };
+      }
     }
   } catch {
-    /* the filing is returned to the agent below */
+    /* continue to Gallery picker search */
   }
-  return null;
+
+  // 2b. Search the CMS Picture Gallery (news_media_gallery, visual assets, post covers; retired excluded)
+  try {
+    const { loadImagePicker } = await import("@/lib/newsroom/image-picker.server");
+    for (const q of queries) {
+      const matches = await loadImagePicker(q);
+      const boundary = new RegExp(`\\b${q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
+      const hit = matches.find(
+        (m) =>
+          m.url &&
+          !m.url.includes("mwenendo-social-card") &&
+          !isDefaultPlaceholderImage(m.url) &&
+          !isFragileImageHost(m.url) &&
+          boundary.test(`${m.alt} ${m.caption}`),
+      );
+      if (hit) {
+        return {
+          url: hit.url,
+          source: "gallery",
+          swapped,
+          type: hit.type,
+          alt: hit.alt || hit.caption || title,
+          caption: hit.caption || null,
+          credit: hit.credit || null,
+        };
+      }
+    }
+  } catch {
+    /* continue to in-app generation */
+  }
+
+  // 3. Best-effort in-app cover generation when no relevant Gallery image exists
+  try {
+    const { hasGeminiApiKey } = await import("@/lib/gemini/server");
+    if (hasGeminiApiKey()) {
+      const { withAiAllowed } = await import("@/lib/newsroom/ai-intent.server");
+      const { generateNewsroomCover, stableStoryId, withAutonomousImageGeneration } =
+        await import("@/lib/newsroom/cover.server");
+      const storyId = await stableStoryId(title);
+      const generated = await withAiAllowed("External AI article missing cover fallback", () =>
+        withAutonomousImageGeneration(() =>
+          generateNewsroomCover({
+            ownerId,
+            storyId,
+            headline: title,
+            standfirst: excerpt,
+            topic: category,
+            articleBody: body,
+            purpose: "article-preview",
+          }),
+        ),
+      );
+      if (generated?.url) {
+        return {
+          url: generated.url,
+          source: "generated",
+          swapped,
+          type: "ai",
+          alt: generated.alt || title,
+          caption: generated.caption || "Photo: Mwenendo AI",
+          credit: "Mwenendo AI",
+        };
+      }
+    }
+  } catch {
+    /* fall through so filing still lands in READY */
+  }
+
+  return { url: null, source: "missing", swapped };
 }
 
 export default defineTool({
   name: "submit_article",
   title: "File a finished article into Mwenendo",
   description:
-    'File AND PUBLISH a complete Mwenendo article written from verified, source-backed material. This is the only publishing tool: there is no separate publish action. Take a task from `list_writing_tasks`, read `get_editorial_guide`, lint with `check_house_style`, then file here. The article is checked for duplicates, house style and the Publishability Score. When full automation is on and the article meets the pass mark, carries a working picture and clears the publication gate, it is PUBLISHED LIVE IMMEDIATELY and the reply says "Published live" with its URL. Otherwise it is saved as a draft and the reply gives `held_because` with exactly what to fix: fix it and call `submit_article` again with the same title (the draft is updated, not duplicated). Always read `published` in the reply before saying a story is live. Never file an article built on unverified claims or invented figures.',
+    "File a complete Mwenendo article written from verified, source-backed material straight into the READY column on the Editorial Board for editorial review and publishing approval. Take a task from `list_writing_tasks`, read `get_editorial_guide`, lint with `check_house_style`, then file here. The article is checked for duplicates, house style and the Publishability Score. If `cover_image_url` is omitted or fails to load, Mwenendo automatically searches the Gallery for a relevant reusable image and, if none matches, attempts in-app editorial cover generation when available. Filing again with the same title updates the existing entry in READY rather than duplicating it. Never file an article built on unverified claims or invented figures.",
   inputSchema: {
     title: z
       .string()
@@ -265,7 +368,7 @@ export default defineTool({
     cover_image_url: z
       .preprocess(lenientPicture, z.string().nullish())
       .describe(
-        "Optional permanent public picture URL. Without a usable picture the article is still filed as a draft, but it cannot go live until one is attached. Where possible, first call `search_image_library` and reuse a photograph marked reusable. If nothing suitable exists, generate a new 1600x900 editorial photograph with your own image engine (ChatGPT or Grok), text free and documentary in style, and pass its permanent public URL. Never pass a link scraped from the source article, a social network or a search result: those expire and leave the article blank.",
+        "Optional permanent public picture URL. If omitted or broken, Mwenendo automatically searches the Gallery for a relevant reusable image and attempts in-app editorial cover generation when available; the article still files straight into READY. Where possible, first call `search_image_library` and reuse a photograph marked reusable. If nothing suitable exists, generate a new 1600x900 editorial photograph with your own image engine (ChatGPT or Grok), text free and documentary in style, and pass its permanent public URL. Never pass a link scraped from the source article, a social network or a search result: those expire and leave the article blank.",
       ),
     cover_alt: z
       .preprocess(blankToNull, z.string().trim().max(300).nullish())
@@ -477,27 +580,30 @@ export default defineTool({
       };
     }
 
-    // ── 4. A real photograph, or the filing goes back ────────────────────
+    // ── 4. Resolve a relevant image: supplied -> Gallery -> in-app gen ────
     const duplicateClearedNote =
       followupNote && clearedSources.length
         ? `Source-only overlap cleared for a distinct follow-up to ${[...new Set(clearedSources)].join(", ")}. ${followupNote}`
         : null;
-    // Links lifted from a source article or a social network rot: the host
-    // deletes, expires or blocks the file and the story goes live with a
-    // blank space. Check the picture really loads, then try Mwenendo's own
-    // library. If neither yields a photograph the filing is returned so the
-    // agent can reuse a gallery picture or make one with ChatGPT or Grok.
-    const coverImage = await usableCover(
-      input.cover_image_url ?? null,
-      input.title,
+    const resolvedCover = await usableCover({
+      supplied: input.cover_image_url ?? null,
+      title: input.title,
+      excerpt: input.excerpt,
+      body: input.body,
       sector,
-      input.category,
-      (input.tags ?? []).map((t) => t.toLowerCase()),
-    );
-    const coverSwapped = Boolean(input.cover_image_url) && coverImage !== input.cover_image_url;
-    // Keep our own copy of every picture we publish so it never disappears.
+      category: input.category,
+      tags: (input.tags ?? []).map((t) => t.toLowerCase()),
+      ownerId: userId,
+    });
+    const coverImage = resolvedCover.url;
+    const coverSwapped = resolvedCover.swapped;
+    // Keep our own copy of external pictures so they never disappear.
     let storedCover: string | null = null;
-    if (coverImage) {
+    if (
+      coverImage &&
+      resolvedCover.source !== "generated" &&
+      !/\/api\/public\/news-image\//.test(coverImage)
+    ) {
       try {
         storedCover = await (
           await import("@/lib/newsroom/visual-assets.server")
@@ -505,7 +611,7 @@ export default defineTool({
           url: coverImage,
           ref: {},
           purpose: "source-photo",
-          source: "agent",
+          source: resolvedCover.source === "gallery" ? "existing" : "agent",
         });
       } catch {
         // Archiving is best effort; the picture still loaded.
@@ -513,9 +619,21 @@ export default defineTool({
       }
     }
 
-    // A picture is optional at filing. Without a usable one the article is
-    // filed as a draft and held from publication (the publish gate still needs
-    // an image) until a picture is attached on the desk or re-filed.
+    // If a Gallery photo supplied its own credit/caption and the caller sent none, keep it honest.
+    const effectiveCaption =
+      input.image_caption ??
+      (resolvedCover.source === "gallery" && resolvedCover.caption && resolvedCover.credit
+        ? resolvedCover.caption
+        : null);
+    const effectiveCredit =
+      input.image_credit ??
+      (resolvedCover.source === "gallery" && resolvedCover.credit ? resolvedCover.credit : null);
+    const effectiveImageType =
+      effectiveCredit || effectiveCaption
+        ? "photo"
+        : resolvedCover.type === "collage"
+          ? "collage"
+          : "ai";
 
     // ── 5. Structure gate, format and prepublish review, then score ──────
     // Names of people, companies and organisations that earlier stories mention
@@ -604,17 +722,34 @@ export default defineTool({
     // other at the pre-publication duplicate gate so neither could go live.
     const { data: priorDraft } = await db
       .from("news_posts")
-      .select("id")
+      .select("id, author_uid, created_at_ts")
       .eq("title", input.title)
       .in("status", ["draft", "review"])
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
-    const reuseId = (priorDraft as { id?: string } | null)?.id ?? null;
+    const prior = priorDraft as {
+      id?: string;
+      author_uid?: string | null;
+      created_at_ts?: string | null;
+    } | null;
+    // Only update a prior draft/review row when the caller owns it (or no
+    // author_uid was recorded) and it carries the immutable timestamp required
+    // by Firestore update rules; otherwise create a clean copy instead of
+    // triggering a 403 PERMISSION_DENIED on someone else's or a legacy row.
+    const reuseId =
+      prior?.id &&
+      (!prior.author_uid || prior.author_uid === userId) &&
+      Boolean(prior.created_at_ts)
+        ? prior.id
+        : null;
 
     let slug = slugify(input.title);
     for (let i = 0; i < 4; i++) {
-      let q = db.from("news_posts").select("id").eq("slug", slug);
+      // Check both the slug field and the Firestore document id (which insert
+      // derives from slug): hitting an existing doc id turns an insert PATCH
+      // into an update rejected by immutable created_at_ts rules.
+      let q = db.from("news_posts").select("id").or(`slug.eq.${slug},id.eq.${slug}`);
       if (reuseId) q = q.neq("id", reuseId);
       const { data: existing } = await q.maybeSingle();
       if (!existing) break;
@@ -643,12 +778,15 @@ export default defineTool({
       slug,
       excerpt: input.excerpt,
       body: formatted,
-      ...(input.image_caption ? { image_caption: input.image_caption } : {}),
-      cover_alt: (input.cover_alt || input.image_caption || input.title).slice(0, 300),
-      ...(input.image_credit
-        ? { image_credit: input.image_credit.replace(/^\s*photo(\s*credit)?\s*:\s*/i, "") }
+      ...(effectiveCaption ? { image_caption: effectiveCaption } : {}),
+      cover_alt: (input.cover_alt || resolvedCover.alt || effectiveCaption || input.title).slice(
+        0,
+        300,
+      ),
+      ...(effectiveCredit
+        ? { image_credit: effectiveCredit.replace(/^\s*photo(\s*credit)?\s*:\s*/i, "") }
         : { image_credit: "Mwenendo AI" }),
-      ...(input.image_credit || input.image_caption ? { image_type: "photo" } : { image_type: "ai" }),
+      image_type: effectiveImageType,
       cover_image_url: await (async () => {
         const raw = storedCover ?? coverImage ?? null;
         if (!raw) return null;
@@ -671,7 +809,8 @@ export default defineTool({
       category: input.category,
       tags: input.tags ?? [],
       author_name: "Mwenendo",
-      status: "draft",
+      status: "review",
+      desk_stage: "ready",
       surfaces: ["news"],
       content_type: input.content_type ?? "news-story",
       // Save only the explanation accepted by the filing guard. Clear an
@@ -710,146 +849,72 @@ export default defineTool({
 
     if (error) {
       const denied = /permission|row-level security/i.test(error.message);
+      const detail = error.message.slice(0, 200);
       return {
         content: [
           {
             type: "text",
             text: denied
-              ? "Not filed. This account cannot write articles into Mwenendo. Ask an editor to grant writing access."
+              ? `Not filed. This account cannot write articles into Mwenendo (${detail}). Ask an editor to grant writing access.`
               : `Could not file the article: ${error.message}`,
           },
         ],
-        structuredContent: { filed: false, reason: denied ? "not_permitted" : "error" },
+        structuredContent: {
+          filed: false,
+          reason: denied ? "not_permitted" : "error",
+          detail,
+        },
         isError: true,
       };
     }
 
-    // ── 6. Record who wrote the task ─────────────────────────────────────
+    // ── 6. Move linked lead into READY alongside the filed article ───────
+    const filed = row as { id: string; slug: string };
     if (input.task_id) {
       try {
         await db
           .from("newsroom_leads")
           .update({
-            status: "written",
-            review_reason: `Written by ${client ?? "connected assistant"}: ${input.title}`,
-          })
+            status: "needs_review",
+            needs_review: true,
+            post_id: filed.id,
+            review_reason: `Submitted by ${client ?? "external AI model"} straight to READY: ${input.title}`,
+          } as never)
           .eq("id", input.task_id);
       } catch {
         // The article is what matters; a stale lead is tidied on the desk.
       }
     }
 
-    const filed = row as { id: string; slug: string };
+    // ── 7. Ready for editorial review and approval ────────────────────────
+    const published = false;
+    const heldBecause = structure.holding.length
+      ? `In READY for editorial review. House style notes before publishing: ${structure.holding.join(" ")}`
+      : !coverImage
+        ? "In READY for editorial review. No matching Gallery image or generated cover was available — attach a picture before publishing."
+        : "In READY on the Editorial Board for editor approval and publishing.";
 
-    // ── 7. Full automation: publish straight away when the desk allows it ─
-    let published = false;
-    let heldBecause: string | null = null;
-
-    try {
-      const { loadSettings } = await import("@/lib/newsroom/pipeline.server");
-      const settings = await loadSettings();
-      const publishing = settings.config.publishing;
-      const fullAutomation =
-        settings.enabled &&
-        !settings.emergency_stop &&
-        publishing.auto_publish &&
-        !publishing.queue_paused;
-
-      if (structure.holding.length) {
-        heldBecause = `House style needs fixing before publication: ${structure.holding.join(" ")} Fix these and file again.`;
-      } else if (!fullAutomation) {
-        heldBecause = "Full automation is off, so the article waits on the desk for an editor.";
-      } else if (report.score < resolvePassMark(settings.config.publishability_min_score)) {
-        heldBecause = `Publishability Score ${report.score} is below the autonomous bar of ${resolvePassMark(settings.config.publishability_min_score)}.`;
-      } else if (!coverImage) {
-        heldBecause =
-          "Filed without a picture. Attach a suitable existing picture with `cover_image_url`, or ask an editor to attach one on the desk. Paid picture generation is editor-only.";
-      } else {
-        const { requirePublishable } = await import("@/lib/newsroom/publish-guard.server");
-        await requirePublishable({
-          slug: filed.slug,
-          imageUrl: coverImage,
-          postId: filed.id,
-          taxonomy: {
-            category: input.category,
-            section: input.section ?? null,
-            subsection: input.subsection ?? null,
-            sectors: sector ? [sector] : [],
-          },
-          article: {
-            title: input.title,
-            excerpt: input.excerpt,
-            body: formatted,
-            category: input.category,
-            section: input.section ?? null,
-            subsection: input.subsection ?? null,
-            sectors: sector ? [sector] : [],
-          },
-          attribution: { bodyMd: formatted, credits: credits as never },
-          infoCardCount: infoCard.length,
-          visualCount: 1,
-          enforceScore: true,
-          leadId: input.task_id ?? null,
-        });
-        const { error: pubErr } = await db
-          .from("news_posts")
-          .update({ status: "published", published_at: new Date().toISOString() } as never)
-          .eq("id", filed.id);
-        if (pubErr) heldBecause = `Could not publish: ${pubErr.message}`;
-        else {
-          published = true;
-          // Both social queues receive the story as it goes live.
-          const { channelAfterPublish } = await import("@/lib/newsroom/queue-channels.server");
-          await channelAfterPublish();
-        }
-      }
-    } catch (e) {
-      heldBecause = e instanceof Error ? e.message : String(e);
-    }
-
-    // Keep the lead's record honest about what actually happened.
-    if (input.task_id) {
-      try {
-        await db
-          .from("newsroom_leads")
-          .update({ status: published ? "published" : "written", post_id: filed.id } as never)
-          .eq("id", input.task_id);
-      } catch {
-        // The article is what matters.
-      }
-      if (published) {
-        try {
-          const { recordDirectPublication } =
-            await import("@/lib/newsroom/publication-queue.server");
-          await recordDirectPublication({
-            leadId: input.task_id,
-            headline: input.title,
-            category: input.category,
-          });
-        } catch {
-          // Queue bookkeeping must never undo a live publication.
-        }
-      }
-    }
+    const coverNote =
+      resolvedCover.source === "gallery"
+        ? coverSwapped
+          ? "The supplied picture did not load, so a relevant reusable image from the Mwenendo Gallery was attached."
+          : "No picture was supplied, so a relevant reusable image from the Mwenendo Gallery was attached."
+        : resolvedCover.source === "generated"
+          ? coverSwapped
+            ? "The supplied picture did not load and no Gallery match was found, so an in-app editorial cover image was generated and attached."
+            : "No picture was supplied and no Gallery match was found, so an in-app editorial cover image was generated and attached."
+          : resolvedCover.source === "missing"
+            ? "No matching Gallery image or generated cover was available. The article is in READY; attach a picture before publishing."
+            : "";
 
     const lines = [
-      published
-        ? `Published live on Mwenendo: "${input.title}".`
-        : `Filed as a draft on the Mwenendo desk: "${input.title}".`,
+      `Filed straight to READY on the Mwenendo Editorial Board: "${input.title}".`,
       `Publishability Score ${report.score}/100, ${publishabilityBadge(report)}.`,
-      published ? `Live at ${articleUrl(filed.slug)}` : `Held: ${heldBecause}`,
-      !published && report.improvements.length
-        ? `Lift it by:\n${report.improvements.map((i) => `- ${i}`).join("\n")}`
+      heldBecause,
+      coverNote,
+      report.improvements.length
+        ? `Editorial suggestions:\n${report.improvements.map((i) => `- ${i}`).join("\n")}`
         : "",
-      coverSwapped
-        ? "The picture you supplied did not load, so a reusable photograph from Mwenendo's library was used instead. Produce a picture of your own for this story and return it with `submit_visual_asset`."
-        : "",
-      published
-        ? "Its Picture Post now enters Waiting Clearance. If social publishing is AUTOMATIC, call `list_clearance_queue` and `review_picture_post` right now; do not wait for the hourly loop."
-        : "",
-      coverImage
-        ? ""
-        : "Filed without a usable picture. This is allowed, but the article stays a draft until a picture is attached. Optionally file again with a permanent `cover_image_url`.",
     ].filter(Boolean);
 
     return {
@@ -857,11 +922,14 @@ export default defineTool({
       structuredContent: {
         filed: true,
         published,
+        stage: "ready",
+        cover_source: resolvedCover.source,
         held_because: heldBecause,
         article: {
           id: filed.id,
           slug: filed.slug,
-          status: published ? "published" : "draft",
+          status: "review",
+          desk_stage: "ready",
           url: articleUrl(filed.slug),
         },
         publishability: {

@@ -53,9 +53,12 @@ function getRequestOrigin(request: Request): string {
   return `${proto}://${host}`;
 }
 
+const KNOWN_CLIENTS = new Set(["gemini", "chatgpt", "claude", "grok"]);
+
 export function normalizeClientLabel(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const lower = raw.toLowerCase();
+  if (/gemini|google-ai|aistudio|deepmind/i.test(lower)) return "gemini";
   if (/chatgpt|openai/i.test(lower)) return "chatgpt";
   if (/claude|anthropic/i.test(lower)) return "claude";
   if (/grok|x\.ai|xai/i.test(lower)) return "grok";
@@ -92,20 +95,20 @@ function detectClientId(
 
   const ua = request.headers.get("user-agent");
   const fromUa = normalizeClientLabel(ua);
-  if (fromUa === "chatgpt" || fromUa === "claude" || fromUa === "grok") {
+  if (fromUa && KNOWN_CLIENTS.has(fromUa)) {
     return fromUa;
   }
 
   const azp = typeof claims?.["azp"] === "string" ? claims["azp"] : null;
   if (azp) {
     const label = normalizeClientLabel(azp);
-    if (label === "chatgpt" || label === "claude" || label === "grok") return label;
+    if (label && KNOWN_CLIENTS.has(label)) return label;
   }
 
   const referer = request.headers.get("referer") ?? request.headers.get("origin");
   if (referer) {
     const label = normalizeClientLabel(referer);
-    if (label === "chatgpt" || label === "claude" || label === "grok") return label;
+    if (label && KNOWN_CLIENTS.has(label)) return label;
   }
 
   return null;

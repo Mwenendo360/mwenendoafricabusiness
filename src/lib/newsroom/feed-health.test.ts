@@ -180,4 +180,32 @@ describe("feed-health deduplication", () => {
     expect(mockState.upserts[0]?.payload["consecutive_failures"]).toBe(0);
     expect(mockState.deletes.map((d) => d.value).sort()).toEqual(["legacy-a", "legacy-b"]);
   });
+
+  it("formats clean labels for Gemini, known MCP models, future models, and webhooks", () => {
+    const base = {
+      label: null,
+      last_attempt_at: "2026-12-26T08:00:00.000Z",
+      last_success_at: "2026-12-26T08:00:00.000Z",
+      last_status: "delivered" as const,
+      last_error: null,
+      last_items: 1,
+      total_items: 1,
+      consecutive_failures: 0,
+    };
+    const out = dedupeFeedChannels([
+      { ...base, channel: "mcp:gemini" },
+      { ...base, channel: "mcp:chatgpt" },
+      { ...base, channel: "mcp:claude" },
+      { ...base, channel: "mcp:grok" },
+      { ...base, channel: "mcp:perplexity" },
+      { ...base, channel: "webhook" },
+    ]);
+    const byChannel = Object.fromEntries(out.map((c) => [c.channel, c.label]));
+    expect(byChannel["mcp:gemini"]).toBe("Gemini (MCP)");
+    expect(byChannel["mcp:chatgpt"]).toBe("ChatGPT (MCP)");
+    expect(byChannel["mcp:claude"]).toBe("Claude (MCP)");
+    expect(byChannel["mcp:grok"]).toBe("Grok (MCP)");
+    expect(byChannel["mcp:perplexity"]).toBe("Perplexity (MCP)");
+    expect(byChannel["webhook"]).toBe("External push (webhook)");
+  });
 });

@@ -49,10 +49,27 @@ const TOLERANCE_HOURS = 3;
 // The assistant owes one filing an hour; a little slack absorbs a late run.
 const AGENT_TOLERANCE_HOURS = 1.5;
 
+const KNOWN_MODEL_LABELS: Record<string, string> = {
+  gemini: "Gemini",
+  chatgpt: "ChatGPT",
+  claude: "Claude",
+  grok: "Grok",
+};
+
 function labelFor(channel: string): string {
   if (channel === "signals") return "Scheduled retrieval (fallback)";
-  if (channel === "webhook") return "Mwenendo Media push";
-  if (channel.startsWith("mcp:")) return `Mwenendo Media agent (${channel.slice(4)})`;
+  if (channel === "webhook") return "External push (webhook)";
+  if (channel.startsWith("mcp:")) {
+    const slug = channel.slice(4).trim();
+    const pretty =
+      KNOWN_MODEL_LABELS[slug.toLowerCase()] ??
+      slug
+        .split(/[-_]+/)
+        .filter(Boolean)
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+        .join(" ");
+    return `${pretty || "External AI"} (MCP)`;
+  }
   return channel;
 }
 
@@ -123,12 +140,14 @@ export async function recordFeedDelivery(
   const canonicalId = feedChannelDocId(channel);
   const { data: existingData } = await firestoreAdmin
     .from("newsroom_feed_health")
-    .select("id, channel, label, total_items, consecutive_failures, last_success_at, last_attempt_at")
+    .select(
+      "id, channel, label, total_items, consecutive_failures, last_success_at, last_attempt_at",
+    )
     .eq("channel", channel);
 
-  const existingRows = ((existingData ?? []) as unknown as Array<
-    FeedChannel & { id?: string }
-  >).sort((a, b) => parseMs(b.last_attempt_at) - parseMs(a.last_attempt_at));
+  const existingRows = (
+    (existingData ?? []) as unknown as Array<FeedChannel & { id?: string }>
+  ).sort((a, b) => parseMs(b.last_attempt_at) - parseMs(a.last_attempt_at));
   const before = existingRows[0] ?? null;
   const maxTotalItems = existingRows.reduce(
     (max, row) => Math.max(max, Number(row.total_items ?? 0)),

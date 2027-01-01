@@ -272,7 +272,11 @@ export async function loadBoard(
           >;
           columns[id] = {
             total: count ?? rows.length,
-            cards: rows.map(({ user_id, ...r }) => ({ ...r, mine: user_id === userId, kind: "post" })),
+            cards: rows.map(({ user_id, ...r }) => ({
+              ...r,
+              mine: user_id === userId,
+              kind: "post",
+            })),
           };
         }),
       );
@@ -362,13 +366,82 @@ export async function loadBoard(
   return { role, columns, activeLeadCount };
 }
 
-/** Moves a draft between Draft, In work and Ready. Publishing and scheduling go through the article's own publish path. */
+export type ClearableBoardStage = "draft" | "in_work" | "ready" | "scheduled";
+
+const STAGE_LABEL: Record<ClearableBoardStage, string> = {
+  draft: "Draft",
+  in_work: "In work",
+  ready: "Ready",
+  scheduled: "Scheduled",
+};
+
+const STAGE_LEAD_STATUSES: Partial<Record<ClearableBoardStage, string[]>> = {
+  draft: ["discovered", "shortlisted"],
+  in_work: ["researching", "fact_checking", "writing", "written", "scored", "publishing"],
+  ready: ["needs_review", "failed"],
+};
+
+class BoardRuleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BoardRuleError";
+  }
+}
+
+/** Moves an article between Draft, In work, Ready, and back from Scheduled. Published articles must be recalled. */
 export async function moveCard(
   userId: string,
   role: NewsroomRole,
   id: string,
   to: "draft" | "in_work" | "ready",
+  kind?: "post" | "lead",
 ) {
+  const staff = atLeast(role, "editor");
+
+  if (kind === "lead") {
+    if (!staff) {
+      throw new Error("Only an editor, editor-in-chief or administrator can move pipeline leads.");
+    }
+    if (to === "ready") {
+      throw new Error("Pipeline leads can only be returned to In work or Draft.");
+    }
+    const { hasFirestoreAdmin } = await import("@/lib/firebase/env.server");
+    if (hasFirestoreAdmin()) {
+      try {
+        const { firestoreAdmin } = await import("@/lib/firebase/db.server");
+        const nextStatus = to === "draft" ? "shortlisted" : "writing";
+        await firestoreAdmin
+          .from("newsroom_leads")
+          .update({
+            status: nextStatus,
+            needs_review: false,
+            last_error: null,
+          } as never)
+          .eq("id", id);
+        await firestoreAdmin.from("newsroom_events").insert([
+          {
+            lead_id: id,
+            stage: "human",
+            level: "info",
+            message: `Editor action: returned lead to ${to === "draft" ? "Draft" : "In work"} on board`,
+            payload: { by: userId } as never,
+          },
+        ] as never);
+        return { ok: true as const, column: to };
+      } catch (e) {
+        if (e instanceof BoardRuleError) throw e;
+        // Fall through to memory
+      }
+    }
+    try {
+      const { moveFallbackLeadBack } = await import("./commandcentre.functions");
+      moveFallbackLeadBack(id, to, userId);
+    } catch {
+      // Best-effort fallback update
+    }
+    return { ok: true as const, column: to };
+  }
+
   const { hasFirestoreAdmin } = await import("@/lib/firebase/env.server");
   if (hasFirestoreAdmin()) {
     try {
@@ -384,12 +457,20 @@ export async function moveCard(
         desk_stage: string;
       } | null;
       if (cur) {
-        const staff = atLeast(role, "editor");
-        if (!staff && cur.user_id !== userId)
-          throw new Error("You can only move your own articles.");
+        if (!staff && cur.user_id !== userId) {
+          throw new BoardRuleError("You can only move your own articles.");
+        }
+        if (cur.status === "published") {
+          throw new BoardRuleError("Published articles must be recalled instead of moved.");
+        }
+        if (!staff && (cur.status === "scheduled" || cur.status === "review")) {
+          throw new BoardRuleError(
+            "Only an editor, editor-in-chief or administrator can return articles from Ready or Scheduled.",
+          );
+        }
         const patch =
           to === "ready"
-            ? { status: "review", published_at: null }
+            ? { status: "review", desk_stage: "ready", published_at: null }
             : { status: "draft", desk_stage: to, published_at: null };
         await firestoreAdmin
           .from("news_posts")
@@ -397,7 +478,8 @@ export async function moveCard(
           .eq("id", id);
         return { ok: true as const, column: to };
       }
-    } catch {
+    } catch (e) {
+      if (e instanceof BoardRuleError) throw e;
       // Fall through to memory
     }
   }
@@ -405,12 +487,25 @@ export async function moveCard(
   initInMemoryCardsIfNeeded(userId);
   const card = inMemoryCards.get(id);
   if (card) {
+    if (!staff && card.user_id !== userId) {
+      throw new Error("You can only move your own articles.");
+    }
+    if (card.status === "published") {
+      throw new Error("Published articles must be recalled instead of moved.");
+    }
+    if (!staff && (card.status === "scheduled" || card.status === "review")) {
+      throw new Error(
+        "Only an editor, editor-in-chief or administrator can return articles from Ready or Scheduled.",
+      );
+    }
     if (to === "ready") {
       card.status = "review";
       card.desk_stage = "ready";
+      card.published_at = null;
     } else {
       card.status = "draft";
       card.desk_stage = to;
+      card.published_at = null;
     }
     card.updated_at = new Date().toISOString();
   }
@@ -419,11 +514,14 @@ export async function moveCard(
 
 /** Deletes an article that is still in the Draft column. A writer may remove only their own. */
 export async function removeDraft(userId: string, role: NewsroomRole, id: string) {
+  const staff = atLeast(role, "editor");
   const { hasFirestoreAdmin } = await import("@/lib/firebase/env.server");
   if (hasFirestoreAdmin()) {
     try {
       const { firestoreAdmin } = await import("@/lib/firebase/db.server");
-      await firestoreAdmin.from("news_posts").delete().eq("id", id).eq("status", "draft");
+      let q = firestoreAdmin.from("news_posts").delete().eq("id", id).eq("status", "draft");
+      if (!staff) q = q.eq("user_id", userId);
+      await q;
       return { ok: true as const };
     } catch {
       // Fall through
@@ -431,35 +529,63 @@ export async function removeDraft(userId: string, role: NewsroomRole, id: string
   }
 
   initInMemoryCardsIfNeeded(userId);
+  const card = inMemoryCards.get(id);
+  if (card && !staff && card.user_id !== userId) {
+    throw new Error("You can only remove your own drafts.");
+  }
   inMemoryCards.delete(id);
   return { ok: true as const };
 }
 
-/** Clears all items in the Draft column (draft articles + Draft-stage pipeline leads). */
-export async function clearDraftColumn(
+function cardMatchesStage(card: BoardCard, stage: ClearableBoardStage): boolean {
+  if (stage === "scheduled") return card.status === "scheduled";
+  if (stage === "ready") return card.status === "review" || card.desk_stage === "ready";
+  if (stage === "in_work") {
+    return (
+      card.status === "draft" && (card.desk_stage === "in_work" || card.desk_stage === "produce")
+    );
+  }
+  return (
+    card.status === "draft" &&
+    (card.desk_stage === "draft" || !card.desk_stage || card.desk_stage === "plan")
+  );
+}
+
+/** Clears all items in Draft, In work, Ready, or Scheduled (articles deleted, stage leads archived). */
+export async function clearBoardStage(
   userId: string,
   role: NewsroomRole,
+  stage: ClearableBoardStage,
   onlyMine: boolean,
 ): Promise<{ ok: true; clearedPosts: number; archivedLeads: number; cleared: number }> {
   const staff = atLeast(role, "editor");
+  if (!staff && (stage === "ready" || stage === "scheduled")) {
+    throw new Error(
+      `Only an editor, editor-in-chief or administrator can clear the ${STAGE_LABEL[stage]} stage.`,
+    );
+  }
   const own = onlyMine || !staff;
+  const leadStatuses = STAGE_LEAD_STATUSES[stage];
   const { hasFirestoreAdmin } = await import("@/lib/firebase/env.server");
 
   if (hasFirestoreAdmin()) {
     try {
       const { firestoreAdmin } = await import("@/lib/firebase/db.server");
-      let postDel = firestoreAdmin
-        .from("news_posts")
-        .delete()
-        .eq("status", "draft")
-        .eq("desk_stage" as never, "draft" as never);
+      let postDel = firestoreAdmin.from("news_posts").delete();
+      if (stage === "scheduled") {
+        postDel = postDel.eq("status", "scheduled");
+      } else if (stage === "ready") {
+        postDel = postDel.eq("status", "review");
+      } else {
+        postDel = postDel.eq("status", "draft").eq("desk_stage" as never, stage as never);
+      }
       if (own) postDel = postDel.eq("user_id", userId);
       const { data: deletedRows, error: postErr } = await postDel.select("id");
       if (postErr) throw new Error(postErr.message);
       const clearedPosts = Array.isArray(deletedRows) ? deletedRows.length : 0;
 
       let archivedLeads = 0;
-      if (!own) {
+      if (!own && leadStatuses && leadStatuses.length > 0) {
         const { data: leadRows, error: leadErr } = await firestoreAdmin
           .from("newsroom_leads")
           .update({
@@ -469,7 +595,7 @@ export async function clearDraftColumn(
             write_deadline_at: null,
             last_error: null,
           } as never)
-          .in("status", ["discovered", "shortlisted"])
+          .in("status", leadStatuses)
           .select("id");
         if (leadErr) throw new Error(leadErr.message);
         const ids = ((leadRows ?? []) as Array<{ id: string }>).map((r) => r.id);
@@ -480,7 +606,7 @@ export async function clearDraftColumn(
               lead_id: leadId,
               stage: "human",
               level: "info",
-              message: "Editor action: clear Draft column on board (archived)",
+              message: `Editor action: clear ${STAGE_LABEL[stage]} column on board (archived)`,
               payload: { by: userId } as never,
             })) as never,
           );
@@ -501,20 +627,17 @@ export async function clearDraftColumn(
   initInMemoryCardsIfNeeded(userId);
   let clearedPosts = 0;
   for (const [id, card] of inMemoryCards.entries()) {
-    const isDraftCol =
-      card.status === "draft" &&
-      (card.desk_stage === "draft" || !card.desk_stage || card.desk_stage === "plan");
-    if (!isDraftCol) continue;
+    if (!cardMatchesStage(card, stage)) continue;
     if (own && card.user_id !== userId) continue;
     inMemoryCards.delete(id);
     clearedPosts += 1;
   }
 
   let archivedLeads = 0;
-  if (!own) {
+  if (!own && stage !== "scheduled") {
     try {
-      const { clearFallbackDraftLeads } = await import("./commandcentre.functions");
-      archivedLeads = clearFallbackDraftLeads(userId);
+      const { clearFallbackStageLeads } = await import("./commandcentre.functions");
+      archivedLeads = clearFallbackStageLeads(stage, userId);
     } catch {
       // Best-effort fallback lead cleanup
     }
@@ -526,6 +649,15 @@ export async function clearDraftColumn(
     archivedLeads,
     cleared: clearedPosts + archivedLeads,
   };
+}
+
+/** Clears all items in the Draft column (draft articles + Draft-stage pipeline leads). */
+export async function clearDraftColumn(
+  userId: string,
+  role: NewsroomRole,
+  onlyMine: boolean,
+): Promise<{ ok: true; clearedPosts: number; archivedLeads: number; cleared: number }> {
+  return clearBoardStage(userId, role, "draft", onlyMine);
 }
 
 /** Takes a published or scheduled article off the site and returns it to Draft. Editors and above only. */

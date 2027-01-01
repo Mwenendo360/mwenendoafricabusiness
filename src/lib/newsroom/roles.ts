@@ -95,6 +95,7 @@ export function boardColumn(
 /** The sections of the newsroom, in the order of the navigation rail, each with the least it asks of a person. */
 export const NEWSROOM_SECTIONS = [
   { id: "Editorial", label: "Editorial", group: "Editorial", needs: "writeDrafts" },
+  { id: "Agent", label: "Media Agent", group: "Editorial", needs: "intelligence" },
   { id: "Gallery", label: "Picture gallery", group: "Media", needs: "mediaDesk" },
   { id: "TV", label: "Mwenendo TV", group: "Media", needs: "mediaDesk" },
   { id: "Distribution", label: "Distribution", group: "Publishing", needs: "distribution" },
@@ -138,6 +139,29 @@ export const SECTION_VIEWS = {
         "Published and live scheduled articles. Recall sends a story back to Draft under In progress.",
     },
   ],
+  Agent: [
+    {
+      id: "overview",
+      label: "Overview",
+      needs: "intelligence",
+      blurb:
+        "Connected external AI models, end-to-end pipeline flow, daily pace and newsroom handoffs.",
+    },
+    {
+      id: "queues",
+      label: "Shared queues",
+      needs: "intelligence",
+      blurb:
+        "Live intelligence, triage, writing and visual queues exchanged between external AI models and the desk.",
+    },
+    {
+      id: "connect",
+      label: "Connect models",
+      needs: "intelligence",
+      blurb:
+        "Connect Gemini, ChatGPT, Claude, Grok or any MCP-compatible model to the shared newsroom workflow.",
+    },
+  ],
   Distribution: [
     { id: "queue", label: "Queue" },
     { id: "repeats", label: "Repeat schedules" },
@@ -163,10 +187,7 @@ export const VIEW_TABS = {
     { id: "board", label: "Board", needs: "writeDrafts" },
     { id: "leads", label: "Active & blocked leads", needs: "intelligence" },
   ],
-  status: [
-    { id: "feed", label: "Feed and assistants" },
-    { id: "coverage", label: "Section coverage" },
-  ],
+  status: [{ id: "coverage", label: "Section coverage" }],
   sources: [
     { id: "list", label: "Source list" },
     { id: "channels", label: "Channels" },
@@ -215,7 +236,7 @@ const MOVED_DESK_VIEW: Record<string, MovedTarget> = {
   trends: { section: "Editorial", view: "discover", tab: "trends" },
   leads: { section: "Editorial", view: "progress", tab: "leads" },
   stories: { section: "Editorial", view: "write", tab: "format" },
-  status: { section: "Settings", view: "status" },
+  status: { section: "Agent", view: "overview" },
   sources: { section: "Settings", view: "sources" },
 };
 

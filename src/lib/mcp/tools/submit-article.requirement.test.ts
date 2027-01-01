@@ -6,7 +6,37 @@ import { z } from "zod";
 const state = vi.hoisted(() => ({
   posts: [] as Array<Record<string, unknown>>,
   saved: [] as Array<Record<string, unknown>>,
+  updated: [] as Array<Record<string, unknown>>,
+  priorDraft: null as Record<string, unknown> | null,
+  orExprs: [] as string[],
   denied: false,
+  libraryHits: [] as Array<{
+    asset_url: string;
+    headline: string;
+    story_id: string;
+    published_at: string | null;
+    reusable: boolean;
+    reason: string;
+  }>,
+  galleryHits: [] as Array<{
+    id: string;
+    url: string;
+    type: "ai" | "photo" | "collage";
+    kind: string;
+    alt: string;
+    caption: string;
+    credit: string;
+    created_at: string;
+  }>,
+  hasGemini: false,
+  generatedCover: null as null | {
+    url: string;
+    path: string;
+    composed: boolean;
+    alt: string;
+    caption: string;
+  },
+  generateCalls: 0,
 }));
 
 vi.mock("../firebase", async (importOriginal) => {
@@ -18,6 +48,31 @@ vi.mock("@/lib/firebase/db.server", () => ({
     return database();
   },
 }));
+vi.mock("@/lib/newsroom/visual-assets.server", () => ({
+  searchImageLibrary: async () => state.libraryHits,
+  archiveExternalImage: async ({ url }: { url: string }) => url,
+}));
+vi.mock("@/lib/newsroom/image-picker.server", () => ({
+  loadImagePicker: async () => state.galleryHits,
+}));
+vi.mock("@/lib/gemini/server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/gemini/server")>();
+  return {
+    ...actual,
+    hasGeminiApiKey: () => state.hasGemini,
+  };
+});
+vi.mock("@/lib/newsroom/cover.server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/newsroom/cover.server")>();
+  return {
+    ...actual,
+    brandArticleCover: async ({ url }: { url: string }) => url,
+    generateNewsroomCover: async () => {
+      state.generateCalls += 1;
+      return state.generatedCover;
+    },
+  };
+});
 
 function database() {
   return {
@@ -44,10 +99,16 @@ function database() {
         in: () => chain,
         not: () => chain,
         gte: () => chain,
-        or: () => chain,
+        or: (expr: string) => {
+          state.orExprs.push(expr);
+          return chain;
+        },
         order: () => chain,
         limit: () => chain,
-        maybeSingle: async () => ({ data: null, error: null }),
+        maybeSingle: async () => ({
+          data: table === "news_posts" && columns.includes("author_uid") ? state.priorDraft : null,
+          error: null,
+        }),
         single: async () => response(),
         insert: (value: Record<string, unknown>) => {
           patch = value;
@@ -56,6 +117,7 @@ function database() {
         },
         update: (value: Record<string, unknown>) => {
           patch = value;
+          if (!state.denied) state.updated.push(value);
           return chain;
         },
         then: (resolve: (value: ReturnType<typeof response>) => unknown) =>
@@ -150,8 +212,16 @@ describe("Explained follow-ups can reuse a source without allowing repeat storie
         published_at: new Date().toISOString(),
       },
     ];
+    state.updated = [];
+    state.priorDraft = null;
+    state.orExprs = [];
     state.saved = [];
     state.denied = false;
+    state.libraryHits = [];
+    state.galleryHits = [];
+    state.hasGemini = false;
+    state.generatedCover = null;
+    state.generateCalls = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn(
@@ -160,14 +230,74 @@ describe("Explained follow-ups can reuse a source without allowing repeat storie
     );
   });
 
-  it("An editor can file the distinct Buffett retrospective with an explanation and the same source", async () => {
+  it("An editor can file the distinct Buffett retrospective straight to READY with the same source", async () => {
     const result = await file({ followup_note: note });
-    expect(result.structuredContent).toMatchObject({ filed: true, published: false });
+    expect(result.structuredContent).toMatchObject({
+      filed: true,
+      published: false,
+      stage: "ready",
+      cover_source: "missing",
+      article: { status: "review", desk_stage: "ready" },
+    });
     expect(state.saved[0]?.["duplicate_cleared_note"]).toContain(note);
     expect(state.saved[0]?.["duplicate_cleared_note"]).toContain(
       "https://mwenendoafrica.business/earlier-report",
     );
-    expect(state.saved[0]?.["status"]).toBe("draft");
+    expect(state.saved[0]?.["status"]).toBe("review");
+    expect(state.saved[0]?.["desk_stage"]).toBe("ready");
+  });
+
+  it("Attaches a relevant existing Gallery image when cover_image_url is missing", async () => {
+    state.galleryHits = [
+      {
+        id: "gal-1",
+        url: "https://mwenendoafrica.business/api/public/news-image/buffett-gallery.jpg",
+        type: "photo",
+        kind: "Uploaded photo",
+        alt: "Investor reviewing annual shareholder report",
+        caption: "Shareholder meeting documentation prepared for investors.",
+        credit: "Mwenendo Archive",
+        created_at: "2026-12-10T09:00:00.000Z",
+      },
+    ];
+    const result = await file({ followup_note: note });
+    expect(result.structuredContent).toMatchObject({
+      filed: true,
+      published: false,
+      stage: "ready",
+      cover_source: "gallery",
+    });
+    expect(state.saved[0]?.["status"]).toBe("review");
+    expect(state.saved[0]?.["desk_stage"]).toBe("ready");
+    expect(state.saved[0]?.["cover_image_url"]).toBe(
+      "https://mwenendoafrica.business/api/public/news-image/buffett-gallery.jpg",
+    );
+    expect(state.saved[0]?.["image_credit"]).toBe("Mwenendo Archive");
+    expect(state.generateCalls).toBe(0);
+  });
+
+  it("Falls back to in-app cover generation when no image is supplied and Gallery has no match", async () => {
+    state.hasGemini = true;
+    state.generatedCover = {
+      url: "https://mwenendoafrica.business/api/public/news-image/generated-cover.svg",
+      path: "editor-id/story/cover.svg",
+      composed: true,
+      alt: "Generated cover illustration",
+      caption: "Photo: Mwenendo AI",
+    };
+    const result = await file({ followup_note: note });
+    expect(result.structuredContent).toMatchObject({
+      filed: true,
+      published: false,
+      stage: "ready",
+      cover_source: "generated",
+    });
+    expect(state.generateCalls).toBe(1);
+    expect(state.saved[0]?.["status"]).toBe("review");
+    expect(state.saved[0]?.["desk_stage"]).toBe("ready");
+    expect(state.saved[0]?.["cover_image_url"]).toBe(
+      "https://mwenendoafrica.business/api/public/news-image/generated-cover.svg",
+    );
   });
 
   it("An editor cannot bypass a same-source rejection merely by selecting analysis", async () => {
@@ -232,7 +362,42 @@ describe("Explained follow-ups can reuse a source without allowing repeat storie
   it("An editor without article-writing access cannot save a follow-up", async () => {
     state.denied = true;
     const result = await file({ followup_note: note });
-    expect(result.structuredContent).toMatchObject({ filed: false, reason: "not_permitted" });
+    expect(result.structuredContent).toMatchObject({
+      filed: false,
+      reason: "not_permitted",
+      detail: "row-level security denied",
+    });
+    expect(result.content[0]?.text).toContain("row-level security denied");
     expect(state.saved).toHaveLength(0);
+  });
+
+  it("Does not attempt to overwrite another user's draft and checks both slug and id collisions", async () => {
+    state.priorDraft = {
+      id: "other-users-draft",
+      author_uid: "someone-else",
+      created_at_ts: new Date().toISOString(),
+    };
+    state.updated = [];
+    state.orExprs = [];
+    const result = await file({ followup_note: note });
+    expect(result.structuredContent).toMatchObject({ filed: true, stage: "ready" });
+    expect(state.updated).toHaveLength(0);
+    expect(state.saved).toHaveLength(1);
+    expect(state.orExprs.some((expr) => expr.includes("slug.eq.") && expr.includes("id.eq."))).toBe(
+      true,
+    );
+  });
+
+  it("Does not attempt to update a legacy draft missing created_at_ts", async () => {
+    state.priorDraft = {
+      id: "legacy-draft",
+      author_uid: "editor",
+      created_at_ts: null,
+    };
+    state.updated = [];
+    const result = await file({ followup_note: note });
+    expect(result.structuredContent).toMatchObject({ filed: true, stage: "ready" });
+    expect(state.updated).toHaveLength(0);
+    expect(state.saved).toHaveLength(1);
   });
 });

@@ -372,7 +372,7 @@ export default defineTool({
       const denied = /permission|row-level security/i.test(error.message);
       return fail(
         denied
-          ? "Not revised. This account cannot edit Mwenendo articles."
+          ? `Not revised. This account cannot edit Mwenendo articles (${error.message.slice(0, 200)}).`
           : `Could not revise: ${error.message}`,
         denied ? "not_permitted" : "error",
       );

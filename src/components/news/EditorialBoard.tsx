@@ -15,7 +15,7 @@ import {
   Zap,
 } from "lucide-react";
 import {
-  clearBoardDrafts,
+  clearBoardColumn,
   getBoard,
   moveBoardCard,
   recallBoardArticle,
@@ -50,18 +50,57 @@ const categoryLabel = (slug: string | null) =>
 const when = (iso: string | null) => (iso ? formatNairobiDateTime(iso) : "");
 
 type Move = { to: "draft" | "in_work" | "ready"; label: string; back?: boolean };
+type ClearableStage = "draft" | "in_work" | "ready" | "scheduled";
+
+const STAGE_LABELS: Record<ClearableStage, string> = {
+  draft: "Draft",
+  in_work: "In work",
+  ready: "Ready",
+  scheduled: "Scheduled",
+};
+
+const CLEARABLE_STAGES = new Set<BoardColumn>(["draft", "in_work", "ready", "scheduled"]);
 
 /** The moves a person may make from a column. Publishing and scheduling happen inside the article editor. */
 function movesFor(column: BoardColumn, role: NewsroomRole): Move[] {
   if (column === "draft") return [{ to: "in_work", label: "Start work" }];
   if (column === "in_work")
     return [
-      { to: "draft", label: "Back to draft", back: true },
+      { to: "draft", label: "Return to draft", back: true },
       { to: "ready", label: "Send to editors" },
     ];
   if (column === "ready" && can(role, "approve"))
-    return [{ to: "in_work", label: "Send back", back: true }];
+    return [{ to: "in_work", label: "Return to in work", back: true }];
+  if (column === "scheduled" && can(role, "approve"))
+    return [{ to: "ready", label: "Return to ready", back: true }];
   return [];
+}
+
+/** Previous stage move for pipeline leads displayed on the board. */
+function leadBackMoveFor(column: BoardColumn, role: NewsroomRole): Move | null {
+  if (!can(role, "approve")) return null;
+  if (column === "ready") return { to: "in_work", label: "Return to in work", back: true };
+  if (column === "in_work") return { to: "draft", label: "Return to draft", back: true };
+  return null;
+}
+
+function clearStageDescription(
+  stage: ClearableStage,
+  total: number,
+  includeLeads: boolean,
+): string {
+  const plural = total === 1 ? "" : "s";
+  const label = STAGE_LABELS[stage];
+  const others = BOARD_COLUMNS.filter((c) => c.id !== stage)
+    .map((c) => c.label)
+    .join(", ");
+  if (stage === "scheduled") {
+    return `All ${total} scheduled article${plural} in the Scheduled stage will be deleted. Items in ${others} will not be affected.`;
+  }
+  if (includeLeads) {
+    return `All ${total} item${plural} in the ${label} stage will be cleared: articles will be deleted and ${label}-stage pipeline leads will be archived. Items in ${others} will not be affected.`;
+  }
+  return `All ${total} of your article${plural} in the ${label} stage will be removed. This cannot be undone.`;
 }
 
 /** The newsroom workflow board: every article in Draft, In work, Ready, Scheduled or Published. */
@@ -91,8 +130,14 @@ export function EditorialBoard({
     void qc.invalidateQueries({ queryKey: ["newsroom-articles"] });
   };
   const move = useMutation({
-    mutationFn: (v: { id: string; to: Move["to"] }) => moveFn({ data: v }),
-    onSuccess: () => syncAll(),
+    mutationFn: (v: { id: string; to: Move["to"]; kind?: "post" | "lead"; back?: boolean }) =>
+      moveFn({ data: { id: v.id, to: v.to, kind: v.kind } }),
+    onSuccess: (_res, v) => {
+      if (v.back) {
+        toast.success(`Returned to ${STAGE_LABELS[v.to]}`);
+      }
+      syncAll();
+    },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Could not move the article"),
   });
   const publishLead = useMutation({
@@ -109,32 +154,35 @@ export function EditorialBoard({
   });
 
   const removeFn = useServerFn(removeBoardDraft);
-  const clearDraftsFn = useServerFn(clearBoardDrafts);
+  const clearColumnFn = useServerFn(clearBoardColumn);
   const recallFn = useServerFn(recallBoardArticle);
   // The article or stage an editor is about to remove, clear or recall; nothing happens until they confirm.
   const [ask, setAsk] = useState<
     | { kind: "remove" | "recall"; card: BoardCard }
-    | { kind: "clear_drafts"; total: number }
+    | { kind: "clear_stage"; stage: ClearableStage; total: number }
     | null
   >(null);
   const act = useMutation({
-    mutationFn: (v: { kind: "remove" | "recall"; id: string } | { kind: "clear_drafts" }) => {
-      if (v.kind === "clear_drafts") return clearDraftsFn({ data: { onlyMine } });
+    mutationFn: (
+      v: { kind: "remove" | "recall"; id: string } | { kind: "clear_stage"; stage: ClearableStage },
+    ) => {
+      if (v.kind === "clear_stage") return clearColumnFn({ data: { stage: v.stage, onlyMine } });
       return v.kind === "remove"
         ? removeFn({ data: { id: v.id } })
         : recallFn({ data: { id: v.id } });
     },
     onSuccess: (res, v) => {
       setAsk(null);
-      if (v.kind === "clear_drafts") {
+      if (v.kind === "clear_stage") {
+        const label = STAGE_LABELS[v.stage];
         const count =
           res && typeof res === "object" && "cleared" in res && typeof res.cleared === "number"
             ? res.cleared
             : 0;
         toast.success(
           count > 0
-            ? `Cleared ${count} item${count === 1 ? "" : "s"} from Draft`
-            : "Draft stage is already empty",
+            ? `Cleared ${count} item${count === 1 ? "" : "s"} from ${label}`
+            : `${label} stage is already empty`,
         );
       } else {
         toast.success(
@@ -149,8 +197,8 @@ export function EditorialBoard({
       toast.error(
         e instanceof Error
           ? e.message
-          : v.kind === "clear_drafts"
-            ? "Could not clear the Draft backlog"
+          : v.kind === "clear_stage"
+            ? `Could not clear the ${STAGE_LABELS[v.stage]} stage`
             : v.kind === "remove"
               ? "Could not remove the draft"
               : "Could not recall the article",
@@ -236,17 +284,26 @@ export function EditorialBoard({
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-xs font-bold uppercase tracking-wide">{col.label}</h2>
                     <div className="flex items-center gap-1.5">
-                      {col.id === "draft" && data.total > 0 && (
-                        <button
-                          type="button"
-                          disabled={act.isPending}
-                          onClick={() => setAsk({ kind: "clear_drafts", total: data.total })}
-                          className="inline-flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground hover:border-destructive/50 hover:text-destructive disabled:opacity-50"
-                        >
-                          <Trash2 className="h-2.5 w-2.5" />
-                          Clear all
-                        </button>
-                      )}
+                      {CLEARABLE_STAGES.has(col.id) &&
+                        data.total > 0 &&
+                        (col.id === "draft" || col.id === "in_work" || staff) && (
+                          <button
+                            type="button"
+                            disabled={act.isPending}
+                            aria-label={`Clear all ${col.label} items`}
+                            onClick={() =>
+                              setAsk({
+                                kind: "clear_stage",
+                                stage: col.id as ClearableStage,
+                                total: data.total,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground hover:border-destructive/50 hover:text-destructive disabled:opacity-50"
+                          >
+                            <Trash2 className="h-2.5 w-2.5" />
+                            Clear all
+                          </button>
+                        )}
                       <span className="rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold tabular-nums text-primary-foreground">
                         {data.total}
                       </span>
@@ -269,7 +326,9 @@ export function EditorialBoard({
                         role={role}
                         busy={move.isPending && move.variables?.id === card.id}
                         publishing={publishLead.isPending && publishLead.variables === card.id}
-                        onMove={(to) => move.mutate({ id: card.id, to })}
+                        onMove={(to, back) =>
+                          move.mutate({ id: card.id, to, kind: card.kind, back })
+                        }
                         onAsk={(kind) => setAsk({ kind, card })}
                         onPublishLead={() => publishLead.mutate(card.id)}
                       />
@@ -295,20 +354,18 @@ export function EditorialBoard({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {ask?.kind === "clear_drafts"
-                ? "Clear all Draft items?"
+              {ask?.kind === "clear_stage"
+                ? `Clear all ${STAGE_LABELS[ask.stage]} items?`
                 : ask?.kind === "remove"
                   ? "Remove this draft?"
                   : "Recall this article?"}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {ask?.kind === "clear_drafts"
-                ? staff && !onlyMine
-                  ? `All ${ask.total} item${ask.total === 1 ? "" : "s"} in the Draft stage will be cleared: draft articles will be deleted and unstarted pipeline leads will be archived. Items in In work, Ready, Scheduled and Published will not be affected.`
-                  : `All ${ask.total} of your draft article${ask.total === 1 ? "" : "s"} in the Draft stage will be removed. This cannot be undone.`
+              {ask?.kind === "clear_stage"
+                ? clearStageDescription(ask.stage, ask.total, staff && !onlyMine)
                 : ask?.kind === "remove"
                   ? `“${ask.card.title || "Untitled article"}” will be deleted for good. This cannot be undone.`
-                  : `“${ask?.card.title || "Untitled article"}” will come off the site straight away and return to In work, where it can be corrected and published again.`}
+                  : `“${ask?.card.title || "Untitled article"}” will come off the site straight away and return to Draft, where it can be corrected and published again.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -318,16 +375,16 @@ export function EditorialBoard({
               onClick={(e) => {
                 e.preventDefault();
                 if (!ask) return;
-                if (ask.kind === "clear_drafts") {
-                  act.mutate({ kind: "clear_drafts" });
+                if (ask.kind === "clear_stage") {
+                  act.mutate({ kind: "clear_stage", stage: ask.stage });
                 } else {
                   act.mutate({ kind: ask.kind, id: ask.card.id });
                 }
               }}
             >
               {act.isPending && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-              {ask?.kind === "clear_drafts"
-                ? "Clear all drafts"
+              {ask?.kind === "clear_stage"
+                ? `Clear all ${STAGE_LABELS[ask.stage]}`
                 : ask?.kind === "remove"
                   ? "Remove draft"
                   : "Recall article"}
@@ -354,15 +411,18 @@ function BoardCardItem({
   role: NewsroomRole;
   busy: boolean;
   publishing: boolean;
-  onMove: (to: Move["to"]) => void;
+  onMove: (to: Move["to"], back?: boolean) => void;
   onAsk: (kind: "remove" | "recall") => void;
   onPublishLead: () => void;
 }) {
   const staff = can(role, "editAnyArticle");
   const isLead = card.kind === "lead";
+  const leadBack = isLead ? leadBackMoveFor(column, role) : null;
   const needsAttention =
     isLead &&
-    (Boolean(card.needs_review) || card.lead_status === "needs_review" || card.lead_status === "failed");
+    (Boolean(card.needs_review) ||
+      card.lead_status === "needs_review" ||
+      card.lead_status === "failed");
   // A writer may open their own article until an editor has cleared it.
   const canOpen =
     !isLead && (staff || (card.mine && column !== "published" && column !== "scheduled"));
@@ -410,7 +470,9 @@ function BoardCardItem({
         <p className="mt-1 text-xs font-medium leading-snug">{card.title || "Untitled article"}</p>
       )}
       <p className="mt-1 text-[10px] text-muted-foreground">
-        {isLead && stepLabel ? <span className="font-semibold text-foreground/80">{stepLabel} · </span> : null}
+        {isLead && stepLabel ? (
+          <span className="font-semibold text-foreground/80">{stepLabel} · </span>
+        ) : null}
         {card.author_name ? `${card.author_name} · ` : ""}
         {when(
           column === "published" || column === "scheduled" ? card.published_at : card.updated_at,
@@ -424,6 +486,17 @@ function BoardCardItem({
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         {isLead ? (
           <>
+            {leadBack && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onMove(leadBack.to, true)}
+                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] font-semibold text-muted-foreground hover:bg-muted disabled:opacity-50"
+              >
+                <ArrowLeft className="h-3 w-3" />
+                {leadBack.label}
+              </button>
+            )}
             {staff && (
               <button
                 type="button"
@@ -455,7 +528,7 @@ function BoardCardItem({
                 key={m.to}
                 type="button"
                 disabled={busy}
-                onClick={() => onMove(m.to)}
+                onClick={() => onMove(m.to, m.back)}
                 className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-semibold disabled:opacity-50 ${m.back ? "border-border text-muted-foreground hover:bg-muted" : "border-primary/40 text-primary hover:bg-primary/10"}`}
               >
                 {m.back && <ArrowLeft className="h-3 w-3" />}

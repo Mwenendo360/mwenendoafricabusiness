@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireFirebaseAuth } from "@/lib/firebase/auth-middleware";
 import { newsroomRoleOf } from "./admin.server";
 import {
+  clearBoardStage,
   clearDraftColumn,
   loadBoard,
   moveCard,
@@ -30,12 +31,18 @@ export const getBoard = createServerFn({ method: "POST" })
 export const moveBoardCard = createServerFn({ method: "POST" })
   .middleware([requireFirebaseAuth])
   .inputValidator((d: unknown) =>
-    z.object({ id: z.string().min(1), to: z.enum(["draft", "in_work", "ready"]) }).parse(d),
+    z
+      .object({
+        id: z.string().min(1),
+        to: z.enum(["draft", "in_work", "ready"]),
+        kind: z.enum(["post", "lead"]).optional(),
+      })
+      .parse(d),
   )
   .handler(async ({ context, data }) => {
     const role = await newsroomRoleOf(context.userId, context.claims, context.db);
     if (!role) throw new Error("You need a newsroom role to move articles.");
-    return moveCard(context.userId, role, data.id, data.to, context.db);
+    return moveCard(context.userId, role, data.id, data.to, data.kind);
   });
 
 export const removeBoardDraft = createServerFn({ method: "POST" })
@@ -54,6 +61,22 @@ export const clearBoardDrafts = createServerFn({ method: "POST" })
     const role = await newsroomRoleOf(context.userId, context.claims, context.db);
     if (!role) throw new Error("You need a newsroom role to clear drafts.");
     return clearDraftColumn(context.userId, role, data.onlyMine);
+  });
+
+export const clearBoardColumn = createServerFn({ method: "POST" })
+  .middleware([requireFirebaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        stage: z.enum(["draft", "in_work", "ready", "scheduled"]),
+        onlyMine: z.boolean().default(false),
+      })
+      .parse(d),
+  )
+  .handler(async ({ context, data }) => {
+    const role = await newsroomRoleOf(context.userId, context.claims, context.db);
+    if (!role) throw new Error("You need a newsroom role to clear board stages.");
+    return clearBoardStage(context.userId, role, data.stage, data.onlyMine);
   });
 
 export const recallBoardArticle = createServerFn({ method: "POST" })

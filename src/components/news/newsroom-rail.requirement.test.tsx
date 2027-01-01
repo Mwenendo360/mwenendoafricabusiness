@@ -37,11 +37,12 @@ describe("People in the newsroom only see the tools for their role", () => {
     expect(rail.queryAllByRole("link")).toEqual([]);
   });
 
-  it("An editor's menu adds media and publishing but no Settings and no Team and roles", () => {
+  it("An editor's menu adds Media Agent below Editorial plus media and publishing, without Settings or Team", () => {
     const { rail } = openAs("editor");
     expect(rail.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
       "Collapse the menu",
       "Editorial",
+      "Media Agent",
       "Picture gallery",
       "Mwenendo TV",
       "Distribution",
@@ -76,6 +77,12 @@ describe("People in the newsroom only see the tools for their role", () => {
     expect(onSelect).toHaveBeenCalledWith("Editorial");
   });
 
+  it("Choosing Media Agent in the menu opens the integrated external AI service hub", () => {
+    const { rail, onSelect } = openAs("editor");
+    fireEvent.click(rail.getByRole("button", { name: "Media Agent" }));
+    expect(onSelect).toHaveBeenCalledWith("Agent");
+  });
+
   it("Role-filters Editorial views and tabs for writers vs editors", () => {
     expect(viewsFor("Editorial", "writer").map((v) => v.id)).toEqual([
       "write",
@@ -93,6 +100,9 @@ describe("People in the newsroom only see the tools for their role", () => {
     ]);
     expect(tabsFor("write", "editor").map((t) => t.id)).toEqual(["blank", "sources", "format"]);
     expect(tabsFor("progress", "editor").map((t) => t.id)).toEqual(["board", "leads"]);
+
+    expect(viewsFor("Agent", "editor").map((v) => v.id)).toEqual(["overview", "queues", "connect"]);
+    expect(viewsFor("Agent", "writer")).toEqual([]);
   });
 
   it("Maps legacy Board, Articles, and Desk links to their new merged homes", () => {
@@ -122,8 +132,8 @@ describe("People in the newsroom only see the tools for their role", () => {
     expect(viewFor("Settings", "Desk", "sources", "admin")).toBe("sources");
     expect(sectionFor("editor", "Desk", "sources")).toBe("Editorial");
 
-    expect(sectionFor("admin", "Desk", "status")).toBe("Settings");
-    expect(viewFor("Settings", "Desk", "status", "admin")).toBe("status");
+    expect(sectionFor("admin", "Desk", "status")).toBe("Agent");
+    expect(viewFor("Agent", "Desk", "status", "admin")).toBe("overview");
   });
 
   it("A writer starting a new article gets the editor only, even on the address of the source tools", () => {

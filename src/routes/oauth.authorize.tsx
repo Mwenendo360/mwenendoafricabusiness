@@ -35,13 +35,14 @@ function parseOAuthSearch(search: string): OAuthParams {
 
 function clientDisplayName(clientId: string, redirectUri: string): string {
   const combined = `${clientId} ${redirectUri}`.toLowerCase();
+  if (/gemini|google-ai|aistudio|deepmind/.test(combined)) return "Gemini";
   if (/chatgpt|openai/.test(combined)) return "ChatGPT";
   if (/claude|anthropic/.test(combined)) return "Claude";
   if (/grok|x\.ai|xai/.test(combined)) return "Grok";
   try {
     return new URL(redirectUri).hostname;
   } catch {
-    return clientId || "External AI Assistant";
+    return clientId || "External AI Model";
   }
 }
 

@@ -116,6 +116,7 @@ export function inferClientSlug(
   clientId?: string | null,
 ): string {
   const combined = `${clientName ?? ""} ${redirectUri ?? ""} ${clientId ?? ""}`.toLowerCase();
+  if (/gemini|google-ai|aistudio|deepmind/i.test(combined)) return "gemini";
   if (/chatgpt|openai/i.test(combined)) return "chatgpt";
   if (/claude|anthropic/i.test(combined)) return "claude";
   if (/grok|x\.ai|xai/i.test(combined)) return "grok";

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   BarChart3,
+  Bot,
   ChevronsLeft,
   ChevronsRight,
   ImageIcon,
@@ -22,6 +23,7 @@ import {
 
 const ICON: Record<NewsroomSectionId, LucideIcon> = {
   Editorial: Newspaper,
+  Agent: Bot,
   Gallery: ImageIcon,
   TV: Tv,
   Distribution: Share2,

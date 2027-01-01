@@ -87,7 +87,7 @@ import { createPost } from "@/lib/news-posts.functions";
 import { AiCostPanel } from "@/components/news/AiCostPanel";
 import { AiUsageMonitor } from "@/components/news/AiUsageMonitor";
 import { VisualCostPanel } from "@/components/news/VisualCostPanel";
-import { FeedStatusPanel } from "@/components/news/FeedStatusPanel";
+import { MediaAgentHub } from "@/components/news/MediaAgentHub";
 import { OperatingModeBadge } from "@/components/news/OperatingModeBadge";
 import { DeskIncoming, SubTabs } from "@/components/news/DeskIncoming";
 import { setSourceControls } from "@/lib/newsroom/radar.functions";
@@ -95,10 +95,7 @@ import { ExtractionHealthMonitor } from "@/components/news/ExtractionHealthMonit
 
 import type { AiCostConfig } from "@/lib/newsroom/ai-cost";
 import type { AutoPostConfig } from "@/lib/newsroom/config";
-import {
-  StartStoryPanel,
-  MyStoriesPanel,
-} from "@/components/news/StoryDeskPanel";
+import { StartStoryPanel, MyStoriesPanel } from "@/components/news/StoryDeskPanel";
 import { IntakePanel } from "@/components/news/IntakePanel";
 import { PostEditorForm } from "@/components/news/PostEditorForm";
 import { SourceMonitorPanel } from "@/components/news/SourceMonitorPanel";
@@ -169,7 +166,13 @@ function ViewTabs({
     <div className="space-y-2">
       <div
         role="tablist"
-        aria-label={section === "Editorial" ? "Editorial workspace views" : "Distribution views"}
+        aria-label={
+          section === "Editorial"
+            ? "Editorial workspace views"
+            : section === "Agent"
+              ? "Media Agent views"
+              : "Distribution views"
+        }
         className="flex flex-wrap items-center gap-1 rounded-2xl border border-border bg-card p-1.5 shadow-soft"
       >
         {views.map((v, idx) => (
@@ -246,7 +249,7 @@ const SETTINGS_SECTIONS = [
   {
     id: "status",
     label: "Desk status",
-    description: "Feed freshness, assistants and section coverage.",
+    description: "Section coverage and topic balance.",
     icon: Activity,
   },
 ] as const;
@@ -600,9 +603,7 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
       );
     },
     onError: (e: unknown) =>
-      toast.error(
-        e instanceof Error ? e.message : "Could not clear the Discover & Prepare panel.",
-      ),
+      toast.error(e instanceof Error ? e.message : "Could not clear the Discover & Prepare panel."),
   });
   const clearWriteFn = useServerFn(clearWriteStage);
   const clearWriteM = useMutation({
@@ -1009,9 +1010,11 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                                 : "Stop all pending writing tasks and shelve every story in this panel"
                             }
                           >
-                            {(stage.id === "prepare"
-                              ? clearPrepareM.isPending
-                              : clearWriteM.isPending) ? (
+                            {(
+                              stage.id === "prepare"
+                                ? clearPrepareM.isPending
+                                : clearWriteM.isPending
+                            ) ? (
                               <Loader2 className="h-3 w-3 animate-spin" />
                             ) : (
                               <Trash2 className="h-3 w-3" />
@@ -1036,7 +1039,7 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                           <p className="font-semibold">
                             {(cfg.operating_mode ?? "autonomous") === "manual"
                               ? "Auto-reading & writing paused (manual mode)"
-                              : "Auto-writing paused (external agent mode)"}
+                              : "Auto-writing paused (external AI mode)"}
                           </p>
                           <p className="mt-0.5 leading-snug opacity-90">
                             Leads wait here instead of reading source articles, gathering
@@ -1068,10 +1071,10 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                       (cfg.writer_mode ?? "internal") !== "internal" &&
                       (byStage[stage.id]?.length ?? 0) > 0 && (
                         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-800 dark:text-amber-300">
-                          <p className="font-semibold">Auto-writing is paused (agent mode)</p>
+                          <p className="font-semibold">Auto-writing is paused (external AI mode)</p>
                           <p className="mt-0.5 leading-snug opacity-90">
-                            Writer is set to the external Mwenendo Media agent, so verified stories
-                            wait here instead of drafting and publishing automatically.
+                            Writer is set to connected external AI models (MCP), so verified stories
+                            wait here for Media Agent pickup instead of drafting automatically.
                           </p>
                           <button
                             onClick={async () => {
@@ -1283,9 +1286,7 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
-                  <AlertDialogCancel
-                    disabled={clearPrepareM.isPending || clearWriteM.isPending}
-                  >
+                  <AlertDialogCancel disabled={clearPrepareM.isPending || clearWriteM.isPending}>
                     Cancel
                   </AlertDialogCancel>
                   <AlertDialogAction
@@ -1305,6 +1306,23 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
               </AlertDialogContent>
             </AlertDialog>
           </>
+        )}
+
+        {tab === "Agent" && (
+          <div className="space-y-4">
+            <ViewTabs section="Agent" view={view} role={role} onOpen={(v) => setTab("Agent", v)} />
+            <MediaAgentHub
+              view={view}
+              canManageSettings={isAdministrator}
+              writerMode={cfg.writer_mode ?? "internal"}
+              operatingMode={cfg.operating_mode ?? "autonomous"}
+              onChangeWriterMode={
+                isAdministrator ? (mode) => patchConfig({ writer_mode: mode }) : undefined
+              }
+              savingWriterMode={saveM.isPending}
+              onNavigate={(section, v, t) => setTab(section, v, t)}
+            />
+          </div>
         )}
 
         {tab === "Distribution" && (
@@ -1511,640 +1529,668 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
         {tab === "TV" && <TvDeskPanel />}
         {tab === "Team" && <TeamRolesPanel />}
 
-        {tab === "Settings" && (() => {
-          const activeSettingsSection: SettingsSection = SETTINGS_SECTIONS.some(
-            (s) => s.id === view,
-          )
-            ? (view as SettingsSection)
-            : settingsSection;
-          return (
-          <div className="font-newsroom">
-            <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[17rem_minmax(0,1fr)] lg:items-start">
-              <nav aria-label="Settings sections" className="lg:sticky lg:top-5">
-                <p className="hidden px-1 pb-2 text-[11px] font-semibold text-muted-foreground lg:block">
-                  Changes save as you make them
-                </p>
-                <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1 lg:block lg:space-y-2 lg:overflow-visible lg:pb-0">
-                  {SETTINGS_SECTIONS.map((section) => {
-                    const Icon = section.icon;
-                    const active = activeSettingsSection === section.id;
-                    return (
-                      <button
-                        key={section.id}
-                        type="button"
-                        onClick={() => {
-                          setSettingsSection(section.id);
-                          setTab(
-                            "Settings",
-                            section.id,
-                            section.id === "sources"
-                              ? "list"
-                              : section.id === "status"
-                                ? "feed"
-                                : undefined,
-                          );
-                        }}
-                        aria-current={active ? "page" : undefined}
-                        className={`flex min-w-max items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition lg:w-full lg:min-w-0 lg:items-start lg:p-3 ${
-                          active
-                            ? "border-brand bg-brand/5 shadow-soft"
-                            : "border-border bg-card hover:border-brand/40 hover:bg-muted/50"
-                        }`}
-                      >
-                        <span
-                          className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${active ? "bg-brand text-brand-foreground" : "bg-muted text-muted-foreground"}`}
-                        >
-                          <Icon className="h-4 w-4" />
-                        </span>
-                        <span className="min-w-0">
-                          <span
-                            className={`block text-sm font-semibold ${active ? "text-brand" : "text-foreground"}`}
-                          >
-                            {section.label}
-                          </span>
-                          <span className="mt-0.5 hidden text-[11px] leading-snug text-muted-foreground lg:block">
-                            {section.description}
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </nav>
-
-              <section className="min-w-0">
-                <header className="border-b border-border pb-3">
-                  <h2 className="font-display text-xl font-bold text-foreground sm:text-2xl">
-                    {
-                      SETTINGS_SECTIONS.find((section) => section.id === activeSettingsSection)
-                        ?.label
-                    }
-                  </h2>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {
-                      SETTINGS_SECTIONS.find((section) => section.id === activeSettingsSection)
-                        ?.description
-                    }
-                  </p>
-                </header>
-
-                <div className="pt-4">
-                  {activeSettingsSection === "operating" && (
-                    <Card title="Operating model" icon={Bot}>
-                      <Row label="Master operating mode">
-                        <select
-                          value={cfg.operating_mode ?? "autonomous"}
-                          onChange={(e) => {
-                            const nextMode = e.target.value as NewsroomConfig["operating_mode"];
-                            saveM.mutate({
-                              enabled: nextMode !== "manual",
-                              config: { operating_mode: nextMode },
-                            });
-                          }}
-                          className="select-base"
-                          aria-label="Master operating mode"
-                        >
-                          <option value="autonomous">
-                            Fully Autonomous: discover, write and publish automatically
-                          </option>
-                          <option value="hybrid">
-                            Hybrid: AI drafts and holds for editor approval
-                          </option>
-                          <option value="manual">
-                            Manual: engine paused, human editorial only
-                          </option>
-                          {cfg.operating_mode === "assisted" && (
-                            <option value="assisted">Assisted: hold for editor approval</option>
-                          )}
-                        </select>
-                      </Row>
-                      <p className="pb-1 text-[11px] text-muted-foreground">
-                        The older switches below and in Social can only make the newsroom stricter.
-                        Changing the mode never alters work already queued.
-                      </p>
-                      <OperatingModeBadge
-                        config={cfg}
-                        onSelectMode={(mode) =>
-                          saveM.mutate({
-                            enabled: mode !== "manual",
-                            config: { operating_mode: mode },
-                          })
-                        }
-                        disabled={saveM.isPending}
-                      />
-                      <Row label="Autonomous engine">
-                        <select
-                          value={cfg.autonomous_mode ?? "full_news"}
-                          onChange={(e) =>
-                            patchConfig({
-                              autonomous_mode: e.target.value as NewsroomConfig["autonomous_mode"],
-                            })
-                          }
-                          className="select-base"
-                        >
-                          {AUTONOMOUS_MODES.map((m) => (
-                            <option key={m.value} value={m.value}>
-                              {m.label}
-                            </option>
-                          ))}
-                        </select>
-                      </Row>
-                      <Row label="Who writes the articles">
-                        <select
-                          value={cfg.writer_mode ?? "internal"}
-                          onChange={(e) =>
-                            patchConfig({
-                              writer_mode: e.target.value as NewsroomConfig["writer_mode"],
-                            })
-                          }
-                          className="select-base"
-                        >
-                          <option value="agent">Mwenendo Media agent (no AI credits)</option>
-                          <option value="internal">In-app AI writer (spends AI credits)</option>
-                        </select>
-                      </Row>
-                      <p className="pb-1 text-[11px] text-muted-foreground">
-                        With the agent as writer, a verified story waits in Write as an assignment
-                        for the connected agent or the manual desk. With the in-app writer, the
-                        newsroom drafts it itself as soon as the facts are verified.
-                      </p>
-
-                      <Row label="Minimum Publishability Score (%)">
-                        <input
-                          type="number"
-                          min={50}
-                          max={100}
-                          defaultValue={cfg.publishability_min_score ?? 70}
-                          onBlur={(e) =>
-                            patchConfig({
-                              publishability_min_score: Math.min(
-                                100,
-                                Math.max(50, Number(e.target.value) || 70),
-                              ),
-                            })
-                          }
-                          className="input-base w-24"
-                          aria-label="Minimum Publishability Score"
-                        />
-                      </Row>
-                      <p className="pb-1 text-[11px] text-muted-foreground">
-                        Stories at or above this score publish automatically; lower scores wait for
-                        an editor. Range 50 to 100, default 70.
-                      </p>
-                      <Row label="Internal linking to past coverage">
-                        <label className="flex items-center gap-2 text-xs">
-                          <input
-                            type="checkbox"
-                            checked={cfg.internal_linking_enabled !== false}
-                            onChange={(e) =>
-                              patchConfig({ internal_linking_enabled: e.target.checked })
-                            }
-                          />
-                          Enabled
-                        </label>
-                      </Row>
-                      <Row label="Max internal links per article">
-                        <input
-                          type="number"
-                          min={0}
-                          max={6}
-                          defaultValue={cfg.internal_links_max ?? 3}
-                          onBlur={(e) =>
-                            patchConfig({ internal_links_max: Number(e.target.value) })
-                          }
-                          className="input-base w-24"
-                        />
-                      </Row>
-                      <Row label="Listen to this article (free audio)">
-                        <label className="flex items-center gap-2 text-xs">
-                          <input
-                            type="checkbox"
-                            checked={cfg.article_audio_enabled !== false}
-                            onChange={(e) =>
-                              patchConfig({ article_audio_enabled: e.target.checked })
-                            }
-                          />
-                          Shown to readers
-                        </label>
-                      </Row>
-                      <Row label="Connected third-party keys">
-                        <div className="flex flex-wrap gap-2 text-xs">
-                          <span
-                            className={`rounded border px-2 py-0.5 font-medium ${
-                              automationData?.buffer_configured
-                                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                                : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+        {tab === "Settings" &&
+          (() => {
+            const activeSettingsSection: SettingsSection = SETTINGS_SECTIONS.some(
+              (s) => s.id === view,
+            )
+              ? (view as SettingsSection)
+              : settingsSection;
+            return (
+              <div className="font-newsroom">
+                <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[17rem_minmax(0,1fr)] lg:items-start">
+                  <nav aria-label="Settings sections" className="lg:sticky lg:top-5">
+                    <p className="hidden px-1 pb-2 text-[11px] font-semibold text-muted-foreground lg:block">
+                      Changes save as you make them
+                    </p>
+                    <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1 lg:block lg:space-y-2 lg:overflow-visible lg:pb-0">
+                      {SETTINGS_SECTIONS.map((section) => {
+                        const Icon = section.icon;
+                        const active = activeSettingsSection === section.id;
+                        return (
+                          <button
+                            key={section.id}
+                            type="button"
+                            onClick={() => {
+                              setSettingsSection(section.id);
+                              setTab(
+                                "Settings",
+                                section.id,
+                                section.id === "sources"
+                                  ? "list"
+                                  : section.id === "status"
+                                    ? "feed"
+                                    : undefined,
+                              );
+                            }}
+                            aria-current={active ? "page" : undefined}
+                            className={`flex min-w-max items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition lg:w-full lg:min-w-0 lg:items-start lg:p-3 ${
+                              active
+                                ? "border-brand bg-brand/5 shadow-soft"
+                                : "border-border bg-card hover:border-brand/40 hover:bg-muted/50"
                             }`}
                           >
-                            BUFFER:{" "}
-                            {automationData?.buffer_configured ? "Connected" : "Set BUFFER_API_KEY"}
-                          </span>
-                          <span
-                            className={`rounded border px-2 py-0.5 font-medium ${
-                              automationData?.did_configured
-                                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                                : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
-                            }`}
-                          >
-                            D-ID: {automationData?.did_configured ? "Connected" : "Set DID_API_KEY"}
-                          </span>
-                        </div>
-                      </Row>
-                    </Card>
-                  )}
-                  {activeSettingsSection === "costs" && (
-                    <div className="space-y-4">
-                      <AiCostPanel config={cfg.ai} onPatch={patchAiCost} />
-                      <AiUsageMonitor />
-                      <VisualCostPanel />
-                    </div>
-                  )}
-
-                  {activeSettingsSection === "discovery" && (
-                    <Card title="Discovery" icon={Radar}>
-                      <Row label="Discovery interval">
-                        <select
-                          value={cfg.discovery_interval_minutes}
-                          onChange={(e) =>
-                            patchConfig({ discovery_interval_minutes: Number(e.target.value) })
-                          }
-                          className="select-base"
-                        >
-                          {DISCOVERY_INTERVALS.map((i) => (
-                            <option key={i.value} value={i.value}>
-                              {i.label}
-                            </option>
-                          ))}
-                        </select>
-                      </Row>
-                      <Row label="Clear each lead within">
-                        <select
-                          value={cfg.lead_sla_minutes ?? 2}
-                          onChange={(e) =>
-                            patchConfig({ lead_sla_minutes: Number(e.target.value) })
-                          }
-                          className="select-base"
-                          title="Maximum time a lead may stay in research, writing or verification before it is force-cleared"
-                        >
-                          {LEAD_SLA_OPTIONS.map((o) => (
-                            <option key={o.value} value={o.value}>
-                              {o.label}
-                            </option>
-                          ))}
-                        </select>
-                      </Row>
-                      <Row label="Freshness window">
-                        <select
-                          value={cfg.freshness}
-                          onChange={(e) =>
-                            patchConfig({
-                              freshness: e.target.value as NewsroomConfig["freshness"],
-                            })
-                          }
-                          className="select-base"
-                        >
-                          {FRESHNESS_WINDOWS.map((f) => (
-                            <option key={f.value} value={f.value}>
-                              {f.label}
-                            </option>
-                          ))}
-                        </select>
-                      </Row>
-                      <Row label="Topics">
-                        <div className="flex flex-wrap gap-1.5">
-                          {NEWSROOM_TOPICS.map((t) => {
-                            const on = cfg.topics.includes(t);
-                            return (
-                              <button
-                                key={t}
-                                onClick={() =>
-                                  patchConfig({
-                                    topics: on
-                                      ? cfg.topics.filter((x) => x !== t)
-                                      : [...cfg.topics, t],
-                                  })
-                                }
-                                className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${on ? "bg-primary text-primary-foreground" : "border border-border bg-surface text-muted-foreground"}`}
+                            <span
+                              className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${active ? "bg-brand text-brand-foreground" : "bg-muted text-muted-foreground"}`}
+                            >
+                              <Icon className="h-4 w-4" />
+                            </span>
+                            <span className="min-w-0">
+                              <span
+                                className={`block text-sm font-semibold ${active ? "text-brand" : "text-foreground"}`}
                               >
-                                {t}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </Row>
-                      <Row label="Regions (comma separated)">
-                        <input
-                          defaultValue={cfg.regions.join(", ")}
-                          onBlur={(e) =>
-                            patchConfig({
-                              regions: e.target.value
-                                .split(",")
-                                .map((s) => s.trim().toUpperCase())
-                                .filter(Boolean),
-                            })
-                          }
-                          className="input-base"
-                        />
-                      </Row>
-                      <Row label="Max leads per discovery">
-                        <input
-                          type="number"
-                          min={1}
-                          max={50}
-                          defaultValue={cfg.max_leads_per_discovery}
-                          onBlur={(e) =>
-                            patchConfig({ max_leads_per_discovery: Number(e.target.value) })
-                          }
-                          className="input-base w-24"
-                        />
-                      </Row>
-                      <Row label="Target new leads per cycle">
-                        <input
-                          type="number"
-                          min={1}
-                          max={25}
-                          defaultValue={cfg.min_leads_per_cycle}
-                          onBlur={(e) =>
-                            patchConfig({ min_leads_per_cycle: Number(e.target.value) })
-                          }
-                          className="input-base w-24"
-                        />
-                      </Row>
-                      <Row label="Articles researched & written per cycle">
-                        <input
-                          type="number"
-                          min={1}
-                          max={10}
-                          defaultValue={cfg.max_leads_per_cycle}
-                          onBlur={(e) =>
-                            patchConfig({ max_leads_per_cycle: Number(e.target.value) })
-                          }
-                          className="input-base w-24"
-                        />
-                      </Row>
-                      <Row label="Local (Kenya) news ratio">
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="number"
-                            min={0}
-                            max={20}
-                            defaultValue={cfg.local_quota_num ?? 3}
-                            onBlur={(e) => patchConfig({ local_quota_num: Number(e.target.value) })}
-                            className="input-base w-20"
-                          />
-                          <span className="text-xs text-muted-foreground">of every</span>
-                          <input
-                            type="number"
-                            min={1}
-                            max={20}
-                            defaultValue={cfg.local_quota_den ?? 5}
-                            onBlur={(e) => patchConfig({ local_quota_den: Number(e.target.value) })}
-                            className="input-base w-20"
-                          />
-                          <span className="text-xs text-muted-foreground">published articles</span>
-                        </div>
-                      </Row>
-                      <Row label="Rotate under-covered topics first">
-                        <input
-                          type="checkbox"
-                          checked={cfg.topic_coverage_enabled !== false}
-                          onChange={(e) =>
-                            patchConfig({ topic_coverage_enabled: e.target.checked })
-                          }
-                          className="h-4 w-4 accent-[hsl(var(--primary))]"
-                        />
-                      </Row>
-                    </Card>
-                  )}
+                                {section.label}
+                              </span>
+                              <span className="mt-0.5 hidden text-[11px] leading-snug text-muted-foreground lg:block">
+                                {section.description}
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </nav>
 
-                  {activeSettingsSection === "standards" && (
-                    <div className="space-y-4">
-                      <Card title="Editorial learning" icon={Clock}>
-                        <Row label="Learn from past editorial decisions">
-                          <input
-                            type="checkbox"
-                            checked={cfg.learning_enabled !== false}
-                            onChange={(e) => patchConfig({ learning_enabled: e.target.checked })}
-                            className="h-4 w-4 accent-[hsl(var(--primary))]"
-                          />
-                        </Row>
-                        <p className="pt-1 text-[11px] text-muted-foreground">
-                          There is no separate review queue: stories move Discover → Write &amp;
-                          Verify → Publish automatically. Only stories that fail verification stop
-                          in the News desk, under Leads in progress, where they can be approved or
-                          rejected.
-                        </p>
-                      </Card>
+                  <section className="min-w-0">
+                    <header className="border-b border-border pb-3">
+                      <h2 className="font-display text-xl font-bold text-foreground sm:text-2xl">
+                        {
+                          SETTINGS_SECTIONS.find((section) => section.id === activeSettingsSection)
+                            ?.label
+                        }
+                      </h2>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {
+                          SETTINGS_SECTIONS.find((section) => section.id === activeSettingsSection)
+                            ?.description
+                        }
+                      </p>
+                    </header>
 
-                      <Card title="Confidence thresholds" icon={Activity}>
-                        {(
-                          [
-                            ["auto_publish_min", "Publish automatically at or above"],
-                            ["conditional_publish_min", "Conditional publish at or above"],
-                            ["human_review_min", "Human review at or above"],
-                          ] as const
-                        ).map(([k, label]) => (
-                          <Row key={k} label={label}>
+                    <div className="pt-4">
+                      {activeSettingsSection === "operating" && (
+                        <Card title="Operating model" icon={Bot}>
+                          <Row label="Master operating mode">
+                            <select
+                              value={cfg.operating_mode ?? "autonomous"}
+                              onChange={(e) => {
+                                const nextMode = e.target.value as NewsroomConfig["operating_mode"];
+                                saveM.mutate({
+                                  enabled: nextMode !== "manual",
+                                  config: { operating_mode: nextMode },
+                                });
+                              }}
+                              className="select-base"
+                              aria-label="Master operating mode"
+                            >
+                              <option value="autonomous">
+                                Fully Autonomous: discover, write and publish automatically
+                              </option>
+                              <option value="hybrid">
+                                Hybrid: AI drafts and holds for editor approval
+                              </option>
+                              <option value="manual">
+                                Manual: engine paused, human editorial only
+                              </option>
+                              {cfg.operating_mode === "assisted" && (
+                                <option value="assisted">Assisted: hold for editor approval</option>
+                              )}
+                            </select>
+                          </Row>
+                          <p className="pb-1 text-[11px] text-muted-foreground">
+                            The older switches below and in Social can only make the newsroom
+                            stricter. Changing the mode never alters work already queued.
+                          </p>
+                          <OperatingModeBadge
+                            config={cfg}
+                            onSelectMode={(mode) =>
+                              saveM.mutate({
+                                enabled: mode !== "manual",
+                                config: { operating_mode: mode },
+                              })
+                            }
+                            disabled={saveM.isPending}
+                          />
+                          <Row label="Autonomous engine">
+                            <select
+                              value={cfg.autonomous_mode ?? "full_news"}
+                              onChange={(e) =>
+                                patchConfig({
+                                  autonomous_mode: e.target
+                                    .value as NewsroomConfig["autonomous_mode"],
+                                })
+                              }
+                              className="select-base"
+                            >
+                              {AUTONOMOUS_MODES.map((m) => (
+                                <option key={m.value} value={m.value}>
+                                  {m.label}
+                                </option>
+                              ))}
+                            </select>
+                          </Row>
+                          <Row label="Who writes the articles">
+                            <select
+                              value={cfg.writer_mode ?? "internal"}
+                              onChange={(e) =>
+                                patchConfig({
+                                  writer_mode: e.target.value as NewsroomConfig["writer_mode"],
+                                })
+                              }
+                              className="select-base"
+                            >
+                              <option value="agent">
+                                Connected external AI models (MCP, no AI credits)
+                              </option>
+                              <option value="internal">In-app AI writer (spends AI credits)</option>
+                            </select>
+                          </Row>
+                          <p className="pb-1 text-[11px] text-muted-foreground">
+                            With connected external AI models (Gemini, ChatGPT, Claude, Grok and
+                            other MCP clients) as writer, a verified story waits in Media Agent and
+                            Write as an assignment. With the in-app writer, the newsroom drafts it
+                            automatically once facts are verified.
+                          </p>
+
+                          <Row label="Minimum Publishability Score (%)">
+                            <input
+                              type="number"
+                              min={50}
+                              max={100}
+                              defaultValue={cfg.publishability_min_score ?? 70}
+                              onBlur={(e) =>
+                                patchConfig({
+                                  publishability_min_score: Math.min(
+                                    100,
+                                    Math.max(50, Number(e.target.value) || 70),
+                                  ),
+                                })
+                              }
+                              className="input-base w-24"
+                              aria-label="Minimum Publishability Score"
+                            />
+                          </Row>
+                          <p className="pb-1 text-[11px] text-muted-foreground">
+                            Stories at or above this score publish automatically; lower scores wait
+                            for an editor. Range 50 to 100, default 70.
+                          </p>
+                          <Row label="Internal linking to past coverage">
+                            <label className="flex items-center gap-2 text-xs">
+                              <input
+                                type="checkbox"
+                                checked={cfg.internal_linking_enabled !== false}
+                                onChange={(e) =>
+                                  patchConfig({ internal_linking_enabled: e.target.checked })
+                                }
+                              />
+                              Enabled
+                            </label>
+                          </Row>
+                          <Row label="Max internal links per article">
                             <input
                               type="number"
                               min={0}
-                              max={100}
-                              defaultValue={cfg[k]}
+                              max={6}
+                              defaultValue={cfg.internal_links_max ?? 3}
                               onBlur={(e) =>
-                                patchConfig({
-                                  [k]: Number(e.target.value),
-                                } as Partial<NewsroomConfig>)
+                                patchConfig({ internal_links_max: Number(e.target.value) })
                               }
                               className="input-base w-24"
                             />
                           </Row>
-                        ))}
-                        <Row label="Minimum independent sources">
-                          <input
-                            type="number"
-                            min={1}
-                            max={5}
-                            defaultValue={cfg.require_min_independent_sources}
-                            onBlur={(e) =>
-                              patchConfig({
-                                require_min_independent_sources: Number(e.target.value),
-                              })
-                            }
-                            className="input-base w-24"
-                          />
-                        </Row>
-                      </Card>
-
-                      <Card title="High-risk protection" icon={ShieldAlert}>
-                        <div className="grid gap-1.5 sm:grid-cols-2">
-                          {HIGH_RISK_CATEGORIES.map((c) => {
-                            const on = cfg.high_risk_categories.includes(c.id);
-                            return (
-                              <label
-                                key={c.id}
-                                className="flex items-start gap-2 rounded-lg border border-border bg-surface p-2 text-xs"
+                          <Row label="Listen to this article (free audio)">
+                            <label className="flex items-center gap-2 text-xs">
+                              <input
+                                type="checkbox"
+                                checked={cfg.article_audio_enabled !== false}
+                                onChange={(e) =>
+                                  patchConfig({ article_audio_enabled: e.target.checked })
+                                }
+                              />
+                              Shown to readers
+                            </label>
+                          </Row>
+                          <Row label="Connected third-party keys">
+                            <div className="flex flex-wrap gap-2 text-xs">
+                              <span
+                                className={`rounded border px-2 py-0.5 font-medium ${
+                                  automationData?.buffer_configured
+                                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                                    : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                                }`}
                               >
-                                <input
-                                  type="checkbox"
-                                  checked={on}
-                                  onChange={() =>
-                                    patchConfig({
-                                      high_risk_categories: on
-                                        ? cfg.high_risk_categories.filter((x) => x !== c.id)
-                                        : [...cfg.high_risk_categories, c.id],
-                                    })
-                                  }
-                                  className="mt-0.5"
-                                />
-                                <span>{c.label}</span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </Card>
-                    </div>
-                  )}
-
-                  {activeSettingsSection === "style" && (
-                    <div className="space-y-4">
-                      <Card title="Editorial style" icon={Settings2}>
-                        <Row label="Language">
-                          <select
-                            value={cfg.language_style}
-                            onChange={(e) => patchConfig({ language_style: e.target.value })}
-                            className="select-base"
-                          >
-                            {LANGUAGE_STYLES.map((l) => (
-                              <option key={l.value} value={l.value}>
-                                {l.label}
-                              </option>
-                            ))}
-                          </select>
-                        </Row>
-                        <Row label="Allow opinion / analysis">
-                          <input
-                            type="checkbox"
-                            checked={cfg.allow_opinion}
-                            onChange={(e) => patchConfig({ allow_opinion: e.target.checked })}
-                          />
-                        </Row>
-                        <Row label="Monitor published stories for (hours)">
-                          <input
-                            type="number"
-                            min={1}
-                            max={168}
-                            defaultValue={cfg.monitor_hours}
-                            onBlur={(e) => patchConfig({ monitor_hours: Number(e.target.value) })}
-                            className="input-base w-24"
-                          />
-                        </Row>
-                        <Row label="Correction policy">
-                          <select
-                            value={cfg.correction_policy}
-                            onChange={(e) =>
-                              patchConfig({
-                                correction_policy: e.target
-                                  .value as NewsroomConfig["correction_policy"],
-                              })
-                            }
-                            className="select-base"
-                          >
-                            <option value="auto_update">Auto-update the published story</option>
-                            <option value="flag_only">Flag for a human only</option>
-                          </select>
-                        </Row>
-                      </Card>
-
-                      <div className="lg:col-span-2">
-                        <StyleGuideEditor
-                          initialValue={cfg.writing_style}
-                          onSave={(writing_style: string) => patchConfig({ writing_style })}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {activeSettingsSection === "sources" && (
-                    <div className="space-y-4">
-                      <SubTabs
-                        label="Source lists"
-                        tabs={VIEW_TABS.sources}
-                        active={deskTab}
-                        onOpen={(t) => setTab("Settings", "sources", t)}
-                      />
-                      {deskTab === "list" && (
-                        <SourcesTab
-                          sources={data.sources}
-                          onSave={(v) =>
-                            sourceFn({ data: v })
-                              .then(() => {
-                                invalidate();
-                                toast.success("Source saved");
-                              })
-                              .catch((e) => toast.error(e instanceof Error ? e.message : "Failed"))
-                          }
-                          onDelete={(id) =>
-                            delSourceFn({ data: { id } }).then(() => {
-                              invalidate();
-                              toast.success("Source removed");
-                            })
-                          }
-                          onControls={(v) =>
-                            sourceControlsFn({ data: v })
-                              .then(() => {
-                                invalidate();
-                                toast.success("Source updated");
-                              })
-                              .catch((e) => toast.error(e instanceof Error ? e.message : "Failed"))
-                          }
-                          onSync={() => syncSourcesM.mutate()}
-                          syncing={syncSourcesM.isPending}
-                          discoveryPaused={
-                            !data.settings.enabled ||
-                            data.settings.emergency_stop ||
-                            (cfg.autonomous_mode ?? "full_news") !== "full_news" ||
-                            cfg.operating_mode === "manual"
-                          }
-                          onEnableDiscovery={() =>
-                            saveM.mutate({
-                              enabled: true,
-                              emergency_stop: false,
-                              config: {
-                                autonomous_mode: "full_news",
-                                operating_mode: "autonomous",
-                              },
-                            })
-                          }
-                          enablingDiscovery={saveM.isPending}
-                        />
+                                BUFFER:{" "}
+                                {automationData?.buffer_configured
+                                  ? "Connected"
+                                  : "Set BUFFER_API_KEY"}
+                              </span>
+                              <span
+                                className={`rounded border px-2 py-0.5 font-medium ${
+                                  automationData?.did_configured
+                                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                                    : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                                }`}
+                              >
+                                D-ID:{" "}
+                                {automationData?.did_configured ? "Connected" : "Set DID_API_KEY"}
+                              </span>
+                            </div>
+                          </Row>
+                        </Card>
                       )}
-                      {deskTab === "channels" && <NewsroomRadar part="channels" />}
-                      {deskTab === "monitor" && <SourceMonitorPanel />}
-                      {deskTab === "extraction" && <ExtractionHealthMonitor />}
-                      {deskTab === "scoring" && <NewsroomRadar part="scoring" />}
-                    </div>
-                  )}
+                      {activeSettingsSection === "costs" && (
+                        <div className="space-y-4">
+                          <AiCostPanel config={cfg.ai} onPatch={patchAiCost} />
+                          <AiUsageMonitor />
+                          <VisualCostPanel />
+                        </div>
+                      )}
 
-                  {activeSettingsSection === "status" && (
-                    <div className="space-y-4">
-                      <SubTabs
-                        label="Desk status lists"
-                        tabs={VIEW_TABS.status}
-                        active={deskTab}
-                        onOpen={(t) => setTab("Settings", "status", t)}
-                      />
-                      {deskTab === "feed" && <FeedStatusPanel part="status" />}
-                      {deskTab === "coverage" && <NewsroomRadar part="coverage" />}
-                    </div>
-                  )}
+                      {activeSettingsSection === "discovery" && (
+                        <Card title="Discovery" icon={Radar}>
+                          <Row label="Discovery interval">
+                            <select
+                              value={cfg.discovery_interval_minutes}
+                              onChange={(e) =>
+                                patchConfig({ discovery_interval_minutes: Number(e.target.value) })
+                              }
+                              className="select-base"
+                            >
+                              {DISCOVERY_INTERVALS.map((i) => (
+                                <option key={i.value} value={i.value}>
+                                  {i.label}
+                                </option>
+                              ))}
+                            </select>
+                          </Row>
+                          <Row label="Clear each lead within">
+                            <select
+                              value={cfg.lead_sla_minutes ?? 2}
+                              onChange={(e) =>
+                                patchConfig({ lead_sla_minutes: Number(e.target.value) })
+                              }
+                              className="select-base"
+                              title="Maximum time a lead may stay in research, writing or verification before it is force-cleared"
+                            >
+                              {LEAD_SLA_OPTIONS.map((o) => (
+                                <option key={o.value} value={o.value}>
+                                  {o.label}
+                                </option>
+                              ))}
+                            </select>
+                          </Row>
+                          <Row label="Freshness window">
+                            <select
+                              value={cfg.freshness}
+                              onChange={(e) =>
+                                patchConfig({
+                                  freshness: e.target.value as NewsroomConfig["freshness"],
+                                })
+                              }
+                              className="select-base"
+                            >
+                              {FRESHNESS_WINDOWS.map((f) => (
+                                <option key={f.value} value={f.value}>
+                                  {f.label}
+                                </option>
+                              ))}
+                            </select>
+                          </Row>
+                          <Row label="Topics">
+                            <div className="flex flex-wrap gap-1.5">
+                              {NEWSROOM_TOPICS.map((t) => {
+                                const on = cfg.topics.includes(t);
+                                return (
+                                  <button
+                                    key={t}
+                                    onClick={() =>
+                                      patchConfig({
+                                        topics: on
+                                          ? cfg.topics.filter((x) => x !== t)
+                                          : [...cfg.topics, t],
+                                      })
+                                    }
+                                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${on ? "bg-primary text-primary-foreground" : "border border-border bg-surface text-muted-foreground"}`}
+                                  >
+                                    {t}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </Row>
+                          <Row label="Regions (comma separated)">
+                            <input
+                              defaultValue={cfg.regions.join(", ")}
+                              onBlur={(e) =>
+                                patchConfig({
+                                  regions: e.target.value
+                                    .split(",")
+                                    .map((s) => s.trim().toUpperCase())
+                                    .filter(Boolean),
+                                })
+                              }
+                              className="input-base"
+                            />
+                          </Row>
+                          <Row label="Max leads per discovery">
+                            <input
+                              type="number"
+                              min={1}
+                              max={50}
+                              defaultValue={cfg.max_leads_per_discovery}
+                              onBlur={(e) =>
+                                patchConfig({ max_leads_per_discovery: Number(e.target.value) })
+                              }
+                              className="input-base w-24"
+                            />
+                          </Row>
+                          <Row label="Target new leads per cycle">
+                            <input
+                              type="number"
+                              min={1}
+                              max={25}
+                              defaultValue={cfg.min_leads_per_cycle}
+                              onBlur={(e) =>
+                                patchConfig({ min_leads_per_cycle: Number(e.target.value) })
+                              }
+                              className="input-base w-24"
+                            />
+                          </Row>
+                          <Row label="Articles researched & written per cycle">
+                            <input
+                              type="number"
+                              min={1}
+                              max={10}
+                              defaultValue={cfg.max_leads_per_cycle}
+                              onBlur={(e) =>
+                                patchConfig({ max_leads_per_cycle: Number(e.target.value) })
+                              }
+                              className="input-base w-24"
+                            />
+                          </Row>
+                          <Row label="Local (Kenya) news ratio">
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="number"
+                                min={0}
+                                max={20}
+                                defaultValue={cfg.local_quota_num ?? 3}
+                                onBlur={(e) =>
+                                  patchConfig({ local_quota_num: Number(e.target.value) })
+                                }
+                                className="input-base w-20"
+                              />
+                              <span className="text-xs text-muted-foreground">of every</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={20}
+                                defaultValue={cfg.local_quota_den ?? 5}
+                                onBlur={(e) =>
+                                  patchConfig({ local_quota_den: Number(e.target.value) })
+                                }
+                                className="input-base w-20"
+                              />
+                              <span className="text-xs text-muted-foreground">
+                                published articles
+                              </span>
+                            </div>
+                          </Row>
+                          <Row label="Rotate under-covered topics first">
+                            <input
+                              type="checkbox"
+                              checked={cfg.topic_coverage_enabled !== false}
+                              onChange={(e) =>
+                                patchConfig({ topic_coverage_enabled: e.target.checked })
+                              }
+                              className="h-4 w-4 accent-[hsl(var(--primary))]"
+                            />
+                          </Row>
+                        </Card>
+                      )}
 
-                  {/* Activity runs in the background; no UI surface. */}
+                      {activeSettingsSection === "standards" && (
+                        <div className="space-y-4">
+                          <Card title="Editorial learning" icon={Clock}>
+                            <Row label="Learn from past editorial decisions">
+                              <input
+                                type="checkbox"
+                                checked={cfg.learning_enabled !== false}
+                                onChange={(e) =>
+                                  patchConfig({ learning_enabled: e.target.checked })
+                                }
+                                className="h-4 w-4 accent-[hsl(var(--primary))]"
+                              />
+                            </Row>
+                            <p className="pt-1 text-[11px] text-muted-foreground">
+                              There is no separate review queue: stories move Discover → Write &amp;
+                              Verify → Publish automatically. Only stories that fail verification
+                              stop in the News desk, under Leads in progress, where they can be
+                              approved or rejected.
+                            </p>
+                          </Card>
+
+                          <Card title="Confidence thresholds" icon={Activity}>
+                            {(
+                              [
+                                ["auto_publish_min", "Publish automatically at or above"],
+                                ["conditional_publish_min", "Conditional publish at or above"],
+                                ["human_review_min", "Human review at or above"],
+                              ] as const
+                            ).map(([k, label]) => (
+                              <Row key={k} label={label}>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={100}
+                                  defaultValue={cfg[k]}
+                                  onBlur={(e) =>
+                                    patchConfig({
+                                      [k]: Number(e.target.value),
+                                    } as Partial<NewsroomConfig>)
+                                  }
+                                  className="input-base w-24"
+                                />
+                              </Row>
+                            ))}
+                            <Row label="Minimum independent sources">
+                              <input
+                                type="number"
+                                min={1}
+                                max={5}
+                                defaultValue={cfg.require_min_independent_sources}
+                                onBlur={(e) =>
+                                  patchConfig({
+                                    require_min_independent_sources: Number(e.target.value),
+                                  })
+                                }
+                                className="input-base w-24"
+                              />
+                            </Row>
+                          </Card>
+
+                          <Card title="High-risk protection" icon={ShieldAlert}>
+                            <div className="grid gap-1.5 sm:grid-cols-2">
+                              {HIGH_RISK_CATEGORIES.map((c) => {
+                                const on = cfg.high_risk_categories.includes(c.id);
+                                return (
+                                  <label
+                                    key={c.id}
+                                    className="flex items-start gap-2 rounded-lg border border-border bg-surface p-2 text-xs"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={on}
+                                      onChange={() =>
+                                        patchConfig({
+                                          high_risk_categories: on
+                                            ? cfg.high_risk_categories.filter((x) => x !== c.id)
+                                            : [...cfg.high_risk_categories, c.id],
+                                        })
+                                      }
+                                      className="mt-0.5"
+                                    />
+                                    <span>{c.label}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </Card>
+                        </div>
+                      )}
+
+                      {activeSettingsSection === "style" && (
+                        <div className="space-y-4">
+                          <Card title="Editorial style" icon={Settings2}>
+                            <Row label="Language">
+                              <select
+                                value={cfg.language_style}
+                                onChange={(e) => patchConfig({ language_style: e.target.value })}
+                                className="select-base"
+                              >
+                                {LANGUAGE_STYLES.map((l) => (
+                                  <option key={l.value} value={l.value}>
+                                    {l.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </Row>
+                            <Row label="Allow opinion / analysis">
+                              <input
+                                type="checkbox"
+                                checked={cfg.allow_opinion}
+                                onChange={(e) => patchConfig({ allow_opinion: e.target.checked })}
+                              />
+                            </Row>
+                            <Row label="Monitor published stories for (hours)">
+                              <input
+                                type="number"
+                                min={1}
+                                max={168}
+                                defaultValue={cfg.monitor_hours}
+                                onBlur={(e) =>
+                                  patchConfig({ monitor_hours: Number(e.target.value) })
+                                }
+                                className="input-base w-24"
+                              />
+                            </Row>
+                            <Row label="Correction policy">
+                              <select
+                                value={cfg.correction_policy}
+                                onChange={(e) =>
+                                  patchConfig({
+                                    correction_policy: e.target
+                                      .value as NewsroomConfig["correction_policy"],
+                                  })
+                                }
+                                className="select-base"
+                              >
+                                <option value="auto_update">Auto-update the published story</option>
+                                <option value="flag_only">Flag for a human only</option>
+                              </select>
+                            </Row>
+                          </Card>
+
+                          <div className="lg:col-span-2">
+                            <StyleGuideEditor
+                              initialValue={cfg.writing_style}
+                              onSave={(writing_style: string) => patchConfig({ writing_style })}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {activeSettingsSection === "sources" && (
+                        <div className="space-y-4">
+                          <SubTabs
+                            label="Source lists"
+                            tabs={VIEW_TABS.sources}
+                            active={deskTab}
+                            onOpen={(t) => setTab("Settings", "sources", t)}
+                          />
+                          {deskTab === "list" && (
+                            <SourcesTab
+                              sources={data.sources}
+                              onSave={(v) =>
+                                sourceFn({ data: v })
+                                  .then(() => {
+                                    invalidate();
+                                    toast.success("Source saved");
+                                  })
+                                  .catch((e) =>
+                                    toast.error(e instanceof Error ? e.message : "Failed"),
+                                  )
+                              }
+                              onDelete={(id) =>
+                                delSourceFn({ data: { id } }).then(() => {
+                                  invalidate();
+                                  toast.success("Source removed");
+                                })
+                              }
+                              onControls={(v) =>
+                                sourceControlsFn({ data: v })
+                                  .then(() => {
+                                    invalidate();
+                                    toast.success("Source updated");
+                                  })
+                                  .catch((e) =>
+                                    toast.error(e instanceof Error ? e.message : "Failed"),
+                                  )
+                              }
+                              onSync={() => syncSourcesM.mutate()}
+                              syncing={syncSourcesM.isPending}
+                              discoveryPaused={
+                                !data.settings.enabled ||
+                                data.settings.emergency_stop ||
+                                (cfg.autonomous_mode ?? "full_news") !== "full_news" ||
+                                cfg.operating_mode === "manual"
+                              }
+                              onEnableDiscovery={() =>
+                                saveM.mutate({
+                                  enabled: true,
+                                  emergency_stop: false,
+                                  config: {
+                                    autonomous_mode: "full_news",
+                                    operating_mode: "autonomous",
+                                  },
+                                })
+                              }
+                              enablingDiscovery={saveM.isPending}
+                            />
+                          )}
+                          {deskTab === "channels" && <NewsroomRadar part="channels" />}
+                          {deskTab === "monitor" && <SourceMonitorPanel />}
+                          {deskTab === "extraction" && <ExtractionHealthMonitor />}
+                          {deskTab === "scoring" && <NewsroomRadar part="scoring" />}
+                        </div>
+                      )}
+
+                      {activeSettingsSection === "status" && (
+                        <div className="space-y-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface px-4 py-3 text-xs">
+                            <span className="text-muted-foreground">
+                              Connected external AI models, shared queues and feed health now live
+                              in Media Agent.
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setTab("Agent", "overview")}
+                              className="font-semibold text-primary hover:underline"
+                            >
+                              Open Media Agent →
+                            </button>
+                          </div>
+                          <NewsroomRadar part="coverage" />
+                        </div>
+                      )}
+
+                      {/* Activity runs in the background; no UI surface. */}
+                    </div>
+                  </section>
                 </div>
-              </section>
-            </div>
-          </div>
-          );
-        })()}
+              </div>
+            );
+          })()}
 
         {tab === "Distribution" && view === "queue" && (
           <div className="space-y-4">
