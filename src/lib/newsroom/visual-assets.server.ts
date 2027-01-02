@@ -172,27 +172,55 @@ export async function searchImageLibrary(query: string, limit = 8): Promise<Libr
     // Substring matching pairs unrelated stories ("SHA" inside another word).
     // Only whole-word matches count.
     const boundary = new RegExp(`\\b${q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
-    for (const r of rows) {
+    const candidates = rows.filter((r) => {
       const url = String(r.cover_image_url ?? "");
-      if (!url || url.includes("mwenendo-social-card")) continue;
-      if (!boundary.test(`${r.headline ?? ""} ${r.title ?? ""}`)) continue;
+      if (!url || url.includes("mwenendo-social-card")) return false;
+      return boundary.test(`${r.headline ?? ""} ${r.title ?? ""}`);
+    });
+    if (candidates.length === 0) return [];
 
-      const { data: assets } = await firestoreAdmin
+    const candidateUrls = Array.from(
+      new Set(candidates.map((c) => String(c.cover_image_url ?? "")).filter(Boolean)),
+    ).slice(0, 30);
+
+    const [{ data: assetRows }, { data: retiredGalleryRows }] = await Promise.all([
+      firestoreAdmin
         .from("newsroom_visual_assets")
-        .select("reuse_log, retired")
-        .eq("asset_url", url)
-        .limit(1);
-      // Editors retire low-quality pictures in the CMS gallery: never offer them again.
-      if (((assets ?? [])[0] as { retired?: boolean } | undefined)?.retired) continue;
-      const { data: retiredUpload } = await firestoreAdmin
+        .select("asset_url, reuse_log, retired")
+        .in("asset_url", candidateUrls),
+      firestoreAdmin
         .from("news_media_gallery")
-        .select("id")
+        .select("storage_path")
         .eq("retired", true)
-        .like("storage_path", `%${url.split("/").pop() ?? "__none__"}`)
-        .limit(1);
-      if ((retiredUpload ?? []).length) continue;
-      const log =
-        ((assets ?? [])[0] as { reuse_log?: string[] | null } | undefined)?.reuse_log ?? [];
+        .limit(300),
+    ]);
+
+    const assetByUrl = new Map<
+      string,
+      { asset_url?: string; retired?: boolean; reuse_log?: string[] | null }
+    >();
+    for (const a of (assetRows ?? []) as Array<{
+      asset_url?: string;
+      retired?: boolean;
+      reuse_log?: string[] | null;
+    }>) {
+      if (a.asset_url && !assetByUrl.has(a.asset_url)) {
+        assetByUrl.set(a.asset_url, a);
+      }
+    }
+
+    const retiredPaths = ((retiredGalleryRows ?? []) as Array<{ storage_path?: string | null }>)
+      .map((g) => String(g.storage_path ?? ""))
+      .filter(Boolean);
+
+    for (const r of candidates) {
+      const url = String(r.cover_image_url ?? "");
+      const asset = assetByUrl.get(url);
+      // Editors retire low-quality pictures in the CMS gallery: never offer them again.
+      if (asset?.retired) continue;
+      const tail = url.split("/").pop() ?? "__none__";
+      if (tail !== "__none__" && retiredPaths.some((p) => p.endsWith(tail))) continue;
+      const log = asset?.reuse_log ?? [];
       const ok = reuseAllowed(log);
       out.push({
         asset_url: url,

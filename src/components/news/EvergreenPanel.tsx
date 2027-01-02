@@ -276,8 +276,9 @@ export function EvergreenPanel() {
   const q = useQuery({
     queryKey: ["evergreen-dashboard"],
     queryFn: () => dashFn(),
-    refetchInterval: 60_000,
-    staleTime: 45_000,
+    refetchInterval: 300_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
   const invalidate = () => qc.invalidateQueries({ queryKey: ["evergreen-dashboard"] });
 

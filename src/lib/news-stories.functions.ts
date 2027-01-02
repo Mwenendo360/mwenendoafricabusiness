@@ -12,6 +12,7 @@ import { normaliseBritishSpelling } from "./newsroom/editorial-text";
 import {
   MIN_ARTICLE_PARAGRAPHS,
   MIN_ARTICLE_WORDS,
+  MIN_PARAGRAPHS_PER_SUBHEADING,
   articleWordCount,
   checkStructure,
   highlightsCiteSource,
@@ -19,6 +20,7 @@ import {
   longUnbrokenSections,
   oversizedSubheadings,
   proseParagraphCount,
+  thinSubheadingSections,
   vagueSourceAttributions,
   visualBeforeIntroOrPara2,
 } from "./newsroom/structure-guard";
@@ -37,7 +39,9 @@ async function scrubEditorialCopy(value: string | null | undefined): Promise<str
 
 // ─── Gemini AI helpers ────────────────────────────────────────────────────
 function resolveStoryModel(model?: string): string {
-  const clean = String(model ?? "").trim().toLowerCase();
+  const clean = String(model ?? "")
+    .trim()
+    .toLowerCase();
   if (!clean || clean.includes("lite")) return GEMINI_MODELS.lite;
   return GEMINI_MODELS.text;
 }
@@ -1238,7 +1242,9 @@ export const publishStoryToBlog = createServerFn({ method: "POST" })
             requireHeadline: true,
           });
           if (!auth.ok) {
-            throw new Error(`Publication blocked and flagged for editorial review. ${auth.reasons[0]}`);
+            throw new Error(
+              `Publication blocked and flagged for editorial review. ${auth.reasons[0]}`,
+            );
           }
           const { articleUrlForSlug } = await import("@/lib/newsroom/publish-guard.server");
           if (!articleUrlForSlug(slug))
@@ -2172,6 +2178,7 @@ export const checkStyleCompliance = createServerFn({ method: "POST" })
     const subs: string[] = [];
     for (const m of body.matchAll(subRegex)) subs.push(m[1].trim());
     const badLengthSubs = oversizedSubheadings(body, 4);
+    const thinSubs = thinSubheadingSections(body, MIN_PARAGRAPHS_PER_SUBHEADING);
     const templateSubs = genericSubheadings(body);
     const unbrokenSections = longUnbrokenSections(body, 350);
 
@@ -2210,12 +2217,7 @@ export const checkStyleCompliance = createServerFn({ method: "POST" })
         `${wc} words, needs ≥ ${minWords} words with verified background and context`,
       );
     } else {
-      push(
-        "word_count",
-        "Above word-count maximum",
-        "warn",
-        `${wc} words, keep ≤ ${f.length.max}`,
-      );
+      push("word_count", "Above word-count maximum", "warn", `${wc} words, keep ≤ ${f.length.max}`);
     }
     if (proseParagraphs < MIN_ARTICLE_PARAGRAPHS) {
       push(
@@ -2293,6 +2295,16 @@ export const checkStyleCompliance = createServerFn({ method: "POST" })
         "Subheadings exceed four words",
         "warn",
         `Keep subheadings to four words or fewer: ${badLengthSubs.slice(0, 3).join(" · ")}`,
+      );
+    } else if (thinSubs.length > 0) {
+      push(
+        "subheadings",
+        "Subheadings need at least 2 paragraphs",
+        "fail",
+        `Write at least ${MIN_PARAGRAPHS_PER_SUBHEADING} prose paragraphs after every subheading: ${thinSubs
+          .slice(0, 3)
+          .map((s) => `"${s.heading}" (${s.paragraphs})`)
+          .join(" · ")}`,
       );
     } else if (subs.length < needed || unbrokenSections > 0) {
       push(

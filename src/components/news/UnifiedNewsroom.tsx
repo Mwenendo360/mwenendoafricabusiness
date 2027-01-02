@@ -441,9 +441,9 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
       }
       return res;
     },
-    refetchInterval: 120_000,
+    refetchInterval: 300_000,
     refetchIntervalInBackground: false,
-    staleTime: 60_000,
+    staleTime: 120_000,
   });
 
   const invalidate = () => {
@@ -683,7 +683,7 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
     !settings?.emergency_stop &&
     (cfg?.operating_mode ?? "autonomous") === "autonomous",
   );
-  const heartbeatMinutes = Math.max(1, Number(cfg?.discovery_interval_minutes ?? 5));
+  const heartbeatMinutes = Math.max(5, Number(cfg?.discovery_interval_minutes ?? 5));
   useEffect(() => {
     if (!heartbeatEnabled || typeof window === "undefined") return;
     const LEASE_KEY = "mwenendo.newsroom.tick.lease";
@@ -691,6 +691,7 @@ function FullNewsroom({ role }: { role: NewsroomRole }) {
     const intervalMs = heartbeatMinutes * 60_000;
 
     const tryHeartbeat = async () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       const now = Date.now();
       try {
         const raw = localStorage.getItem(LEASE_KEY);

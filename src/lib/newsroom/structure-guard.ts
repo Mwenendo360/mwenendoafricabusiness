@@ -170,6 +170,7 @@ function isProseBlock(block: string): boolean {
 
 export const MIN_ARTICLE_WORDS = 300;
 export const MIN_ARTICLE_PARAGRAPHS = 3;
+export const MIN_PARAGRAPHS_PER_SUBHEADING = 2;
 
 /** Word count of substantive article text (strips visual markers, images, heading hashes, and link URLs). */
 export function articleWordCount(body: string): number {
@@ -277,6 +278,27 @@ export function oversizedSubheadings(body: string, maxWords = 4): string[] {
   return bad;
 }
 
+/** Subheadings followed by fewer than the required number of prose paragraphs. */
+export function thinSubheadingSections(
+  body: string,
+  minParagraphs = MIN_PARAGRAPHS_PER_SUBHEADING,
+): Array<{ heading: string; paragraphs: number }> {
+  const blocks = splitMarkdownBlocks(body);
+  const thin: Array<{ heading: string; paragraphs: number }> = [];
+  let current: { heading: string; paragraphs: number } | null = null;
+  for (const block of blocks) {
+    const m = /^\s{0,3}#{2,6}\s+(.+)$/.exec(block);
+    if (m) {
+      if (current && current.paragraphs < minParagraphs) thin.push(current);
+      current = { heading: m[1].replace(/[*_`]/g, "").trim(), paragraphs: 0 };
+      continue;
+    }
+    if (current && isProseBlock(block)) current.paragraphs++;
+  }
+  if (current && current.paragraphs < minParagraphs) thin.push(current);
+  return thin;
+}
+
 export function checkStructure(input: {
   title?: string | null;
   excerpt?: string | null;
@@ -284,6 +306,7 @@ export function checkStructure(input: {
 }): StructureReport {
   const blocking: string[] = [];
   const holding: string[] = [];
+  const advice: string[] = [];
   let stripped: string[] = [];
 
   if (input.title != null || input.excerpt != null || input.body != null) {
@@ -365,6 +388,16 @@ export function checkStructure(input: {
       blocking.push(
         `Keep every subheading to four words or fewer (${longSubs.slice(0, 3).join("; ")}).`,
       );
+    const thinSubs = thinSubheadingSections(body, MIN_PARAGRAPHS_PER_SUBHEADING);
+    if (thinSubs.length) {
+      const list = thinSubs
+        .slice(0, 3)
+        .map((s) => `"${s.heading}" (${s.paragraphs})`)
+        .join(", ");
+      blocking.push(
+        `Write at least ${MIN_PARAGRAPHS_PER_SUBHEADING} prose paragraphs after every subheading (${list}).`,
+      );
+    }
     const aiClichés = bannedAiPhrases(`${input.excerpt ?? ""}\n\n${body}`);
     if (aiClichés.length)
       holding.push(
@@ -391,8 +424,8 @@ export function checkStructure(input: {
         "No link to a primary source in the body; link the source inside the sentence it supports.",
       );
     if (!links.internal)
-      holding.push(
-        "No internal link to a related Mwenendo story (https://mwenendoafrica.business/...).",
+      advice.push(
+        "No internal link to a related Mwenendo story yet (optional while no related articles are published; add when relevant coverage exists).",
       );
     const long = longUnbrokenSections(body);
     if (long)
@@ -401,8 +434,9 @@ export function checkStructure(input: {
       );
   }
 
-  const advice =
-    input.excerpt != null && input.body != null ? highlightAdvice(input.excerpt, input.body) : [];
+  if (input.excerpt != null && input.body != null) {
+    advice.push(...highlightAdvice(input.excerpt, input.body));
+  }
   if (input.body != null) {
     const sourceAudit = assessSourceLinks(input.body);
     if (sourceAudit.secondaryOnly) {
@@ -415,4 +449,4 @@ export function checkStructure(input: {
   return { blocking, holding, stripped, advice };
 }
 
-export const STRUCTURE_ANTI_PATTERNS = `STRUCTURE ANTI-PATTERNS (never do these): ${CONTENT_AUTHENTICITY_RULE} Never file thin briefs under 300 words or fewer than 3 prose paragraphs lacking background and context; never type 'Kicker:' in the body; never put a '# Key highlights' block in the body (highlights go only in \`excerpt\`, up to 3 single-sentence hooks of 12 to 18 words, one per line, never story summaries); never end the body with '## In Summary' or '## Summary' (In Summary is rendered from \`info_card\`); never use template subheadings such as 'What to watch next' or 'The road ahead'; keep every subheading to four words or fewer; never place a table, chart or infographic before the introduction and second paragraph; never write AI clichés like 'This matters because', 'The figure matters because', 'the X matters because', or 'For Kenyans and businesses'; never use vague attributions such as 'Recent reporting via Google News'; never cite or attribute a source in Key Highlights or the opening intro paragraph (begin source attribution from the second paragraph onward). Every money figure appears in KSh first with the foreign amount in brackets; the body links the primary source inline and at least one related Mwenendo story on https://mwenendoafrica.business.`;
+export const STRUCTURE_ANTI_PATTERNS = `STRUCTURE ANTI-PATTERNS (never do these): ${CONTENT_AUTHENTICITY_RULE} Never file thin briefs under 300 words or fewer than 3 prose paragraphs lacking background and context; never type 'Kicker:' in the body; never put a '# Key highlights' block in the body (highlights go only in \`excerpt\`, up to 3 single-sentence hooks of 12 to 18 words, one per line, never story summaries); never end the body with '## In Summary' or '## Summary' (In Summary is rendered from \`info_card\`); never use template subheadings such as 'What to watch next' or 'The road ahead'; keep every subheading to four words or fewer and write at least 2 prose paragraphs after every subheading; never place a table, chart or infographic before the introduction and second paragraph; never write AI clichés like 'This matters because', 'The figure matters because', 'the X matters because', or 'For Kenyans and businesses'; never use vague attributions such as 'Recent reporting via Google News'; never cite or attribute a source in Key Highlights or the opening intro paragraph (begin source attribution from the second paragraph onward). Every money figure appears in KSh first with the foreign amount in brackets; the body links the primary source inline. Internal links to related Mwenendo stories are optional for now when no related articles are published—do not insert category index URLs just to satisfy a link count.`;

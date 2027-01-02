@@ -254,32 +254,100 @@ export async function loadBoard(
   if (hasFirestoreAdmin()) {
     try {
       const { firestoreAdmin } = await import("@/lib/firebase/db.server");
-      await Promise.all(
-        BOARD_COLUMNS.map(async ({ id }) => {
-          let q = firestoreAdmin.from("news_posts").select(COLS, { count: "exact" });
-          if (id === "published" || id === "scheduled") q = q.eq("status", id);
-          else if (id === "ready") q = q.eq("status", "review");
-          else q = q.eq("status", "draft").eq("desk_stage" as never, id as never);
-          if (own) q = q.eq("user_id", userId);
-          const { data, count } = await q
-            .order(id === "published" || id === "scheduled" ? "published_at" : "updated_at", {
-              ascending: id === "scheduled",
-              nullsFirst: false,
-            })
-            .limit(PER_COLUMN);
-          const rows = (data ?? []) as unknown as Array<
-            Omit<BoardCard, "mine"> & { user_id: string | null }
-          >;
-          columns[id] = {
-            total: count ?? rows.length,
-            cards: rows.map(({ user_id, ...r }) => ({
-              ...r,
-              mine: user_id === userId,
-              kind: "post",
-            })),
-          };
-        }),
+      const toCards = (
+        rows: Array<Omit<BoardCard, "mine"> & { user_id: string | null }>,
+      ): BoardCard[] =>
+        rows.map(({ user_id, ...r }) => ({
+          ...r,
+          mine: user_id === userId,
+          kind: "post",
+        }));
+
+      const [pubRes, pubCountRes, schedRes, schedCountRes, readyRes, readyCountRes, draftAllRes] =
+        await Promise.all([
+          (() => {
+            let q = firestoreAdmin.from("news_posts").select(COLS).eq("status", "published");
+            if (own) q = q.eq("user_id", userId);
+            return q
+              .order("published_at", { ascending: false, nullsFirst: false })
+              .limit(PER_COLUMN);
+          })(),
+          (() => {
+            let q = firestoreAdmin
+              .from("news_posts")
+              .select("id", { count: "exact", head: true })
+              .eq("status", "published");
+            if (own) q = q.eq("user_id", userId);
+            return q;
+          })(),
+          (() => {
+            let q = firestoreAdmin.from("news_posts").select(COLS).eq("status", "scheduled");
+            if (own) q = q.eq("user_id", userId);
+            return q
+              .order("published_at", { ascending: true, nullsFirst: false })
+              .limit(PER_COLUMN);
+          })(),
+          (() => {
+            let q = firestoreAdmin
+              .from("news_posts")
+              .select("id", { count: "exact", head: true })
+              .eq("status", "scheduled");
+            if (own) q = q.eq("user_id", userId);
+            return q;
+          })(),
+          (() => {
+            let q = firestoreAdmin.from("news_posts").select(COLS).eq("status", "review");
+            if (own) q = q.eq("user_id", userId);
+            return q.order("updated_at", { ascending: false, nullsFirst: false }).limit(PER_COLUMN);
+          })(),
+          (() => {
+            let q = firestoreAdmin
+              .from("news_posts")
+              .select("id", { count: "exact", head: true })
+              .eq("status", "review");
+            if (own) q = q.eq("user_id", userId);
+            return q;
+          })(),
+          (() => {
+            let q = firestoreAdmin.from("news_posts").select(COLS).eq("status", "draft");
+            if (own) q = q.eq("user_id", userId);
+            return q.order("updated_at", { ascending: false, nullsFirst: false }).limit(300);
+          })(),
+        ]);
+
+      type RawBoardRow = Omit<BoardCard, "mine"> & { user_id: string | null };
+      const pubRows = (pubRes.data ?? []) as unknown as RawBoardRow[];
+      const schedRows = (schedRes.data ?? []) as unknown as RawBoardRow[];
+      const readyRows = (readyRes.data ?? []) as unknown as RawBoardRow[];
+      const draftAllRows = (draftAllRes.data ?? []) as unknown as RawBoardRow[];
+
+      const inWorkRows = draftAllRows.filter(
+        (r) => r.desk_stage === "in_work" || r.desk_stage === "produce",
       );
+      const draftRows = draftAllRows.filter(
+        (r) => r.desk_stage === "draft" || !r.desk_stage || r.desk_stage === "plan",
+      );
+
+      columns.published = {
+        total: pubCountRes.count ?? pubRows.length,
+        cards: toCards(pubRows),
+      };
+      columns.scheduled = {
+        total: schedCountRes.count ?? schedRows.length,
+        cards: toCards(schedRows),
+      };
+      columns.ready = {
+        total: readyCountRes.count ?? readyRows.length,
+        cards: toCards(readyRows),
+      };
+      columns.in_work = {
+        total: inWorkRows.length,
+        cards: toCards(inWorkRows.slice(0, PER_COLUMN)),
+      };
+      columns.draft = {
+        total: draftRows.length,
+        cards: toCards(draftRows.slice(0, PER_COLUMN)),
+      };
       let activeLeadCount = 0;
       if (!own) {
         try {

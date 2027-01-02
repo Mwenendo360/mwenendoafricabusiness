@@ -172,7 +172,8 @@ export function FeedStatusPanel({ part = "status" }: { part?: "status" | "histor
     queryKey: ["feed-health"],
     queryFn: () => load({}),
     refetchInterval: 5 * 60_000,
-    staleTime: 60_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
 
   const [gap, setGap] = useState("5");

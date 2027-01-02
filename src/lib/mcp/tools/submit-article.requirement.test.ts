@@ -147,7 +147,9 @@ His approach required investors to examine a company's customers, costs and comp
 
 ## Limits of patient investing
 
-Past outcomes do not guarantee another investor will earn the same return. Household needs, borrowing costs and the time available to leave savings invested can differ substantially across savers and business owners. A reader who needs money soon may not be able to wait through a fall in share prices or an extended recession. Over decades of market cycles, disciplined capital allocation separated durable compounding from short-term speculation across changing interest-rate regimes, tax rules and global commodity swings. Analysts reviewing the record also note that access to long-term insurance float gave Berkshire Hathaway unusual flexibility to hold core positions during downturns. This account examines the business history and its limits without treating patience as protection against every possible loss or promising readers that similar results can be repeated.`;
+Past outcomes do not guarantee another investor will earn the same return. Household needs, borrowing costs and the time available to leave savings invested can differ substantially across savers and business owners. A reader who needs money soon may not be able to wait through a fall in share prices or an extended recession.
+
+Over decades of market cycles, disciplined capital allocation separated durable compounding from short-term speculation across changing interest-rate regimes, tax rules and global commodity swings. Analysts reviewing the record also note that access to long-term insurance float gave Berkshire Hathaway unusual flexibility to hold core positions during downturns. This account examines the business history and its limits without treating patience as protection against every possible loss or promising readers that similar results can be repeated.`;
 const base = {
   title,
   body,

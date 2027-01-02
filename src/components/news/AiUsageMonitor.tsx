@@ -47,7 +47,9 @@ export function AiUsageMonitor() {
   const report = useQuery({
     queryKey: ["newsroom-ai-usage", days],
     queryFn: () => reportFn({ data: { days } }),
-    refetchInterval: 120_000,
+    refetchInterval: 300_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
 
   const d = report.data;

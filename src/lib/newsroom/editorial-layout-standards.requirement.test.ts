@@ -35,6 +35,7 @@ import {
   highlightsCiteSource,
   introCitesSource,
   oversizedSubheadings,
+  thinSubheadingSections,
   proseParagraphCount,
   vagueSourceAttributions,
   visualBeforeIntroOrPara2,
@@ -100,8 +101,15 @@ describe("Mwenendo article images, source attribution, formatting and domain sta
         "Banks are adjusting deposit rates ahead of the central bank policy meeting.",
       ].join("\n");
       expect(highlightsCiteSource(sourcedHighlights)).toBe(true);
-      const hlCheck = checkStructure({ excerpt: sourcedHighlights, body: `${CLEAN_PARAGRAPH_1}\n\n${CLEAN_PARAGRAPH_2}` });
-      expect(hlCheck.blocking.some((msg) => /Key Highlights must not mention or attribute sources/i.test(msg))).toBe(true);
+      const hlCheck = checkStructure({
+        excerpt: sourcedHighlights,
+        body: `${CLEAN_PARAGRAPH_1}\n\n${CLEAN_PARAGRAPH_2}`,
+      });
+      expect(
+        hlCheck.blocking.some((msg) =>
+          /Key Highlights must not mention or attribute sources/i.test(msg),
+        ),
+      ).toBe(true);
 
       const sourcedIntroBody = [
         "According to the [Central Bank of Kenya](https://www.centralbank.go.ke/bills-bonds/treasury-bills/), domestic borrowing tightened this week as Treasury bill bids dropped.",
@@ -144,7 +152,9 @@ describe("Mwenendo article images, source attribution, formatting and domain sta
       const [para1, para2] = body.split("\n\n");
       expect(added).toEqual(["Reuters"]);
       expect(para1).toBe(CLEAN_PARAGRAPH_1);
-      expect(para2).toContain("[Reuters](https://www.reuters.com/world/africa/kenya-treasury-bids-2026-12-20/)");
+      expect(para2).toContain(
+        "[Reuters](https://www.reuters.com/world/africa/kenya-treasury-bids-2026-12-20/)",
+      );
     });
 
     it("accepts clean highlights, clean opening paragraph, and primary attribution from paragraph two onward", () => {
@@ -188,21 +198,27 @@ describe("Mwenendo article images, source attribution, formatting and domain sta
 
     it("rejects tables, charts and infographics placed before the introduction or second paragraph", () => {
       const tableFirst = [TABLE, CLEAN_PARAGRAPH_1, CLEAN_PARAGRAPH_2].join("\n\n");
-      const infoAfterPara1 = [CLEAN_PARAGRAPH_1, "[[infographic:0]]", CLEAN_PARAGRAPH_2].join("\n\n");
+      const infoAfterPara1 = [CLEAN_PARAGRAPH_1, "[[infographic:0]]", CLEAN_PARAGRAPH_2].join(
+        "\n\n",
+      );
 
       expect(visualBeforeIntroOrPara2(tableFirst)).toBe(true);
       expect(visualBeforeIntroOrPara2(infoAfterPara1)).toBe(true);
       expect(checkStructure({ excerpt: CLEAN_HIGHLIGHTS, body: tableFirst }).blocking).toContain(
         "Move tables, charts and infographics below the introduction and second paragraph.",
       );
-      expect(checkStructure({ excerpt: CLEAN_HIGHLIGHTS, body: infoAfterPara1 }).blocking).toContain(
+      expect(
+        checkStructure({ excerpt: CLEAN_HIGHLIGHTS, body: infoAfterPara1 }).blocking,
+      ).toContain(
         "Move tables, charts and infographics below the introduction and second paragraph.",
       );
     });
 
     it("repositions early tables and infographics after the second prose paragraph when formatting", () => {
       const rearranged = ensureIntroBeforeVisuals(
-        [TABLE, CLEAN_PARAGRAPH_1, "[[infographic:0]]", CLEAN_PARAGRAPH_2, CLEAN_PARAGRAPH_3].join("\n\n"),
+        [TABLE, CLEAN_PARAGRAPH_1, "[[infographic:0]]", CLEAN_PARAGRAPH_2, CLEAN_PARAGRAPH_3].join(
+          "\n\n",
+        ),
       );
       expect(visualBeforeIntroOrPara2(rearranged)).toBe(false);
       const formatted = formatArticleBody(
@@ -237,7 +253,11 @@ describe("Mwenendo article images, source attribution, formatting and domain sta
       expect(oversizedSubheadings(longHeadingBody, 4)).toEqual([
         "Why Kenyan Treasury yields keep climbing this year",
       ]);
-      expect(checkStructure({ excerpt: CLEAN_HIGHLIGHTS, body: longHeadingBody }).blocking.some((m) => /four words or fewer/i.test(m))).toBe(true);
+      expect(
+        checkStructure({ excerpt: CLEAN_HIGHLIGHTS, body: longHeadingBody }).blocking.some((m) =>
+          /four words or fewer/i.test(m),
+        ),
+      ).toBe(true);
 
       const listicleBody = [
         CLEAN_PARAGRAPH_1,
@@ -245,6 +265,50 @@ describe("Mwenendo article images, source attribution, formatting and domain sta
         CLEAN_PARAGRAPH_2,
       ].join("\n\n");
       expect(oversizedSubheadings(listicleBody, 4)).toEqual([]);
+    });
+
+    it("enforces at least 2 prose paragraphs after every subheading", () => {
+      const oneParagraphBody = [
+        CLEAN_PARAGRAPH_1,
+        CLEAN_PARAGRAPH_2,
+        "## Market reaction",
+        "Traders repriced short-dated bills after the auction cleared below last week's yield.",
+        "## Treasury plans",
+        "The ministry said domestic borrowing would continue on schedule through June.",
+        "| Metric | Value |\n| --- | --- |\n| Yield | 11.2% |",
+      ].join("\n\n");
+      expect(thinSubheadingSections(oneParagraphBody)).toEqual([
+        { heading: "Market reaction", paragraphs: 1 },
+        { heading: "Treasury plans", paragraphs: 1 },
+      ]);
+      expect(
+        checkStructure({ excerpt: CLEAN_HIGHLIGHTS, body: oneParagraphBody }).blocking.some((m) =>
+          /at least 2 prose paragraphs after every subheading/i.test(m),
+        ),
+      ).toBe(true);
+      const check = reviewEditorialStandards({
+        title: "Kenya Treasury Bill Yields Ease After Heavy Investor Demand",
+        excerpt: CLEAN_HIGHLIGHTS,
+        body: oneParagraphBody,
+      }).checks.find((c) => c.id === "subhead-paragraphs");
+      expect(check?.ok).toBe(false);
+      expect(check?.level).toBe("blocking");
+
+      const twoParagraphBody = [
+        CLEAN_PARAGRAPH_1,
+        CLEAN_PARAGRAPH_2,
+        "## Market reaction",
+        "Traders repriced short-dated bills after the auction cleared below last week's yield.",
+        "Commercial banks kept bids elevated as excess liquidity stayed concentrated at the short end.",
+      ].join("\n\n");
+      expect(thinSubheadingSections(twoParagraphBody)).toEqual([]);
+      expect(
+        reviewEditorialStandards({
+          title: "Kenya Treasury Bill Yields Ease After Heavy Investor Demand",
+          excerpt: CLEAN_HIGHLIGHTS,
+          body: twoParagraphBody,
+        }).checks.find((c) => c.id === "subhead-paragraphs")?.ok,
+      ).toBe(true);
     });
   });
 
@@ -309,7 +373,11 @@ describe("Mwenendo article images, source attribution, formatting and domain sta
       const stub100 = [CLEAN_PARAGRAPH_1, CLEAN_PARAGRAPH_2, CLEAN_PARAGRAPH_3].join("\n\n");
       expect(articleWordCount(stub100)).toBeLessThan(150);
 
-      expect(checkStructure({ excerpt: CLEAN_HIGHLIGHTS, body: stub100 }).blocking.some((m) => /300 words/i.test(m))).toBe(true);
+      expect(
+        checkStructure({ excerpt: CLEAN_HIGHLIGHTS, body: stub100 }).blocking.some((m) =>
+          /300 words/i.test(m),
+        ),
+      ).toBe(true);
       const stub100Standards = reviewEditorialStandards({ ...baseMeta, body: stub100 });
       expect(stub100Standards.ok).toBe(false);
       expect(stub100Standards.blocking.some((m) => /300 words/i.test(m))).toBe(true);
@@ -321,8 +389,16 @@ describe("Mwenendo article images, source attribution, formatting and domain sta
         words299.split(" ").slice(199).join(" "),
       ].join("\n\n");
       expect(articleWordCount(stub299)).toBe(299);
-      expect(checkStructure({ excerpt: CLEAN_HIGHLIGHTS, body: stub299 }).blocking.some((m) => /300 words/i.test(m))).toBe(true);
-      expect(reviewEditorialStandards({ ...baseMeta, body: stub299 }).blocking.some((m) => /300 words/i.test(m))).toBe(true);
+      expect(
+        checkStructure({ excerpt: CLEAN_HIGHLIGHTS, body: stub299 }).blocking.some((m) =>
+          /300 words/i.test(m),
+        ),
+      ).toBe(true);
+      expect(
+        reviewEditorialStandards({ ...baseMeta, body: stub299 }).blocking.some((m) =>
+          /300 words/i.test(m),
+        ),
+      ).toBe(true);
     });
 
     it("blocks a 320-word article collapsed into fewer than three prose paragraphs", () => {
@@ -333,10 +409,16 @@ describe("Mwenendo article images, source attribution, formatting and domain sta
       expect(articleWordCount(twoParaBody)).toBe(320);
       expect(proseParagraphCount(twoParaBody)).toBe(2);
 
-      expect(checkStructure({ excerpt: CLEAN_HIGHLIGHTS, body: twoParaBody }).blocking.some((m) => /background and context|prose paragraphs/i.test(m))).toBe(true);
+      expect(
+        checkStructure({ excerpt: CLEAN_HIGHLIGHTS, body: twoParaBody }).blocking.some((m) =>
+          /background and context|prose paragraphs/i.test(m),
+        ),
+      ).toBe(true);
       const standards = reviewEditorialStandards({ ...baseMeta, body: twoParaBody });
       expect(standards.ok).toBe(false);
-      expect(standards.blocking.some((m) => /background and context|prose paragraphs/i.test(m))).toBe(true);
+      expect(
+        standards.blocking.some((m) => /background and context|prose paragraphs/i.test(m)),
+      ).toBe(true);
     });
   });
 });

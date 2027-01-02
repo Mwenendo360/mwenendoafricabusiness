@@ -21,7 +21,7 @@ import { stripSourcesSection } from "./inline-links";
 import { danglingAttributions, removeDanglingAttributions } from "./style-guide.server";
 import { stripStructuralArtifacts, vagueSourceAttributions } from "./structure-guard";
 import { ensureIntroBeforeVisuals } from "./format";
-import { isOwnLink, linkTargets, ownPageKey } from "./own-links";
+import { isOwnLink } from "./own-links";
 
 export type ReviewIssue = { code: string; detail: string; fixed: boolean };
 export type ReviewResult = { body: string; issues: ReviewIssue[]; clean: boolean };
@@ -189,20 +189,8 @@ export function reviewArticleBody(input: string, context?: ReviewContext): Revie
     });
   }
 
-  // 9b. House rule: every story carries at least two internal links to
-  // previous Mwenendo coverage.
-  const internal = new Set(
-    linkTargets(body)
-      .map(ownPageKey)
-      .filter((k): k is string => k !== null),
-  );
-  if (internal.size < 2) {
-    issues.push({
-      code: "internal_links",
-      detail: `Only ${internal.size} internal link${internal.size === 1 ? "" : "s"}: every story needs at least two links to related Mwenendo coverage`,
-      fixed: false,
-    });
-  }
+  // 9b. Internal links to previous Mwenendo coverage are optional for now
+  // while the published archive is still being built.
 
   // 10. House language is British English. Safe lowercase American spellings
   // are converted automatically; capitalised forms might be official proper
@@ -262,7 +250,9 @@ export function reviewArticleBody(input: string, context?: ReviewContext): Revie
     });
   }
 
-  body = ensureIntroBeforeVisuals(body).replace(/\n{3,}/g, "\n\n").trim();
+  body = ensureIntroBeforeVisuals(body)
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
   if (body !== before && !issues.length) {
     issues.push({ code: "tidy", detail: "Tidied spacing", fixed: true });
   }

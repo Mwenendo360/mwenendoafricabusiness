@@ -261,7 +261,8 @@ export function MediaAgentHub({
     queryKey: ["feed-health"],
     queryFn: () => load({}),
     refetchInterval: 5 * 60_000,
-    staleTime: 60_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
 
   useEffect(() => {

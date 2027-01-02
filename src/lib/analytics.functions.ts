@@ -134,27 +134,17 @@ type PVRow = {
 
 async function fetchRange(fromISO: string, toISO: string) {
   const { firestoreAdmin } = await import("@/lib/firebase/db.server");
-  const out: PVRow[] = [];
-  let offset = 0;
-  const pageSize = 1000;
-  // page through to keep memory bounded
-  for (let i = 0; i < 50; i++) {
-    const { data, error } = await firestoreAdmin
-      .from("page_views")
-      .select(
-        "path, referrer, session_id, user_id, device, country, created_at, engaged_seconds, max_scroll, completed, internal_clicks, visitor_id",
-      )
-      .gte("created_at", fromISO)
-      .lte("created_at", toISO)
-      .order("created_at", { ascending: true })
-      .range(offset, offset + pageSize - 1);
-    if (error) throw new Error(error.message);
-    const rows = (data ?? []) as PVRow[];
-    out.push(...rows);
-    if (rows.length < pageSize) break;
-    offset += pageSize;
-  }
-  return out;
+  const { data, error } = await firestoreAdmin
+    .from("page_views")
+    .select(
+      "path, referrer, session_id, user_id, device, country, created_at, engaged_seconds, max_scroll, completed, internal_clicks, visitor_id",
+    )
+    .gte("created_at", fromISO)
+    .lte("created_at", toISO)
+    .order("created_at", { ascending: false })
+    .limit(2000);
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as PVRow[]).reverse();
 }
 
 export const getAnalyticsOverview = createServerFn({ method: "POST" })

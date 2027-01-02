@@ -132,8 +132,9 @@ export function IntelligenceAnalyticsPanel() {
   const q = useQuery({
     queryKey: ["newsroom-intelligence", range],
     queryFn: () => loadFn({ data: { range } }),
-    refetchInterval: 60_000,
-    staleTime: 45_000,
+    refetchInterval: 240_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
 
   if (q.isLoading) {
@@ -351,8 +352,9 @@ export function IntelligenceSignalsPanel({
   const q = useQuery({
     queryKey: ["newsroom-intelligence", "7d"],
     queryFn: () => loadFn({ data: { range: "7d" } }),
-    refetchInterval: 60_000,
-    staleTime: 45_000,
+    refetchInterval: 240_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
     // Never swap the list out from under a click that is already in flight.
     refetchOnWindowFocus: false,
     notifyOnChangeProps: ["data", "error", "isLoading"],

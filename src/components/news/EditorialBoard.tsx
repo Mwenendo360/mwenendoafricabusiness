@@ -121,8 +121,9 @@ export function EditorialBoard({
   const q = useQuery({
     queryKey: ["newsroom-board", onlyMine],
     queryFn: () => boardFn({ data: { onlyMine } }),
-    refetchInterval: 60_000,
-    staleTime: 45_000,
+    refetchInterval: 240_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
   const syncAll = () => {
     void qc.invalidateQueries({ queryKey: ["newsroom-board"] });

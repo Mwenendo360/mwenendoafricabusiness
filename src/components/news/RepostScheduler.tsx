@@ -55,7 +55,9 @@ export function RepostScheduler() {
   const q = useQuery({
     queryKey: ["newsroom-repost-schedules"],
     queryFn: () => listFn(),
-    refetchInterval: 60_000,
+    refetchInterval: 300_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["newsroom-repost-schedules"] });

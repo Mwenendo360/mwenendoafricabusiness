@@ -71,19 +71,22 @@ function useIncomingCounts() {
     queryKey: ["intelligence-board"],
     queryFn: () => boardFn({}),
     refetchInterval: 5 * 60_000,
-    staleTime: 60_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
   const radar = useQuery({
     queryKey: ["newsroom-radar"],
     queryFn: () => radarFn(),
-    refetchInterval: 60_000,
-    staleTime: 30_000,
+    refetchInterval: 240_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
   const intel = useQuery({
     queryKey: ["newsroom-intelligence", "7d"],
     queryFn: () => signalsFn({ data: { range: "7d" } }),
-    refetchInterval: 60_000,
-    staleTime: 30_000,
+    refetchInterval: 240_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
     refetchOnWindowFocus: false,
   });
   const radarCount = radar.data?.events?.length;

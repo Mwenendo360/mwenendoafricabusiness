@@ -755,4 +755,230 @@ describe("db.server quota efficiency & caching", () => {
       "updated_at",
     ]);
   });
+
+  it("pushes limit=1 and field projection for authenticated maybeSingle, while anon public reads still match slugs", async () => {
+    const authQueries: Array<Record<string, unknown>> = [];
+    const anonLimits: number[] = [];
+    const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const hasAuth = Boolean(headers["Authorization"] || headers["authorization"]);
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        structuredQuery?: Record<string, unknown>;
+      };
+      const sq = body.structuredQuery ?? {};
+      if (hasAuth) {
+        authQueries.push(sq);
+        return new Response(
+          JSON.stringify([
+            makeDoc("articles", "post-1", {
+              slug: "nairobi-rate-decision",
+              title: "CBK holds rate",
+              status: "published",
+              visibility: "public",
+            }),
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      anonLimits.push(Number(sq["limit"] ?? 0));
+      return new Response(
+        JSON.stringify([
+          makeDoc("articles", "post-other", {
+            slug: "other-story",
+            title: "Other story",
+            status: "published",
+            visibility: "public",
+          }),
+          makeDoc("articles", "post-target", {
+            slug: "nairobi-rate-decision",
+            title: "Target story",
+            status: "published",
+            visibility: "public",
+          }),
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const authDb = createFirestoreDbClient({ idToken: "tok-admin", userId: "admin-1" });
+    const authRes = await authDb
+      .from("news_posts")
+      .select("id, title")
+      .eq("slug", "nairobi-rate-decision")
+      .maybeSingle();
+    expect(authRes.error).toBeNull();
+    expect(authRes.data).toEqual({ id: "post-1", title: "CBK holds rate" });
+    expect(authQueries[0]?.["limit"]).toBe(1);
+    expect(authQueries[0]?.["select"]).toEqual({
+      fields: [
+        { fieldPath: "desk_stage" },
+        { fieldPath: "slug" },
+        { fieldPath: "status" },
+        { fieldPath: "title" },
+        { fieldPath: "visibility" },
+      ],
+    });
+
+    const anonDb = createFirestoreDbClient();
+    const anonRes = await anonDb
+      .from("news_posts")
+      .select("id, title")
+      .eq("slug", "nairobi-rate-decision")
+      .maybeSingle();
+    expect(anonRes.error).toBeNull();
+    expect(anonRes.data).toEqual({ id: "post-target", title: "Target story" });
+    expect(anonLimits[0]).toBe(500);
+  });
+
+  it("pushes single-field orderBy + limit and runs exact head counts via runAggregationQuery", async () => {
+    const urls: string[] = [];
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (url: unknown, init?: RequestInit) => {
+      const u = String(url);
+      urls.push(u);
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      bodies.push(parsed);
+      if (u.endsWith(":runAggregationQuery")) {
+        return new Response(
+          JSON.stringify([{ result: { aggregateFields: { count: { integerValue: "42" } } } }]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify([
+          makeDoc("newsroom_runs", "run-2", { started_at: "2027-01-01T02:00:00Z", status: "ok" }),
+          makeDoc("newsroom_runs", "run-1", { started_at: "2027-01-01T01:00:00Z", status: "ok" }),
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const db = createFirestoreDbClient({ idToken: "tok-admin", userId: "admin-1" });
+    const latestRuns = await db
+      .from("newsroom_runs")
+      .select("id, started_at, status")
+      .order("started_at", { ascending: false })
+      .limit(10);
+    expect(latestRuns.error).toBeNull();
+    expect(latestRuns.data).toHaveLength(2);
+    const sq = (bodies[0]?.["structuredQuery"] ?? {}) as Record<string, unknown>;
+    expect(sq["limit"]).toBe(10);
+    expect(sq["orderBy"]).toEqual([
+      { field: { fieldPath: "started_at" }, direction: "DESCENDING" },
+    ]);
+
+    const headCount = await db
+      .from("newsroom_leads")
+      .select("id", { count: "exact", head: true })
+      .eq("status", "open");
+    expect(headCount.error).toBeNull();
+    expect(headCount.count).toBe(42);
+    expect(headCount.data).toBeNull();
+    expect(urls[1]).toContain(":runAggregationQuery");
+  });
+
+  it("uses batchGet for .in('id', ids) and chunks large .in() filters by 30 without full scan", async () => {
+    const batchUrls: string[] = [];
+    const inChunkSizes: number[] = [];
+    const fetchMock = vi.fn(async (url: unknown, init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith(":batchGet")) {
+        batchUrls.push(u);
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { documents?: string[] };
+        const found = (parsed.documents ?? []).map((docName) => ({
+          found: {
+            name: docName,
+            fields: { headline: { stringValue: `Headline for ${docName.split("/").pop()}` } },
+          },
+        }));
+        return new Response(JSON.stringify(found), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+        structuredQuery?: {
+          where?: { fieldFilter?: { value?: { arrayValue?: { values?: unknown[] } } } };
+        };
+      };
+      const vals = parsed.structuredQuery?.where?.fieldFilter?.value?.arrayValue?.values ?? [];
+      inChunkSizes.push(vals.length);
+      return new Response(
+        JSON.stringify([
+          makeDoc("newsroom_event_signals", `sig-${inChunkSizes.length}`, {
+            signal_key: `key-${inChunkSizes.length}`,
+          }),
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const db = createFirestoreDbClient({ idToken: "tok-admin", userId: "admin-1" });
+    const byIds = await db
+      .from("newsroom_events")
+      .select("id, headline")
+      .in("id", ["ev-1", "ev-2"]);
+    expect(byIds.error).toBeNull();
+    expect(byIds.data).toEqual([
+      { id: "ev-1", headline: "Headline for ev-1" },
+      { id: "ev-2", headline: "Headline for ev-2" },
+    ]);
+    expect(batchUrls).toHaveLength(1);
+
+    const fortyFiveKeys = Array.from({ length: 45 }, (_, i) => `k-${i}`);
+    const byKeys = await db
+      .from("newsroom_event_signals")
+      .select("id, signal_key")
+      .in("signal_key", fortyFiveKeys);
+    expect(byKeys.error).toBeNull();
+    expect(inChunkSizes).toEqual([30, 15]);
+  });
+
+  it("preserves stale backup across writes so 429 cooldown still serves fallback data and skips known missing indexes", async () => {
+    let callCount = 0;
+    const fetchMock = vi.fn(async (url: unknown, init?: RequestInit) => {
+      callCount++;
+      const method = (init?.method ?? "GET").toUpperCase();
+      const u = String(url);
+      if (method === "PATCH") {
+        return new Response(
+          JSON.stringify(makeDoc("site_settings", "default", { site_name: "Updated" }).document),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (u.endsWith(":runQuery") && callCount === 1) {
+        return new Response(
+          JSON.stringify([makeDoc("site_settings", "default", { site_name: "Cached" })]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (u.endsWith(":runQuery") && callCount === 3) {
+        return new Response("RESOURCE_EXHAUSTED: Quota exceeded", { status: 429 });
+      }
+      if (u.endsWith(":runQuery") && callCount === 4) {
+        return new Response("FAILED_PRECONDITION: The query requires an index", { status: 400 });
+      }
+      return new Response(
+        JSON.stringify([makeDoc("articles", "p1", { status: "draft", desk_stage: "draft" })]),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const db = createFirestoreDbClient({ idToken: "tok-admin", userId: "admin-1" });
+    const first = await db.from("site_settings").select("id, site_name").limit(1);
+    expect(first.data).toEqual([{ id: "default", site_name: "Cached" }]);
+
+    // Write invalidates live cache, then subsequent read hits 429 and falls back to preserved stale backup
+    await db.from("site_settings").update({ site_name: "Updated" }).eq("id", "default");
+    const after429 = await db.from("site_settings").select("id, site_name").limit(1);
+    expect(after429.error).toBeNull();
+    expect(after429.data).toEqual([{ id: "default", site_name: "Cached" }]);
+  });
 });

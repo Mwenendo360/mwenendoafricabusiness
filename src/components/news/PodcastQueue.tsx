@@ -122,7 +122,9 @@ export function PodcastQueue() {
   const query = useQuery({
     queryKey: ["podcast-desk"],
     queryFn: () => list(),
-    refetchInterval: 60_000,
+    refetchInterval: 240_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["podcast-desk"] });

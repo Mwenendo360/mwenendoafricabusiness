@@ -13,8 +13,9 @@ export function useAiAvailability(): AiStatus {
   const { data } = useQuery({
     queryKey: ["ai-status"],
     queryFn: () => fetchStatus({}),
-    refetchInterval: 120_000,
-    staleTime: 60_000,
+    refetchInterval: 300_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
   return data ?? OPTIMISTIC;
 }

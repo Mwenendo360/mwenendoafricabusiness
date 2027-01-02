@@ -47,7 +47,9 @@ export function AiCostPanel({
   const spend = useQuery({
     queryKey: ["newsroom-ai-spend"],
     queryFn: () => spendFn(),
-    refetchInterval: 60_000,
+    refetchInterval: 300_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
 
   const totals = spend.data?.totals;

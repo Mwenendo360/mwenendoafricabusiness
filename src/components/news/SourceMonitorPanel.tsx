@@ -93,7 +93,8 @@ export function SourceMonitorPanel() {
   const q = useQuery({
     queryKey: ["newsroom-source-monitor"],
     queryFn: () => fn(),
-    refetchInterval: 180_000,
+    refetchInterval: 300_000,
+    refetchIntervalInBackground: false,
     staleTime: 120_000,
   });
 

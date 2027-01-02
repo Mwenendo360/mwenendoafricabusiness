@@ -6,8 +6,9 @@ import { listTvUpNext } from "@/lib/tv.functions";
 export const upNextQuery = {
   queryKey: ["tv", "up-next"],
   queryFn: () => listTvUpNext(),
-  staleTime: 30_000,
-  refetchInterval: 60_000,
+  staleTime: 120_000,
+  refetchInterval: 300_000,
+  refetchIntervalInBackground: false,
 };
 
 const KIND_LABEL: Record<UpNextItem["kind"], string> = {

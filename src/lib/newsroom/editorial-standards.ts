@@ -15,7 +15,9 @@ import {
   articleWordCount,
   highlightsCiteSource,
   introCitesSource,
+  MIN_PARAGRAPHS_PER_SUBHEADING,
   oversizedSubheadings,
+  thinSubheadingSections,
   proseParagraphCount,
   vagueSourceAttributions,
   visualBeforeIntroOrPara2,
@@ -260,6 +262,23 @@ export function reviewEditorialStandards(article: ArticleForReview): StandardsRe
     }),
   );
 
+  const thinSubs = thinSubheadingSections(body, MIN_PARAGRAPHS_PER_SUBHEADING);
+  checks.push(
+    check({
+      id: "subhead-paragraphs",
+      label: "Section depth under subheadings",
+      level: "blocking",
+      ok: thinSubs.length === 0,
+      detail:
+        thinSubs.length === 0
+          ? `Every subheading has at least ${MIN_PARAGRAPHS_PER_SUBHEADING} prose paragraphs.`
+          : `Write at least ${MIN_PARAGRAPHS_PER_SUBHEADING} prose paragraphs after every subheading: ${thinSubs
+              .slice(0, 3)
+              .map((s) => `"${s.heading}" (${s.paragraphs})`)
+              .join(", ")}.`,
+    }),
+  );
+
   const earlyVisuals = visualBeforeIntroOrPara2(body);
   checks.push(
     check({
@@ -343,9 +362,7 @@ export function reviewEditorialStandards(article: ArticleForReview): StandardsRe
     [/\bdeleverag(?:e|es|ed|ing)\b/i, "deleveraging"],
     [/\baggregate demand\b/i, "aggregate demand"],
   ];
-  const bodyJargonHits = jargonPatterns
-    .filter(([re]) => re.test(body))
-    .map(([, label]) => label);
+  const bodyJargonHits = jargonPatterns.filter(([re]) => re.test(body)).map(([, label]) => label);
   checks.push(
     check({
       id: "body-jargon",
@@ -466,11 +483,10 @@ export function reviewEditorialStandards(article: ArticleForReview): StandardsRe
   const external = allLinks.length - internal;
   const linkIssues: string[] = [];
   if (external < 1) linkIssues.push("link the primary source on its name inside the sentence");
-  if (internal < 1) linkIssues.push("add at least one internal link to related Mwenendo coverage");
   checks.push(
     check({
       id: "links",
-      label: "Internal and external links",
+      label: "Source and optional internal links",
       level: "blocking",
       ok: linkIssues.length === 0,
       detail: linkIssues.length

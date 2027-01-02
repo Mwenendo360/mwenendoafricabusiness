@@ -45,8 +45,9 @@ export function ExtractionHealthMonitor() {
   const q = useQuery({
     queryKey: ["newsroom-extraction-health"],
     queryFn: () => healthFn({}),
-    refetchInterval: 90_000,
-    staleTime: 60_000,
+    refetchInterval: 300_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
   const d = q.data;
 

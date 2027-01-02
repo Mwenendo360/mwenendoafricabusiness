@@ -37,17 +37,17 @@ describe("A link to an earlier Mwenendo story counts as an internal link, whiche
     expect(linkCheck(story("See [the county budget row](/county-budget-row)."))?.ok).toBe(true);
   });
 
-  it("A story whose only links go to other websites is still held for a missing internal link", () => {
+  it("A story whose only links go to other websites passes while internal links are optional", () => {
     const c = linkCheck(story("See [the World Bank note](https://www.worldbank.org/kenya)."));
-    expect(c?.ok).toBe(false);
-    expect(c?.detail).toContain("internal link");
+    expect(c?.ok).toBe(true);
+    expect(c?.detail).toContain("0 internal links");
   });
 
   it("A website that merely contains our name in its address is not counted as ours", () => {
-    expect(
-      linkCheck(story("See [this page](https://notmwenendoafrica.business.example.com/story)."))
-        ?.ok,
-    ).toBe(false);
+    const c = linkCheck(
+      story("See [this page](https://notmwenendoafrica.business.example.com/story)."),
+    );
+    expect(c?.detail).toContain("0 internal links");
     expect(linkCounts("[a](https://example.com/?ref=mwenendoafrica.business)").internal).toBe(0);
   });
 

@@ -179,8 +179,9 @@ export function SocialPublishingQueue({
   const queue = useQuery({
     queryKey: ["social-queue", postKind, status, platform],
     queryFn: () => listFn({ data: { status, platform, post_kind: postKind, limit: 80 } }),
-    refetchInterval: 60_000,
-    staleTime: 45_000,
+    refetchInterval: 240_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["social-queue"] });

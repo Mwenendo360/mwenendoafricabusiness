@@ -34,8 +34,9 @@ export function LeadTrailDialog({
     queryKey: ["newsroom-lead-trail", leadId],
     queryFn: () => detail({ data: { id: leadId as string } }),
     enabled: Boolean(leadId),
-    refetchInterval: 15_000,
+    refetchInterval: 45_000,
     refetchIntervalInBackground: false,
+    staleTime: 20_000,
   });
 
   const events = (q.data?.events ?? []) as TrailEvent[];

@@ -6,7 +6,8 @@ const PROJECT_ID = firebaseConfig.projectId;
 const DATABASE_ID = firebaseConfig.firestoreDatabaseId || "(default)";
 const STORAGE_BUCKET = firebaseConfig.storageBucket;
 
-const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents`;
+const FIRESTORE_ROOT = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents`;
+const FIRESTORE_BASE = FIRESTORE_ROOT;
 const STORAGE_UPLOAD_BASE = `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET}/o`;
 
 const TIMESTAMP_FIELDS = new Set([
@@ -137,14 +138,17 @@ function sanitizeDocId(raw: string): string {
   return cleaned || randomUUID();
 }
 
-const QUOTA_COOLDOWN_MS = 90_000;
-const PUBLIC_TTL_MS = 120_000;
-const PUBLIC_ARTICLES_TTL_MS = 60_000;
-const DEFAULT_TTL_MS = 15_000;
+const QUOTA_COOLDOWN_MS = 120_000;
+const PUBLIC_TTL_MS = 300_000;
+const PUBLIC_ARTICLES_TTL_MS = 120_000;
+const AUTH_ARTICLES_TTL_MS = 60_000;
+const SEMI_STATIC_AUTH_TTL_MS = 600_000;
+const DEFAULT_TTL_MS = 60_000;
 const SOURCE_REGISTRY_TTL_MS = 30 * 60_000;
 const SOURCE_REGISTRY_STALE_MAX_AGE_MS = 24 * 60 * 60_000;
-const STALE_BACKUP_MAX_AGE_MS = 30 * 60_000;
-const MAX_CACHE_ENTRIES = 250;
+const STALE_BACKUP_MAX_AGE_MS = 4 * 60 * 60_000;
+const MISSING_INDEX_TTL_MS = 30 * 60_000;
+const MAX_CACHE_ENTRIES = 400;
 
 const SOURCE_REGISTRY_COLLECTIONS = new Set([
   "newsroom_sources",
@@ -170,12 +174,25 @@ const SEMI_STATIC_COLLECTIONS = new Set([
   "newsroom_sources",
   "newsroom_source_feeds",
   "newsroom_social_accounts",
+  "newsroom_whatsapp_destinations",
 ]);
 
 type DbError = { message: string; code?: string };
 type CachedDocsEntry = {
   collection: string;
   docs: FirestoreDocument[];
+  fetchedAt: number;
+  expiresAt: number;
+};
+type CachedSingleDocEntry = {
+  collection: string;
+  doc: FirestoreDocument | null;
+  fetchedAt: number;
+  expiresAt: number;
+};
+type CachedCountEntry = {
+  collection: string;
+  count: number;
   fetchedAt: number;
   expiresAt: number;
 };
@@ -186,6 +203,22 @@ const IN_FLIGHT_READS = new Map<
   string,
   Promise<{ docs: FirestoreDocument[]; error: DbError | null }>
 >();
+
+const DOC_READ_CACHE = new Map<string, CachedSingleDocEntry>();
+const STALE_DOC_BACKUP_CACHE = new Map<string, CachedSingleDocEntry>();
+const IN_FLIGHT_DOC_READS = new Map<
+  string,
+  Promise<{ doc: FirestoreDocument | null; error: DbError | null }>
+>();
+
+const COUNT_CACHE = new Map<string, CachedCountEntry>();
+const IN_FLIGHT_COUNTS = new Map<
+  string,
+  Promise<{ count: number | null; error: DbError | null; unsupported?: boolean }>
+>();
+
+const MISSING_INDEX_COMBOS = new Map<string, number>();
+
 let firestoreQuotaCooldownUntil = 0;
 
 export function isFirestoreQuotaCooldownActive(): boolean {
@@ -196,7 +229,31 @@ export function resetFirestoreCacheForTests(): void {
   COLLECTION_READ_CACHE.clear();
   STALE_BACKUP_CACHE.clear();
   IN_FLIGHT_READS.clear();
+  DOC_READ_CACHE.clear();
+  STALE_DOC_BACKUP_CACHE.clear();
+  IN_FLIGHT_DOC_READS.clear();
+  COUNT_CACHE.clear();
+  IN_FLIGHT_COUNTS.clear();
+  MISSING_INDEX_COMBOS.clear();
   firestoreQuotaCooldownUntil = 0;
+}
+
+function isKnownMissingIndex(sig: string): boolean {
+  const expiresAt = MISSING_INDEX_COMBOS.get(sig);
+  if (!expiresAt) return false;
+  if (Date.now() > expiresAt) {
+    MISSING_INDEX_COMBOS.delete(sig);
+    return false;
+  }
+  return true;
+}
+
+function markMissingIndex(sig: string): void {
+  MISSING_INDEX_COMBOS.set(sig, Date.now() + MISSING_INDEX_TTL_MS);
+  if (MISSING_INDEX_COMBOS.size > MAX_CACHE_ENTRIES) {
+    const oldest = MISSING_INDEX_COMBOS.keys().next().value;
+    if (oldest !== undefined) MISSING_INDEX_COMBOS.delete(oldest);
+  }
 }
 
 function isQuotaExhaustedResponse(status: number, body: string): boolean {
@@ -221,19 +278,15 @@ function ttlForCollection(collection: string, hasAuth: boolean): number {
     return SOURCE_REGISTRY_TTL_MS;
   }
   if (collection === "articles") {
-    return hasAuth ? DEFAULT_TTL_MS : PUBLIC_ARTICLES_TTL_MS;
+    return hasAuth ? AUTH_ARTICLES_TTL_MS : PUBLIC_ARTICLES_TTL_MS;
   }
   if (SEMI_STATIC_COLLECTIONS.has(collection)) {
-    return hasAuth ? 120_000 : PUBLIC_TTL_MS;
+    return hasAuth ? SEMI_STATIC_AUTH_TTL_MS : PUBLIC_TTL_MS;
   }
   return DEFAULT_TTL_MS;
 }
 
-function setBoundedCacheEntry(
-  map: Map<string, CachedDocsEntry>,
-  key: string,
-  entry: CachedDocsEntry,
-): void {
+function setBoundedCacheEntry<T>(map: Map<string, T>, key: string, entry: T): void {
   if (map.has(key)) map.delete(key);
   map.set(key, entry);
   while (map.size > MAX_CACHE_ENTRIES) {
@@ -247,8 +300,11 @@ function invalidateCollectionCache(collection: string): void {
   for (const [k, v] of COLLECTION_READ_CACHE.entries()) {
     if (v.collection === collection) COLLECTION_READ_CACHE.delete(k);
   }
-  for (const [k, v] of STALE_BACKUP_CACHE.entries()) {
-    if (v.collection === collection) STALE_BACKUP_CACHE.delete(k);
+  for (const [k, v] of DOC_READ_CACHE.entries()) {
+    if (v.collection === collection) DOC_READ_CACHE.delete(k);
+  }
+  for (const [k, v] of COUNT_CACHE.entries()) {
+    if (v.collection === collection) COUNT_CACHE.delete(k);
   }
 }
 
@@ -272,6 +328,19 @@ function getStaleBackupDocs(key: string): FirestoreDocument[] | null {
   return entry.docs;
 }
 
+function getStaleBackupSingleDoc(key: string): FirestoreDocument | null | undefined {
+  const entry = STALE_DOC_BACKUP_CACHE.get(key);
+  if (!entry) return undefined;
+  const maxAge = SOURCE_REGISTRY_COLLECTIONS.has(entry.collection)
+    ? SOURCE_REGISTRY_STALE_MAX_AGE_MS
+    : STALE_BACKUP_MAX_AGE_MS;
+  if (Date.now() - entry.fetchedAt > maxAge) {
+    STALE_DOC_BACKUP_CACHE.delete(key);
+    return undefined;
+  }
+  return entry.doc;
+}
+
 function authHeaders(idToken?: string | null): Record<string, string> {
   const h: Record<string, string> = { "Content-Type": "application/json" };
   if (idToken) h["Authorization"] = `Bearer ${idToken}`;
@@ -286,12 +355,18 @@ async function fetchCollectionDocsPage(
   opts: {
     orderBy?: Array<{ field: { fieldPath: string }; direction: "ASCENDING" | "DESCENDING" }>;
     startAfterName?: string;
+    selectFields?: string[];
   } = {},
 ): Promise<{ docs: FirestoreDocument[]; error: DbError | null; status?: number }> {
   const structuredQuery: Record<string, unknown> = {
     from: [{ collectionId: collection }],
     limit,
   };
+  if (opts.selectFields && opts.selectFields.length > 0) {
+    structuredQuery["select"] = {
+      fields: opts.selectFields.map((fieldPath) => ({ fieldPath })),
+    };
+  }
   if (where) structuredQuery["where"] = where;
   if (opts.orderBy?.length) structuredQuery["orderBy"] = opts.orderBy;
   if (opts.startAfterName) {
@@ -343,17 +418,26 @@ async function fetchCollectionDocs(
   where?: Record<string, unknown>,
   opts?: {
     cacheScope?: string;
+    ownerId?: string | null;
     skipCache?: boolean;
     /** When true, continue fetching subsequent pages via __name__ cursor when a page fills up. */
     paginate?: boolean;
     maxTotalDocs?: number;
+    orderBy?: Array<{ field: { fieldPath: string }; direction: "ASCENDING" | "DESCENDING" }>;
+    selectFields?: string[];
   },
 ): Promise<{ docs: FirestoreDocument[]; error: DbError | null }> {
   const limit = Math.min(1000, Math.max(1, pageSize));
   const paginate = Boolean(opts?.paginate);
-  const maxTotalDocs = paginate ? Math.max(limit, Math.min(5000, opts?.maxTotalDocs ?? 2500)) : limit;
-  const scope = opts?.cacheScope ?? scopeForToken(idToken);
-  const cacheKey = `${collection}|${scope}|${limit}|${paginate ? maxTotalDocs : "1p"}|${where ? JSON.stringify(where) : "all"}`;
+  const maxTotalDocs = paginate
+    ? Math.max(limit, Math.min(5000, opts?.maxTotalDocs ?? 2500))
+    : limit;
+  const scope = opts?.cacheScope ?? scopeForToken(idToken, opts?.ownerId);
+  const orderKey = opts?.orderBy?.length
+    ? opts.orderBy.map((o) => `${o.field.fieldPath}:${o.direction}`).join(",")
+    : "default";
+  const selectKey = opts?.selectFields?.length ? opts.selectFields.join(",") : "*";
+  const cacheKey = `${collection}|${scope}|${limit}|${paginate ? maxTotalDocs : "1p"}|${orderKey}|${selectKey}|${where ? JSON.stringify(where) : "all"}`;
   const now = Date.now();
 
   if (!opts?.skipCache) {
@@ -380,19 +464,26 @@ async function fetchCollectionDocs(
       const allDocs: FirestoreDocument[] = [];
       let cursorName: string | undefined;
       let page = 0;
+      const customOrder = opts?.orderBy;
+      const isNameAscOrder =
+        customOrder &&
+        customOrder.length === 1 &&
+        customOrder[0]?.field.fieldPath === "__name__" &&
+        customOrder[0]?.direction === "ASCENDING";
       // Only attach orderBy(__name__) when we need multi-page continuation and
       // there is no custom inequality/composite filter that might reject it.
-      const canOrderByName = paginate && !where;
-      const orderByName = canOrderByName
+      const canOrderByName = paginate && !where && (!customOrder || isNameAscOrder);
+      const effectiveOrderBy = canOrderByName
         ? [{ field: { fieldPath: "__name__" }, direction: "ASCENDING" as const }]
-        : undefined;
+        : customOrder;
 
       while (allDocs.length < maxTotalDocs) {
         const remaining = maxTotalDocs - allDocs.length;
         const reqLimit = Math.min(limit, remaining);
         const pageRes = await fetchCollectionDocsPage(collection, idToken, reqLimit, where, {
-          ...(orderByName ? { orderBy: orderByName } : {}),
+          ...(effectiveOrderBy?.length ? { orderBy: effectiveOrderBy } : {}),
           ...(cursorName ? { startAfterName: cursorName } : {}),
+          ...(opts?.selectFields?.length ? { selectFields: opts.selectFields } : {}),
         });
         if (pageRes.error) {
           if (pageRes.error.code === "429") {
@@ -434,6 +525,213 @@ async function fetchCollectionDocs(
     IN_FLIGHT_READS.set(cacheKey, runPromise);
   }
   return runPromise;
+}
+
+async function fetchCountAggregationRest(
+  collection: string,
+  idToken: string | null | undefined,
+  where: Record<string, unknown> | undefined,
+  cacheScope: string,
+  skipCache?: boolean,
+): Promise<{ count: number | null; error: DbError | null; unsupported?: boolean }> {
+  const cacheKey = `cnt|${collection}|${cacheScope}|${where ? JSON.stringify(where) : "all"}`;
+  const now = Date.now();
+  if (!skipCache) {
+    const cached = COUNT_CACHE.get(cacheKey);
+    if (cached && now < cached.expiresAt) {
+      return { count: cached.count, error: null };
+    }
+  }
+  if (isFirestoreQuotaCooldownActive()) {
+    const cached = COUNT_CACHE.get(cacheKey);
+    if (cached) return { count: cached.count, error: null };
+    return {
+      count: null,
+      error: { message: "Firestore quota cooldown active (429)", code: "429" },
+    };
+  }
+  const existing = !skipCache ? IN_FLIGHT_COUNTS.get(cacheKey) : undefined;
+  if (existing) return existing;
+
+  const promise = (async (): Promise<{
+    count: number | null;
+    error: DbError | null;
+    unsupported?: boolean;
+  }> => {
+    try {
+      const structuredQuery: Record<string, unknown> = {
+        from: [{ collectionId: collection }],
+      };
+      if (where) structuredQuery["where"] = where;
+      const res = await fetch(`${FIRESTORE_BASE}:runAggregationQuery`, {
+        method: "POST",
+        headers: authHeaders(idToken),
+        body: JSON.stringify({
+          structuredAggregationQuery: {
+            structuredQuery,
+            aggregations: [{ alias: "count", count: {} }],
+          },
+        }),
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (res.status === 404) {
+        return { count: null, error: null, unsupported: true };
+      }
+      if (!res.ok) {
+        const txt = await res.text().catch(() => "");
+        if (isQuotaExhaustedResponse(res.status, txt)) {
+          triggerQuotaCooldown();
+          return {
+            count: null,
+            error: { message: `Firestore count failed (429): ${txt.slice(0, 180)}`, code: "429" },
+          };
+        }
+        const isIndexErr =
+          res.status === 400 && /FAILED_PRECONDITION|requires an index|index/i.test(txt);
+        return {
+          count: null,
+          error: {
+            message: `Firestore count failed (${res.status}): ${txt.slice(0, 180)}`,
+            code: isIndexErr ? "FAILED_PRECONDITION" : String(res.status),
+          },
+          unsupported: !isIndexErr && res.status === 400,
+        };
+      }
+      const items = (await res.json().catch(() => null)) as Array<{
+        result?: { aggregateFields?: { count?: { integerValue?: string; doubleValue?: number } } };
+      }> | null;
+      const rawCount = items?.[0]?.result?.aggregateFields?.count;
+      const parsed =
+        rawCount?.integerValue !== undefined
+          ? Number(rawCount.integerValue)
+          : rawCount?.doubleValue !== undefined
+            ? Number(rawCount.doubleValue)
+            : NaN;
+      if (!Number.isFinite(parsed)) {
+        return { count: null, error: null, unsupported: true };
+      }
+      const fetchedAt = Date.now();
+      setBoundedCacheEntry(COUNT_CACHE, cacheKey, {
+        collection,
+        count: parsed,
+        fetchedAt,
+        expiresAt: fetchedAt + ttlForCollection(collection, Boolean(idToken)),
+      });
+      return { count: parsed, error: null };
+    } catch (e) {
+      return {
+        count: null,
+        error: { message: e instanceof Error ? e.message : String(e) },
+        unsupported: true,
+      };
+    } finally {
+      IN_FLIGHT_COUNTS.delete(cacheKey);
+    }
+  })();
+
+  if (!skipCache) IN_FLIGHT_COUNTS.set(cacheKey, promise);
+  return promise;
+}
+
+async function batchGetDocsRest(
+  collection: string,
+  docIds: string[],
+  idToken?: string | null,
+  ownerId?: string | null,
+  skipCache?: boolean,
+): Promise<{ docs: FirestoreDocument[]; error: DbError | null; unsupported?: boolean }> {
+  const uniqueIds = Array.from(new Set(docIds.map((id) => id.trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return { docs: [], error: null };
+  const scope = scopeForToken(idToken, ownerId);
+  const ttl = ttlForCollection(collection, Boolean(idToken));
+  const now = Date.now();
+  const docs: FirestoreDocument[] = [];
+  const missingIds: string[] = [];
+
+  for (const id of uniqueIds) {
+    const cacheKey = `${collection}|${id}|${scope}`;
+    if (!skipCache) {
+      const cached = DOC_READ_CACHE.get(cacheKey);
+      if (cached && now < cached.expiresAt) {
+        if (cached.doc) docs.push(cached.doc);
+        continue;
+      }
+    }
+    if (isFirestoreQuotaCooldownActive()) {
+      const stale = getStaleBackupSingleDoc(cacheKey);
+      if (stale !== undefined) {
+        if (stale) docs.push(stale);
+        continue;
+      }
+      return {
+        docs: [],
+        error: { message: "Firestore quota cooldown active (429)", code: "429" },
+      };
+    }
+    missingIds.push(id);
+  }
+
+  for (let i = 0; i < missingIds.length; i += 100) {
+    const chunk = missingIds.slice(i, i + 100);
+    const prefix = `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/${collection}`;
+    const res = await fetch(`${FIRESTORE_BASE}:batchGet`, {
+      method: "POST",
+      headers: authHeaders(idToken),
+      body: JSON.stringify({
+        documents: chunk.map((id) => `${prefix}/${encodeURIComponent(id)}`),
+      }),
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (res.status === 404) {
+      return { docs: [], error: null, unsupported: true };
+    }
+    if (!res.ok) {
+      const txt = await res.text().catch(() => "");
+      if (isQuotaExhaustedResponse(res.status, txt)) {
+        triggerQuotaCooldown();
+        return {
+          docs: [],
+          error: { message: `Firestore batchGet failed (429): ${txt.slice(0, 180)}`, code: "429" },
+        };
+      }
+      return {
+        docs: [],
+        error: { message: `Firestore batchGet failed (${res.status}): ${txt.slice(0, 180)}` },
+        unsupported: res.status === 400,
+      };
+    }
+    const items = (await res.json().catch(() => null)) as Array<{
+      found?: FirestoreDocument;
+      missing?: string;
+    }> | null;
+    if (!Array.isArray(items) || items.length === 0) {
+      return { docs: [], error: null, unsupported: true };
+    }
+    const validShape = items.some((it) => Boolean(it?.found?.name || it?.missing));
+    if (!validShape) {
+      return { docs: [], error: null, unsupported: true };
+    }
+    const fetchedAt = Date.now();
+    for (const item of items) {
+      if (item?.found?.name) {
+        const docId = item.found.name.split("/").pop() ?? "";
+        if (docId) {
+          const entry: CachedSingleDocEntry = {
+            collection,
+            doc: item.found,
+            fetchedAt,
+            expiresAt: fetchedAt + ttl,
+          };
+          const cacheKey = `${collection}|${docId}|${scope}`;
+          setBoundedCacheEntry(DOC_READ_CACHE, cacheKey, entry);
+          setBoundedCacheEntry(STALE_DOC_BACKUP_CACHE, cacheKey, entry);
+        }
+        docs.push(item.found);
+      }
+    }
+  }
+
+  return { docs, error: null };
 }
 
 async function queryPublishedArticles(limitCount = 300): Promise<FirestoreDocument[]> {
@@ -867,8 +1165,14 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
   private headOnly = false;
   private filters: FilterFn[] = [];
   private pushFilters: Array<Record<string, unknown>> = [];
+  private pushFilterFields: string[] = [];
   private eqPushFilters: Array<Record<string, unknown>> = [];
   private hasEmptyInFilter = false;
+  private hasUnpushedFilter = false;
+  private hasUnpushedOr = false;
+  private hasInPushFilter = false;
+  private filteredFields = new Set<string>();
+  private inFilterCandidates: Array<{ field: string; values: unknown[] }> = [];
   private eqIdFilter: string | null = null;
   private orders: Array<{ field: string; ascending: boolean; nullsFirst?: boolean }> = [];
   private limitVal: number | null = null;
@@ -885,12 +1189,15 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
     );
   }
 
-  private addPushFilter(filter: Record<string, unknown>, isEquality = false) {
+  private addPushFilter(filter: Record<string, unknown>, isEquality = false, fieldName = "") {
     this.pushFilters.push(filter);
+    if (fieldName) this.pushFilterFields.push(fieldName);
     if (isEquality) this.eqPushFilters.push(filter);
   }
 
-  private buildWhereFilter(filters: Array<Record<string, unknown>>): Record<string, unknown> | undefined {
+  private buildWhereFilter(
+    filters: Array<Record<string, unknown>>,
+  ): Record<string, unknown> | undefined {
     if (filters.length === 0) return undefined;
     if (filters.length === 1) return filters[0];
     return {
@@ -899,6 +1206,55 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
         filters,
       },
     };
+  }
+
+  private resolveSelectFieldPaths(): string[] | undefined {
+    if (!this.selectCols || this.selectCols.trim() === "*" || this.headOnly || this.hasUnpushedOr) {
+      return undefined;
+    }
+    const rawParts = this.selectCols
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (rawParts.length === 0) return undefined;
+    const fieldSet = new Set<string>();
+    for (const part of rawParts) {
+      if (
+        part === "*" ||
+        part.includes(":") ||
+        part.includes("->") ||
+        part.includes(" ") ||
+        part.includes("(")
+      ) {
+        return undefined;
+      }
+      if (part === "id") continue;
+      if (part === "created_at") fieldSet.add("created_at_ts");
+      if (part === "updated_at") fieldSet.add("updated_at_ts");
+      fieldSet.add(part);
+    }
+    if (this.table === "news_posts") {
+      fieldSet.add("status");
+      fieldSet.add("visibility");
+      fieldSet.add("desk_stage");
+    }
+    for (const f of this.pushFilterFields) {
+      if (f && f !== "id") fieldSet.add(f);
+    }
+    for (const f of this.filteredFields) {
+      if (f && f !== "id") {
+        if (f === "created_at") fieldSet.add("created_at_ts");
+        if (f === "updated_at") fieldSet.add("updated_at_ts");
+        fieldSet.add(f);
+      }
+    }
+    for (const ord of this.orders) {
+      if (ord.field && ord.field !== "id" && this.canPushField(ord.field)) {
+        fieldSet.add(ord.field);
+      }
+    }
+    const paths = Array.from(fieldSet).sort();
+    return paths.length > 0 ? paths : ["__name__"];
   }
 
   constructor(table: string, idToken?: string | null, ownerId?: string | null) {
@@ -943,14 +1299,15 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
   }
 
   eq(field: string, value: unknown) {
+    this.filteredFields.add(field);
     if (field === "id" && typeof value === "string" && value.trim()) {
       this.eqIdFilter = this.eqIdFilter === null ? value : this.eqIdFilter === value ? value : "";
-    }
-    if (this.canPushField(field) && value !== undefined) {
+    } else if (this.canPushField(field) && value !== undefined) {
       if (value === null) {
         this.addPushFilter(
           { unaryFilter: { op: "IS_NULL", field: { fieldPath: field } } },
           true,
+          field,
         );
       } else {
         this.addPushFilter(
@@ -962,27 +1319,38 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
             },
           },
           true,
+          field,
         );
       }
+    } else {
+      this.hasUnpushedFilter = true;
     }
     this.filters.push((row) => resolveFieldValue(row, field) === value);
     return this;
   }
 
   neq(field: string, value: unknown) {
+    this.filteredFields.add(field);
+    this.hasUnpushedFilter = true;
     this.filters.push((row) => resolveFieldValue(row, field) !== value);
     return this;
   }
 
   gt(field: string, value: unknown) {
     if (this.canPushField(field) && value !== undefined && value !== null) {
-      this.addPushFilter({
-        fieldFilter: {
-          field: { fieldPath: field },
-          op: "GREATER_THAN",
-          value: toFirestoreValue(value, field),
+      this.addPushFilter(
+        {
+          fieldFilter: {
+            field: { fieldPath: field },
+            op: "GREATER_THAN",
+            value: toFirestoreValue(value, field),
+          },
         },
-      });
+        false,
+        field,
+      );
+    } else {
+      this.hasUnpushedFilter = true;
     }
     this.filters.push((row) => compareValues(resolveFieldValue(row, field), value) > 0);
     return this;
@@ -990,13 +1358,19 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
 
   gte(field: string, value: unknown) {
     if (this.canPushField(field) && value !== undefined && value !== null) {
-      this.addPushFilter({
-        fieldFilter: {
-          field: { fieldPath: field },
-          op: "GREATER_THAN_OR_EQUAL",
-          value: toFirestoreValue(value, field),
+      this.addPushFilter(
+        {
+          fieldFilter: {
+            field: { fieldPath: field },
+            op: "GREATER_THAN_OR_EQUAL",
+            value: toFirestoreValue(value, field),
+          },
         },
-      });
+        false,
+        field,
+      );
+    } else {
+      this.hasUnpushedFilter = true;
     }
     this.filters.push((row) => compareValues(resolveFieldValue(row, field), value) >= 0);
     return this;
@@ -1004,13 +1378,19 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
 
   lt(field: string, value: unknown) {
     if (this.canPushField(field) && value !== undefined && value !== null) {
-      this.addPushFilter({
-        fieldFilter: {
-          field: { fieldPath: field },
-          op: "LESS_THAN",
-          value: toFirestoreValue(value, field),
+      this.addPushFilter(
+        {
+          fieldFilter: {
+            field: { fieldPath: field },
+            op: "LESS_THAN",
+            value: toFirestoreValue(value, field),
+          },
         },
-      });
+        false,
+        field,
+      );
+    } else {
+      this.hasUnpushedFilter = true;
     }
     this.filters.push((row) => compareValues(resolveFieldValue(row, field), value) < 0);
     return this;
@@ -1018,24 +1398,33 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
 
   lte(field: string, value: unknown) {
     if (this.canPushField(field) && value !== undefined && value !== null) {
-      this.addPushFilter({
-        fieldFilter: {
-          field: { fieldPath: field },
-          op: "LESS_THAN_OR_EQUAL",
-          value: toFirestoreValue(value, field),
+      this.addPushFilter(
+        {
+          fieldFilter: {
+            field: { fieldPath: field },
+            op: "LESS_THAN_OR_EQUAL",
+            value: toFirestoreValue(value, field),
+          },
         },
-      });
+        false,
+        field,
+      );
+    } else {
+      this.hasUnpushedFilter = true;
     }
     this.filters.push((row) => compareValues(resolveFieldValue(row, field), value) <= 0);
     return this;
   }
 
   in(field: string, values: unknown[]) {
+    this.filteredFields.add(field);
+    this.inFilterCandidates.push({ field, values });
     if (values.length === 0) {
       this.hasEmptyInFilter = true;
-    } else if (this.canPushField(field) && values.length <= 30) {
+    } else if (this.canPushField(field) && values.length <= 30 && !this.hasInPushFilter) {
       const cleanVals = values.filter((v) => v !== undefined);
       if (cleanVals.length > 0 && cleanVals.length <= 30) {
+        this.hasInPushFilter = true;
         this.addPushFilter(
           {
             fieldFilter: {
@@ -1049,7 +1438,10 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
             },
           },
           true,
+          field,
         );
+      } else {
+        this.hasUnpushedFilter = true;
       }
     }
     const set = new Set(values);
@@ -1058,11 +1450,13 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
   }
 
   is(field: string, value: null | boolean) {
+    this.filteredFields.add(field);
     if (this.canPushField(field)) {
       if (value === null) {
         this.addPushFilter(
           { unaryFilter: { op: "IS_NULL", field: { fieldPath: field } } },
           true,
+          field,
         );
       } else {
         this.addPushFilter(
@@ -1074,8 +1468,11 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
             },
           },
           true,
+          field,
         );
       }
+    } else {
+      this.hasUnpushedFilter = true;
     }
     this.filters.push((row) => {
       const val = resolveFieldValue(row, field);
@@ -1085,16 +1482,22 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
   }
 
   not(field: string, op: string, value: unknown) {
+    this.filteredFields.add(field);
+    this.hasUnpushedFilter = true;
     this.filters.push((row) => matchesNotFilter(resolveFieldValue(row, field), op, value));
     return this;
   }
 
   or(expr: string) {
+    this.hasUnpushedFilter = true;
+    this.hasUnpushedOr = true;
     this.filters.push(parseOrExpression(expr));
     return this;
   }
 
   ilike(field: string, pattern: string) {
+    this.filteredFields.add(field);
+    this.hasUnpushedFilter = true;
     const needle = pattern.replace(/^%|%$/g, "").toLowerCase();
     this.filters.push((row) =>
       String(resolveFieldValue(row, field) ?? "")
@@ -1105,12 +1508,16 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
   }
 
   like(field: string, pattern: string) {
+    this.filteredFields.add(field);
+    this.hasUnpushedFilter = true;
     const needle = pattern.replace(/^%|%$/g, "");
     this.filters.push((row) => String(resolveFieldValue(row, field) ?? "").includes(needle));
     return this;
   }
 
   contains(field: string, values: unknown) {
+    this.filteredFields.add(field);
+    this.hasUnpushedFilter = true;
     this.filters.push((row) => {
       const target = resolveFieldValue(row, field);
       if (isPlainObject(values)) {
@@ -1156,6 +1563,34 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
     return this;
   }
 
+  private isAnonRestrictedTable(): boolean {
+    return (
+      this.table === "news_posts" ||
+      this.table === "newsroom_data_cards" ||
+      this.table === "podcast_episodes" ||
+      this.table === "market_charts" ||
+      this.table === "newsroom_social_queue" ||
+      this.table === "tv_uploads" ||
+      this.table === "short_links"
+    );
+  }
+
+  private hasUnpushedInCandidate(anonRestrictedTable: boolean): boolean {
+    let usedSingleInPush = false;
+    for (const c of this.inFilterCandidates) {
+      if (c.values.length === 0) continue;
+      if (c.field === "id" && (Boolean(this.idToken) || !anonRestrictedTable)) {
+        continue;
+      }
+      if (!usedSingleInPush && this.canPushField(c.field) && c.values.length <= 30) {
+        usedSingleInPush = true;
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
   private async loadRows(opts?: { skipCache?: boolean }): Promise<{
     rows: Record<string, unknown>[];
     error: { message: string; code?: string } | null;
@@ -1164,54 +1599,188 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
       return { rows: [], error: null };
     }
 
+    const anonRestrictedTable = this.isAnonRestrictedTable();
+    const cacheScope = scopeForToken(this.idToken, this.ownerId);
+
     if (this.mode === "select" && this.eqIdFilter !== null) {
       if (this.eqIdFilter === "") return { rows: [], error: null };
-      const anonRestrictedTable =
-        this.table === "news_posts" ||
-        this.table === "newsroom_data_cards" ||
-        this.table === "podcast_episodes" ||
-        this.table === "market_charts" ||
-        this.table === "newsroom_social_queue" ||
-        this.table === "tv_uploads" ||
-        this.table === "short_links";
       if (this.idToken || !anonRestrictedTable) {
         const { doc, error: docErr } = await fetchDocRest(
           this.collection,
           this.eqIdFilter,
           this.idToken,
+          this.ownerId,
+          opts?.skipCache,
         );
         if (docErr) return { rows: [], error: docErr };
         return { rows: doc ? [docToRow(doc, this.table)] : [], error: null };
       }
     }
 
+    // Fast path for .in("id", ids) using direct batchGet (zero collection scans).
+    const idInCandidate =
+      this.mode === "select"
+        ? this.inFilterCandidates.find(
+            (c) => c.field === "id" && c.values.length > 0 && c.values.length <= 500,
+          )
+        : undefined;
+    if (idInCandidate && (this.idToken || !anonRestrictedTable)) {
+      const stringIds = idInCandidate.values.map((v) => String(v ?? "").trim()).filter(Boolean);
+      const batchRes = await batchGetDocsRest(
+        this.collection,
+        stringIds,
+        this.idToken,
+        this.ownerId,
+        opts?.skipCache,
+      );
+      if (!batchRes.unsupported) {
+        if (batchRes.error) return { rows: [], error: batchRes.error };
+        return { rows: batchRes.docs.map((d) => docToRow(d, this.table)), error: null };
+      }
+    }
+
+    // Fast path for .in(field, >30 values) via chunked Firestore IN batches (avoids 2,500-doc scans).
+    const largeInCandidate =
+      this.mode === "select" &&
+      this.inFilterCandidates.length === 1 &&
+      !this.hasUnpushedFilter &&
+      !this.rangeVal &&
+      !this.countExact &&
+      this.orders.length === 0
+        ? this.inFilterCandidates.find(
+            (c) => this.canPushField(c.field) && c.values.length > 30 && c.values.length <= 300,
+          )
+        : undefined;
+    if (largeInCandidate && (this.idToken || !anonRestrictedTable)) {
+      const uniqueVals = Array.from(
+        new Set(largeInCandidate.values.filter((v) => v !== undefined)),
+      );
+      const selectFields = this.resolveSelectFieldPaths();
+      const chunks: unknown[][] = [];
+      for (let i = 0; i < uniqueVals.length; i += 30) {
+        chunks.push(uniqueVals.slice(i, i + 30));
+      }
+      const chunkResults = await Promise.all(
+        chunks.map((chunk) => {
+          const inFilter: Record<string, unknown> = {
+            fieldFilter: {
+              field: { fieldPath: largeInCandidate.field },
+              op: "IN",
+              value: {
+                arrayValue: {
+                  values: chunk.map((v) => toFirestoreValue(v, largeInCandidate.field)),
+                },
+              },
+            },
+          };
+          const combinedWhere = this.buildWhereFilter([...this.pushFilters, inFilter]);
+          return fetchCollectionDocs(this.collection, this.idToken, 300, combinedWhere, {
+            cacheScope,
+            ownerId: this.ownerId,
+            skipCache: opts?.skipCache,
+            paginate: false,
+            selectFields,
+          });
+        }),
+      );
+      const failedChunk = chunkResults.find((r) => r.error);
+      if (!failedChunk) {
+        const seen = new Set<string>();
+        const mergedDocs: FirestoreDocument[] = [];
+        for (const r of chunkResults) {
+          for (const d of r.docs) {
+            if (seen.has(d.name)) continue;
+            seen.add(d.name);
+            mergedDocs.push(d);
+          }
+        }
+        return { rows: mergedDocs.map((d) => docToRow(d, this.table)), error: null };
+      }
+      if (failedChunk.error?.code === "429") {
+        return { rows: [], error: failedChunk.error };
+      }
+    }
+
     let docs: FirestoreDocument[] = [];
     let error: { message: string; code?: string } | null = null;
-    const cacheScope = scopeForToken(this.idToken, this.ownerId);
+
+    const idFilterHandled =
+      this.eqIdFilter !== null && (Boolean(this.idToken) || !anonRestrictedTable);
+    const allFiltersPushed =
+      !this.hasUnpushedFilter &&
+      !this.hasUnpushedInCandidate(anonRestrictedTable) &&
+      (this.eqIdFilter === null || idFilterHandled);
+
+    const singleOrder = this.orders.length === 1 ? this.orders[0]! : null;
+    const canPushSingleOrder =
+      this.mode === "select" &&
+      allFiltersPushed &&
+      Boolean(singleOrder) &&
+      (singleOrder!.field === "id" || this.canPushField(singleOrder!.field)) &&
+      singleOrder!.nullsFirst === undefined &&
+      this.pushFilters.length === 0;
+
+    const pushedOrderBy = canPushSingleOrder
+      ? [
+          {
+            field: { fieldPath: singleOrder!.field === "id" ? "__name__" : singleOrder!.field },
+            direction: singleOrder!.ascending ? ("ASCENDING" as const) : ("DESCENDING" as const),
+          },
+        ]
+      : undefined;
 
     const canPushLimit =
       this.mode === "select" &&
-      this.filters.length === 0 &&
-      this.orders.length === 0 &&
+      allFiltersPushed &&
+      (this.orders.length === 0 || canPushSingleOrder) &&
       !this.rangeVal &&
       !this.countExact;
+
     const minNeededForRange = this.rangeVal ? this.rangeVal[1] + 1 : 0;
     const requestedPageSize = canPushLimit
       ? this.limitVal !== null
         ? Math.min(1000, Math.max(1, this.limitVal))
         : this.singleMode !== "none"
           ? 1
-          : 500
+          : 400
       : this.limitVal !== null
-        ? Math.min(1000, Math.max(300, this.limitVal))
-        : Math.min(1000, Math.max(500, minNeededForRange));
-    const shouldPaginate = !canPushLimit && this.mode === "select";
-    const maxTotalDocs = Math.max(2500, minNeededForRange);
+        ? this.orders.length === 0 && allFiltersPushed
+          ? Math.min(1000, Math.max(1, this.limitVal))
+          : Math.min(1000, Math.max(100, Math.min(400, this.limitVal * 3)))
+        : Math.min(1000, Math.max(400, minNeededForRange));
+
+    const shouldPaginate =
+      this.mode === "select" &&
+      !canPushLimit &&
+      (Boolean(this.rangeVal && minNeededForRange > requestedPageSize) ||
+        this.countExact ||
+        (this.limitVal === null && !allFiltersPushed));
+
+    const maxTotalDocs = this.rangeVal
+      ? Math.max(500, Math.min(2500, minNeededForRange + 200))
+      : this.countExact
+        ? 2500
+        : this.limitVal !== null
+          ? Math.min(1000, Math.max(requestedPageSize, this.limitVal * 2))
+          : 1000;
+
+    const selectFields = this.resolveSelectFieldPaths();
+    const hasQueryConstraints =
+      this.filters.length > 0 ||
+      this.orders.length > 0 ||
+      Boolean(this.rangeVal) ||
+      this.countExact;
+    const anonBoundedLimit =
+      !hasQueryConstraints && canPushLimit && (this.limitVal !== null || this.singleMode !== "none")
+        ? requestedPageSize
+        : null;
 
     if (this.table === "news_posts" && !this.idToken) {
-      docs = await queryPublishedArticles(canPushLimit ? requestedPageSize : 500);
+      docs = await queryPublishedArticles(anonBoundedLimit ?? 500);
     } else if (this.table === "newsroom_data_cards" && !this.idToken) {
-      docs = await queryPublishedDataCards(canPushLimit ? Math.min(200, requestedPageSize) : 200);
+      docs = await queryPublishedDataCards(
+        anonBoundedLimit !== null ? Math.min(200, anonBoundedLimit) : 200,
+      );
     } else if (
       (this.table === "podcast_episodes" || this.table === "market_charts") &&
       !this.idToken
@@ -1219,7 +1788,7 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
       const res = await fetchCollectionDocs(
         this.collection,
         null,
-        canPushLimit ? Math.min(200, requestedPageSize) : 200,
+        anonBoundedLimit !== null ? Math.min(200, anonBoundedLimit) : 200,
         {
           fieldFilter: {
             field: { fieldPath: "status" },
@@ -1227,13 +1796,13 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
             value: { stringValue: "published" },
           },
         },
-        { cacheScope: "anon", skipCache: opts?.skipCache },
+        { cacheScope: "anon", skipCache: opts?.skipCache, selectFields },
       );
       docs = res.docs;
       error = res.error;
     } else if (this.table === "newsroom_social_queue" && !this.idToken) {
       const res = await queryPublicVideoQueue(
-        canPushLimit ? Math.min(400, requestedPageSize) : 400,
+        anonBoundedLimit !== null ? Math.min(400, anonBoundedLimit) : 400,
         opts?.skipCache,
       );
       docs = res.docs;
@@ -1242,7 +1811,7 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
       const res = await fetchCollectionDocs(
         this.collection,
         null,
-        canPushLimit ? Math.min(200, requestedPageSize) : 200,
+        anonBoundedLimit !== null ? Math.min(200, anonBoundedLimit) : 200,
         {
           fieldFilter: {
             field: { fieldPath: "status" },
@@ -1250,7 +1819,7 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
             value: { stringValue: "ready" },
           },
         },
-        { cacheScope: "anon", skipCache: opts?.skipCache },
+        { cacheScope: "anon", skipCache: opts?.skipCache, selectFields },
       );
       docs = res.docs;
       error = res.error;
@@ -1258,7 +1827,7 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
       const res = await fetchCollectionDocs(
         this.collection,
         null,
-        canPushLimit ? Math.min(300, requestedPageSize) : 300,
+        anonBoundedLimit !== null ? Math.min(300, anonBoundedLimit) : 300,
         {
           fieldFilter: {
             field: { fieldPath: "status" },
@@ -1266,7 +1835,7 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
             value: { stringValue: "active" },
           },
         },
-        { cacheScope: "anon", skipCache: opts?.skipCache },
+        { cacheScope: "anon", skipCache: opts?.skipCache, selectFields },
       );
       docs = res.docs;
       error = res.error;
@@ -1275,40 +1844,67 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
         this.mode === "insert" || this.mode === "upsert"
           ? undefined
           : this.buildWhereFilter(this.pushFilters);
-      let res = await fetchCollectionDocs(
-        this.collection,
-        this.idToken,
-        requestedPageSize,
-        pushedWhere,
-        {
-          cacheScope,
-          skipCache: opts?.skipCache,
-          paginate: shouldPaginate,
-          maxTotalDocs,
-        },
-      );
+      const indexSig = pushedWhere
+        ? `${this.collection}|${this.pushFilterFields.slice().sort().join(",")}`
+        : "";
+      let res: { docs: FirestoreDocument[]; error: DbError | null };
+      if (indexSig && this.pushFilters.length > 1 && isKnownMissingIndex(indexSig)) {
+        res = {
+          docs: [],
+          error: { message: "Known missing composite index", code: "FAILED_PRECONDITION" },
+        };
+      } else {
+        res = await fetchCollectionDocs(
+          this.collection,
+          this.idToken,
+          requestedPageSize,
+          pushedWhere,
+          {
+            cacheScope,
+            ownerId: this.ownerId,
+            skipCache: opts?.skipCache,
+            paginate: shouldPaginate,
+            maxTotalDocs,
+            orderBy: pushedOrderBy,
+            selectFields,
+          },
+        );
+      }
       // Graceful fallback when a composite/range index does not exist in Firestore:
-      // first try a single equality filter, then a bounded paginated full scan.
+      // first try a single equality filter, then a bounded scan.
       if (res.error?.code === "FAILED_PRECONDITION" && pushedWhere) {
+        if (indexSig && this.pushFilters.length > 1) {
+          markMissingIndex(indexSig);
+        }
         if (this.eqPushFilters.length > 0 && this.pushFilters.length > 1) {
+          const fallbackLimit =
+            this.limitVal !== null && !this.rangeVal
+              ? Math.min(1000, Math.max(200, this.limitVal * 4))
+              : 1000;
           res = await fetchCollectionDocs(
             this.collection,
             this.idToken,
-            1000,
+            fallbackLimit,
             this.eqPushFilters[0],
             {
               cacheScope,
+              ownerId: this.ownerId,
               skipCache: opts?.skipCache,
               paginate: false,
+              selectFields,
             },
           );
         }
         if (res.error?.code === "FAILED_PRECONDITION") {
+          const allowFullPaginate =
+            minNeededForRange > 500 || (this.limitVal ?? 0) > 500 || this.countExact;
           res = await fetchCollectionDocs(this.collection, this.idToken, 500, undefined, {
             cacheScope,
+            ownerId: this.ownerId,
             skipCache: opts?.skipCache,
-            paginate: true,
+            paginate: allowFullPaginate,
             maxTotalDocs,
+            selectFields,
           });
         }
       }
@@ -1332,7 +1928,7 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
               value: { stringValue: "published" },
             },
           },
-          { cacheScope: "anon" },
+          { cacheScope: "anon", selectFields },
         );
         if (!pub.error) {
           docs = pub.docs;
@@ -1356,7 +1952,7 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
               value: { stringValue: "active" },
             },
           },
-          { cacheScope: "anon" },
+          { cacheScope: "anon", selectFields },
         );
         if (!pub.error) {
           docs = pub.docs;
@@ -1550,6 +2146,44 @@ class FirestoreTableQuery implements PromiseLike<QueryResult> {
 
   async execute(): Promise<QueryResult> {
     if (this.mode === "select") {
+      if (this.hasEmptyInFilter) {
+        return this.headOnly
+          ? { data: null, count: this.countExact ? 0 : undefined, error: null }
+          : this.finalizeSelection([]);
+      }
+      const anonRestrictedTable = this.isAnonRestrictedTable();
+      const canUseAggCount =
+        this.headOnly &&
+        this.countExact &&
+        !this.rangeVal &&
+        this.eqIdFilter === null &&
+        !this.hasUnpushedFilter &&
+        !this.hasUnpushedInCandidate(anonRestrictedTable) &&
+        (Boolean(this.idToken) || !anonRestrictedTable);
+      if (canUseAggCount) {
+        const cacheScope = scopeForToken(this.idToken, this.ownerId);
+        const aggWhere = this.buildWhereFilter(this.pushFilters);
+        const aggSig = aggWhere
+          ? `agg|${this.collection}|${this.pushFilterFields.slice().sort().join(",")}`
+          : "";
+        if (!aggSig || !isKnownMissingIndex(aggSig)) {
+          const agg = await fetchCountAggregationRest(
+            this.collection,
+            this.idToken,
+            aggWhere,
+            cacheScope,
+          );
+          if (!agg.unsupported && !agg.error && agg.count !== null) {
+            return { data: null, count: agg.count, error: null };
+          }
+          if (agg.error?.code === "429") {
+            return { data: null, error: agg.error };
+          }
+          if (agg.error?.code === "FAILED_PRECONDITION" && aggSig && this.pushFilters.length > 1) {
+            markMissingIndex(aggSig);
+          }
+        }
+      }
       const { rows, error } = await this.loadRows();
       if (error) return { data: null, error };
       return this.finalizeSelection(rows);
@@ -1759,51 +2393,93 @@ async function fetchDocRest(
   collection: string,
   docId: string,
   idToken?: string | null,
+  ownerId?: string | null,
+  skipCache?: boolean,
 ): Promise<{ doc: FirestoreDocument | null; error: DbError | null }> {
+  const scope = scopeForToken(idToken, ownerId);
+  const cacheKey = `${collection}|${docId}|${scope}`;
+  const now = Date.now();
+  if (!skipCache) {
+    const cached = DOC_READ_CACHE.get(cacheKey);
+    if (cached && now < cached.expiresAt) {
+      return { doc: cached.doc, error: null };
+    }
+  }
   if (isFirestoreQuotaCooldownActive()) {
+    const stale = getStaleBackupSingleDoc(cacheKey);
+    if (stale !== undefined) {
+      return { doc: stale, error: null };
+    }
     return {
       doc: null,
       error: { message: "Firestore quota cooldown active (429)", code: "429" },
     };
   }
-  try {
-    const res = await fetch(
-      `${FIRESTORE_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`,
-      {
-        method: "GET",
-        headers: authHeaders(idToken),
-        signal: AbortSignal.timeout(12_000),
-      },
-    );
-    if (res.status === 404) return { doc: null, error: null };
-    if (!res.ok) {
-      const txt = await res.text().catch(() => "");
-      if (isQuotaExhaustedResponse(res.status, txt)) {
-        triggerQuotaCooldown();
+  const existingFlight = !skipCache ? IN_FLIGHT_DOC_READS.get(cacheKey) : undefined;
+  if (existingFlight) return existingFlight;
+
+  const promise = (async (): Promise<{ doc: FirestoreDocument | null; error: DbError | null }> => {
+    try {
+      const res = await fetch(
+        `${FIRESTORE_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}`,
+        {
+          method: "GET",
+          headers: authHeaders(idToken),
+          signal: AbortSignal.timeout(12_000),
+        },
+      );
+      if (res.status === 404) return { doc: null, error: null };
+      if (!res.ok) {
+        const txt = await res.text().catch(() => "");
+        if (isQuotaExhaustedResponse(res.status, txt)) {
+          triggerQuotaCooldown();
+          const stale = getStaleBackupSingleDoc(cacheKey);
+          if (stale !== undefined) {
+            return { doc: stale, error: null };
+          }
+          return {
+            doc: null,
+            error: {
+              message: `Firestore get failed (429): ${txt.slice(0, 180)}`,
+              code: "429",
+            },
+          };
+        }
         return {
           doc: null,
-          error: {
-            message: `Firestore get failed (429): ${txt.slice(0, 180)}`,
-            code: "429",
-          },
+          error: { message: `Firestore get failed (${res.status}): ${txt.slice(0, 180)}` },
         };
+      }
+      const parsed = (await res.json()) as FirestoreDocument | null;
+      if (!parsed || typeof parsed !== "object" || typeof parsed.name !== "string") {
+        return { doc: null, error: null };
+      }
+      const fetchedAt = Date.now();
+      const entry: CachedSingleDocEntry = {
+        collection,
+        doc: parsed,
+        fetchedAt,
+        expiresAt: fetchedAt + ttlForCollection(collection, Boolean(idToken)),
+      };
+      setBoundedCacheEntry(DOC_READ_CACHE, cacheKey, entry);
+      setBoundedCacheEntry(STALE_DOC_BACKUP_CACHE, cacheKey, entry);
+      return { doc: parsed, error: null };
+    } catch (e) {
+      const stale = getStaleBackupSingleDoc(cacheKey);
+      if (stale !== undefined) {
+        return { doc: stale, error: null };
       }
       return {
         doc: null,
-        error: { message: `Firestore get failed (${res.status}): ${txt.slice(0, 180)}` },
+        error: { message: e instanceof Error ? e.message : String(e) },
       };
+    } finally {
+      IN_FLIGHT_DOC_READS.delete(cacheKey);
     }
-    const parsed = (await res.json()) as FirestoreDocument | null;
-    if (!parsed || typeof parsed !== "object" || typeof parsed.name !== "string") {
-      return { doc: null, error: null };
-    }
-    return { doc: parsed, error: null };
-  } catch (e) {
-    return {
-      doc: null,
-      error: { message: e instanceof Error ? e.message : String(e) },
-    };
-  }
+  })();
+
+  if (!skipCache) IN_FLIGHT_DOC_READS.set(cacheKey, promise);
+  return promise;
 }
 
 export async function readMediaManifestAndBytes(
@@ -2111,6 +2787,10 @@ function createStorageClient(idToken?: string | null) {
               }
             }
             await deleteDocRest(MEDIA_OBJECTS_COLLECTION, objectId, idToken).catch(() => undefined);
+          }
+          if (paths.length > 0) {
+            invalidateCollectionCache(MEDIA_OBJECTS_COLLECTION);
+            invalidateCollectionCache(MEDIA_CHUNKS_COLLECTION);
           }
           return { data: paths, error: null };
         },

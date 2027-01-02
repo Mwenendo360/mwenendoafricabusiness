@@ -214,11 +214,11 @@ export async function runIntelligenceCycle(opts?: {
   // ── Deduplicate against stored signals ──────────────────────────────────
   const keys = Array.from(new Set(prepared.map((p) => p.key)));
   const seen = new Set<string>();
-  for (let i = 0; i < keys.length; i += 200) {
+  for (let i = 0; i < keys.length; i += 30) {
     const { data } = await firestoreAdmin
       .from("newsroom_story_signals")
       .select("signal_key")
-      .in("signal_key", keys.slice(i, i + 200));
+      .in("signal_key", keys.slice(i, i + 30));
     for (const r of (data ?? []) as any[]) seen.add(r.signal_key);
   }
 
@@ -242,16 +242,17 @@ export async function runIntelligenceCycle(opts?: {
   await recordHealth(outcomes, duplicateRates);
 
   // ── Cluster into story events ───────────────────────────────────────────
-  const { data: openEvents } = await firestoreAdmin
+  const { data: openEventsRaw } = await firestoreAdmin
     .from("newsroom_story_events")
     .select(
       "id, event_key, title, summary, topic, region, countries, first_detected_at, last_signal_at, signal_count, source_count, official_source_count, status, entities, key_numbers, event_type",
     )
     .gte("last_signal_at", new Date(Date.now() - 96 * 3_600_000).toISOString())
-    .neq("status", "dismissed")
-    .limit(600);
+    .limit(400);
 
-  const events: EventRow[] = (openEvents ?? []) as any[] as EventRow[];
+  const events: EventRow[] = ((openEventsRaw ?? []) as any[] as EventRow[]).filter(
+    (e) => e.status !== "dismissed",
+  );
   const byKey = new Map(events.map((e) => [e.event_key, e]));
   const touched = new Map<
     string,
@@ -343,20 +344,29 @@ export async function runIntelligenceCycle(opts?: {
   }
 
   // ── Rank every touched event ────────────────────────────────────────────
+  const touchedIds = Array.from(touched.keys());
+  const signalsByEvent = new Map<string, any[]>();
+  for (let i = 0; i < touchedIds.length; i += 30) {
+    if (Date.now() > deadline) break;
+    const { data: batchSigs } = await firestoreAdmin
+      .from("newsroom_story_signals")
+      .select(
+        "event_id, source_domain, official, source_reliability, published_at, key_numbers, entities, summary, headline",
+      )
+      .in("event_id", touchedIds.slice(i, i + 30));
+    for (const s of (batchSigs ?? []) as any[]) {
+      const arr = signalsByEvent.get(s.event_id) ?? [];
+      if (arr.length < 200) arr.push(s);
+      signalsByEvent.set(s.event_id, arr);
+    }
+  }
+
   const top: CycleStats["top"] = [];
   for (const [eventId, state] of touched) {
     // Ranking is the most expensive phase; stop at the budget rather than let
     // the request hang and be cancelled with nothing to show.
     if (Date.now() > deadline) break;
-    const { data: sigs } = await firestoreAdmin
-      .from("newsroom_story_signals")
-      .select(
-        "source_domain, official, source_reliability, published_at, key_numbers, entities, summary, headline",
-      )
-      .eq("event_id", eventId)
-      .limit(200);
-
-    const rows = (sigs ?? []) as any[];
+    const rows = signalsByEvent.get(eventId) ?? [];
     const domains = new Set(rows.map((r) => r.source_domain).filter(Boolean));
     const officialCount = rows.filter((r) => r.official).length;
     const bestReliability = rows.reduce((m, r) => {

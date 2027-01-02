@@ -22,6 +22,8 @@ export function VisualCostPanel() {
     queryKey: ["newsroom-visual-cost"],
     queryFn: () => fn({ data: { days: 7 } }),
     refetchInterval: 5 * 60_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
 
   const d = q.data;

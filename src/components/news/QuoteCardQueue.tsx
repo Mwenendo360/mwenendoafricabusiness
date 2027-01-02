@@ -71,8 +71,9 @@ export function QuoteCardQueue() {
   const query = useQuery({
     queryKey: ["quote-cards"],
     queryFn: () => list(),
-    refetchInterval: 60_000,
-    staleTime: 45_000,
+    refetchInterval: 240_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["quote-cards"] });

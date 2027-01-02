@@ -25,7 +25,9 @@ export function usePendingEdits(role: NewsroomRole) {
     queryKey: ["newsroom-approvals"],
     queryFn: () => list(),
     enabled: can(role, "approve"),
-    refetchInterval: 60_000,
+    refetchInterval: 240_000,
+    refetchIntervalInBackground: false,
+    staleTime: 120_000,
   });
   return q.data?.revisions ?? [];
 }

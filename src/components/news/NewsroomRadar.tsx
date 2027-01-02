@@ -293,7 +293,8 @@ export function NewsroomRadar({ part = "radar" }: { part?: RadarPart }) {
   const { data, isLoading } = useQuery({
     queryKey: ["newsroom-radar"],
     queryFn: () => radarFn(),
-    refetchInterval: 180_000,
+    refetchInterval: 300_000,
+    refetchIntervalInBackground: false,
     staleTime: 120_000,
   });
 

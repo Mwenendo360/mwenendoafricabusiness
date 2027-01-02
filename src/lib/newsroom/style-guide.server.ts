@@ -764,7 +764,7 @@ ARTICLE STRUCTURE (§4–§9, mandatory):
 - SECTION SEQUENCE (a thinking order, never wording to copy): the news itself → the evidence behind it → why it matters and who it hits → the background → what to watch next. Not every article needs all five, and the sequence flexes with the story.
 - Short paragraphs (1–3 sentences) for digital readability.
 - SPACING (mandatory): always separate every paragraph and every subheading with a blank line. A subheading must sit on its own line, with one blank line before it and one blank line after it; never run a subheading onto the end of a paragraph and never stack a paragraph directly against a heading.
-- SUBHEADINGS (must be written fresh for this story, never reused across articles): keep every subheading to two to four words (four words or fewer), catchy, descriptive and SEO-friendly, naming the specific subject, company, person, place, figure, product or policy in the story. Never exceed four words.
+- SUBHEADINGS (must be written fresh for this story, never reused across articles): keep every subheading to two to four words (four words or fewer), catchy, descriptive and SEO-friendly, naming the specific subject, company, person, place, figure, product or policy in the story. Never exceed four words. Every subheading must be followed by at least 2 prose paragraphs.
 - BANNED SUBHEADINGS, because they fit any article and therefore describe none: "What Happened?", "What Happens Next?", "What Comes Next?", "Why Does It Matter?", "Who Is Affected?", "What Do The Numbers Show?", "What Do The Facts Show?", "What Is The Background?", "The Background", "The Details", "Key Takeaways", "The Bottom Line", "Looking Ahead", "The Big Picture", "In Summary" and any other empty label of that kind. If a subheading would still make sense pasted into a different story, it is wrong: rewrite it with concrete detail in four words or fewer.
 - A question is allowed as a subheading only when it is four words or fewer and is the specific question this story answers, for example "Can Safaricom hold margins?" or "Why Kenya stalled", never a generic stage label.
 - Subheadings should carry the search terms a reader would actually type, which are the names and numbers in the story rather than abstract nouns, in at most four words.
@@ -774,7 +774,7 @@ ARTICLE STRUCTURE (§4–§9, mandatory):
 export const READER_ENGAGEMENT_DIRECTIVE = `
 READING EXPERIENCE (mandatory, drawn from measured reader behaviour):
 - Open with a tight news line: one sentence, the central development, no throat-clearing. Readers who do not get the news in the first line leave.
-- Insert a fresh, story-specific subheading every 250 to 300 words. A long unbroken stretch of text is a publication fault.
+- Insert a fresh, story-specific subheading every 250 to 300 words, with at least 2 prose paragraphs after every subheading. A long unbroken stretch of text or a single-paragraph section is a publication fault.
 - Keep paragraphs to one to three sentences. Break up any block longer than about 60 words.
 - Place at least one relevant image or designed figure inside the body of the article, not only at the top, positioned where it supports the point being made.
 - Front-load the specifics readers came for, the named company, the number, the decision, rather than holding them back for later paragraphs.
@@ -962,7 +962,7 @@ INTERNAL LINKING & SEO ANCHOR TEXT (§12, core requirement, supersedes all earli
 - Topical relevance is required: the anchor's words and the destination's subject must overlap. An unrelated link is worse than no link.
 - Vary repeated anchors. Never use the same anchor text twice in one article, and never stuff keywords.
 - NAMES COUNT AS INTERNAL LINKS: the name of a person, company or organisation that an earlier Mwenendo story mentions may itself be the link to that story (for example "Safaricom", "William Ruto", "Kenya Revenue Authority"). The name is linked once, at its first natural mention, never in a subheading, and such links count towards the two required. A media outlet's name is never a link.
-- Minimum two internal links in EVERY story, three at most. No article publishes with fewer than two links to related Mwenendo coverage.
+- Internal links are optional for now when no related Mwenendo stories have been published yet; never insert category index URLs just to satisfy a link count. Once related coverage exists, aim for two to three internal links per story.
 - NO RAW LINKS IN THE BODY. Every link is an inline markdown link on descriptive anchor text; never paste a bare URL and never append a "Sources" or "Related" link dump at the end.
 - The purpose is twofold: help readers discover relevant Mwenendo journalism, and build Mwenendo's topical authority in search.`;
 
@@ -1036,7 +1036,7 @@ DATA, CHARTS & INFOGRAPHICS (mandatory judgement on every story):
 - ECONOMIC AND MARKET STORIES (mandatory): any story on inflation, interest rates, the shilling and other currencies, economic growth, public debt, taxation, trade, employment, budgets, company results or market prices must carry the actual numbers in the body, not adjectives. Give the figure, the unit, the period and the comparison ("inflation at 4.6 per cent in August, from 4.1 per cent in July"), and name the source institution (KNBS, Central Bank of Kenya, National Treasury, IMF, World Bank, the company's own filing).
 - Every figure must be factual and verified against a primary source or the newsroom's own research before it is written. Never estimate, round from memory, invent a plausible number, or carry a figure whose source and period you cannot state. If a number cannot be verified, write the story without it and say the figure is not yet published.
 - A data-led economic story must also carry at least one designed visual built from those same verified numbers: a trend chart, a comparison table, a timeline or a key-numbers card. The visual and the body must agree exactly.
-- Subheadings sit on their own line with a blank line before and after, stay at two to four words (four words or fewer), and are never glued to the paragraph that follows. Paragraphs are separated by a blank line and stay short, two to four sentences.`;
+- Subheadings sit on their own line with a blank line before and after, stay at two to four words (four words or fewer), are followed by at least 2 prose paragraphs, and are never glued to the paragraph that follows. Paragraphs are separated by a blank line and stay short, two to four sentences.`;
 
 /** Visual and content packaging: stories are not text alone. */
 export const PACKAGING_DIRECTIVE = `
@@ -1134,7 +1134,7 @@ FINAL PRE-PUBLICATION CHECKLIST (§28, confirm before publication):
 - Headline: does it avoid Why, How, What and every other question opening? Does it carry an active verb and a real angle?
 - Visuals: does the story carry a relevant image, and a collage where two existing images tell it better? Where the story is data-led, is there a labelled, sourced, proportional chart, table, timeline or infographic? Is every visual there because it explains something, not to decorate?
 - Links: is every internal link on descriptive two-to-six-word anchor text that names the destination? No "click here", "read more", bare URLs or whole-sentence links? No repeated or stuffed anchors?
-- Technical: is the image relevant? Are required source links present? Are there at least two internal links to related Mwenendo coverage? Is the AI-image disclosure present where applicable? Is there no em dash anywhere in the article? Is the whole piece in British English spelling?
+- Technical: is the image relevant? Are required source links present? Where related Mwenendo coverage already exists, are internal links included (optional for now)? Is the AI-image disclosure present where applicable? Is there no em dash anywhere in the article? Is the whole piece in British English spelling?
 - SO WHAT? TEST (blocking): could a reader with no business or economics background explain, in their own words, what happened, why it matters, who is affected, what it means for them and what happens next? Is every acronym and technical term explained on first use? Is every important number explained rather than just stated? Is at least one everyday consequence (money, work, prices, jobs, business, savings) spelled out? Is the headline understandable at a glance without specialist knowledge? If any answer is no, rewrite before publishing, without weakening a single qualification or fact.`;
 
 /** §27, Automation and AI-assisted writing guardrail. */
